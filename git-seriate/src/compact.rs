@@ -372,9 +372,23 @@ fn compact_branch(
             };
         }
         // Each path it owns as it held it, added where the rebuilt tree has
-        // something else (S4): an item becomes a change of its owner.
+        // something else (S4): an item becomes a change of its owner. And,
+        // unreduced, every item its block lists, owned or not: a snapshot
+        // commit's tree holds its items (invariant 0003), which the meeting
+        // (0500), a snapshot rebuilt from the history (0452) and advise's
+        // dating read.
+        let mut held_paths: Vec<&str> = owned.clone();
+        if !reducing {
+            if let Some(contents) = c.block.as_ref().and_then(|b| b.contents.as_ref()) {
+                for path in contents {
+                    if !held_paths.contains(&path.as_str()) {
+                        held_paths.push(path);
+                    }
+                }
+            }
+        }
         let mut taken = 0;
-        for path in &owned {
+        for path in &held_paths {
             let held = match c.changes.iter().find(|ch| ch.path == *path) {
                 Some(ch) => ch.new,
                 None => entry_at(repo, c.tree, path)?,

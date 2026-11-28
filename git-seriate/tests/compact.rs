@@ -668,6 +668,7 @@ fn a_base_commit_held_by_a_later_snapshot_is_dropped() {
     assert!(out.contains("dropped 1, reduced 0"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
     git(&repo, &["fsck", "--full", "--strict", "--no-dangling"]);
 }
 
@@ -713,6 +714,7 @@ fn no_cycle() {
     );
     assert_eq!(subjects(&repo), "Snapshot s1\n");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
 }
 
 /// Test 4: a path held again only after the cutoff keeps its older owner.
@@ -745,6 +747,7 @@ fn level_3_removes_held_items() {
     );
     assert!(out.contains("dropped 0, reduced 1"), "{out}");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
     let first = git(&repo, &["rev-list", "--max-parents=0", "main/default"]);
     let block = Block::read(&git(&repo, &["log", "-1", "--format=%B", first.trim()]))
         .unwrap()
@@ -787,6 +790,7 @@ fn a_deletion_owns_its_path() {
     assert!(out.contains("dropped 1, reduced 1"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
 
     // A manual writer, then the deletion, then a snapshot: at level 2 the
     // writer owns nothing, and the deletion then deletes nothing.
@@ -814,6 +818,7 @@ fn a_deletion_owns_its_path() {
     );
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
 }
 
 /// Test 7: a second copy, dropped at level 1, owns nothing, though it is
@@ -829,6 +834,7 @@ fn a_second_copy_owns_nothing() {
     assert!(out.contains("dropped 1, reduced 0"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\nSnapshot s1\n");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
 }
 
 /// Test 8: a dropped commit names the first two of the commits owning its
@@ -921,6 +927,7 @@ fn one_pass_is_final_when_a_deletion_has_nothing_left() {
     assert!(out.contains("dropped 2, reduced 0"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
 
     let again = compact(&repo, "2", &after_everything(), &[]);
     assert!(again.contains("dropped 0, reduced 0"), "{again}");
@@ -972,4 +979,61 @@ fn a_drop_line_names_only_kept_commits() {
     );
     assert!(out.contains("dropped 2, reduced 0"), "{out}");
     assert_eq!(tree_of(&repo), tree);
+}
+
+/// Invariant 0003: each snapshot commit of `main/default` holds, at every
+/// path its block lists, the bytes its commit of before compacting held
+/// there (the same identity's commit on `backup`).
+fn each_snapshot_holds_its_items(repo: &Path, backup: &str) {
+    let blocks = |branch: &str| -> Vec<(String, Block)> {
+        git(repo, &["rev-list", branch])
+            .lines()
+            .filter_map(|c| {
+                let message = git(repo, &["log", "-1", "--format=%B", c]);
+                Block::read(&message).unwrap().map(|b| (c.to_string(), b))
+            })
+            .collect()
+    };
+    let before: std::collections::HashMap<String, String> = blocks(backup)
+        .into_iter()
+        .map(|(c, b)| (b.source.identity, c))
+        .collect();
+    for (commit, block) in blocks("main/default") {
+        let Some(contents) = &block.contents else {
+            continue;
+        };
+        let original = &before[&block.source.identity];
+        for path in contents {
+            assert_eq!(
+                git(repo, &["rev-parse", &format!("{commit}:{path}")]),
+                git(repo, &["rev-parse", &format!("{original}:{path}")]),
+                "{}: {path} not as its snapshot held it",
+                block.source.identity
+            );
+        }
+    }
+}
+
+/// Invariant 0003's regression: a manual base writes p.txt; s0 holds p.txt
+/// as it is (no change) and q.txt; s1 holds p.txt again, another version.
+/// Level 2 drops the base (s1 owns p.txt) and keeps s0 (it owns q.txt),
+/// whose tree must still hold its p.txt, though it never changed it.
+#[test]
+fn a_kept_snapshot_still_holds_an_item_a_later_commit_owns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = history(
+        tmp.path(),
+        &[&[("p.txt", "v1\n"), ("q.txt", "q\n")], &[("p.txt", "v2\n")]],
+    );
+    let base = manual(&repo, None, &[("p.txt", "v1\n")], &[], "Base", T0 - DAY);
+    on_a_manual_base(&repo, &base);
+    let tree = tree_of(&repo);
+    let out = compact(&repo, "2", &after_everything(), &[]);
+    assert!(
+        out.contains("('Base'): every path it holds is held later"),
+        "{out}"
+    );
+    assert_eq!(subjects(&repo), "Snapshot s0\nSnapshot s1\n");
+    assert_eq!(tree_of(&repo), tree);
+    each_snapshot_holds_its_items(&repo, "main/default-1");
 }

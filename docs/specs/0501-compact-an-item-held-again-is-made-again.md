@@ -77,7 +77,13 @@ already dates a file (0452 S6, level 1).
   a snapshot that changes nothing but owns a path keeps its record.
 - **S4. The owner's rewrite:** a kept commit's changes are, in order, its
   own, and for each path it owns that the rebuilt tree lacks or holds
-  other bytes for, that path with its original tree's bytes. A deletion
+  other bytes for, that path with its original tree's bytes. Unreduced,
+  a kept snapshot commit does the same for every item its block lists,
+  owned or not: its tree holds its items (invariant 0003). *Amended
+  2026-11-28:* without it, an item a snapshot held unchanged, its first
+  writer dropped and a later commit owning it, was left out of the kept
+  commit's tree while its block still listed it; a downstream's
+  snapshots, extracted again, were refused by such commits. A deletion
   is replayed only where the rebuilt tree holds the path: its writers
   dropped, there is nothing to delete, and the deletion owns nothing. A
   commit whose only owned paths are such deletions is dropped, decided
