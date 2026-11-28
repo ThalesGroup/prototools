@@ -13,6 +13,7 @@
 
 pub mod archive;
 pub mod cli;
+pub mod combine;
 pub mod compact;
 pub mod format;
 pub mod history;

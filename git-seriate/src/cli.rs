@@ -217,6 +217,21 @@ enum Command<E: Subcommand> {
         #[command(subcommand)]
         action: LineageAction,
     },
+    /// Lay out the tips of a history's lineages for a builder, one root
+    /// each, in the order given, and print the `-I` options in that order
+    /// (spec 0504): a path several lineages hold comes from the first.
+    Roots {
+        /// The history; the current branch's by default.
+        #[arg(long)]
+        into: Option<String>,
+        /// A lineage to combine, repeatable, in order; `default` alone if
+        /// none is given. Each lineage left out is said.
+        #[arg(long = "lineage", value_name = "NAME")]
+        lineages: Vec<String>,
+        /// A new or empty directory: DIR/<lineage>/ for each lineage named.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
     /// Move a repository of before spec 0499 to its layout: its snapshot
     /// branches under refs/seriate/snapshots/, then HISTORY, if given, to a
     /// history of lineages, HISTORY/default.
@@ -552,12 +567,7 @@ fn dispatch<E: Subcommand>(
                 (Some(date), _) => Cutoff::At(parse_date(&date)?),
                 (None, false) => Cutoff::Auto,
             };
-            let pattern = repo
-                .config_snapshot()
-                .string("seriate.itemPattern")
-                .map(|p| p.to_string())
-                .or_else(|| kit.item_pattern.clone());
-            let item_paths = Pattern(pattern);
+            let item_paths = item_paths(&repo, kit);
             let options = Options {
                 into,
                 cutoff,
@@ -639,12 +649,7 @@ fn dispatch<E: Subcommand>(
             identities,
         } => {
             let into_name = into.clone();
-            let pattern = repo
-                .config_snapshot()
-                .string("seriate.itemPattern")
-                .map(|p| p.to_string())
-                .or_else(|| kit.item_pattern.clone());
-            let item_paths = Pattern(pattern);
+            let item_paths = item_paths(&repo, kit);
             let forgotten = history::forget(
                 &repo,
                 &history::ForgetOptions {
@@ -787,6 +792,22 @@ fn dispatch<E: Subcommand>(
             }
         }
         Command::Lineage { action } => lineage(&repo, action, kit)?,
+        Command::Roots {
+            into,
+            lineages,
+            out,
+        } => {
+            let item_paths = item_paths(&repo, kit);
+            let name = history::resolve_history(&repo, into.as_deref())?;
+            let history = history::read_history(&repo, &name)?;
+            let order = crate::combine::order(&repo, &history, &lineages, &item_paths)?;
+            for line in order.left_out_lines() {
+                eprintln!("{line}");
+            }
+            for dir in crate::combine::roots(&repo, &history, &order, &item_paths, &out)? {
+                println!("-I {}", dir.display());
+            }
+        }
         Command::Accept {
             reason,
             from,
@@ -953,6 +974,17 @@ pub fn meeter<'k>(repo: &gix::Repository, kit: &'k Kit) -> Result<crate::meet::M
 /// After a command's meetings: the labels that differed, on standard
 /// error, then the refusal of every snapshot refused, if any (spec 0500
 /// S1a, S2).
+/// The item pattern: the repository's `seriate.itemPattern`, else the
+/// kit's.
+pub fn item_paths(repo: &gix::Repository, kit: &Kit) -> Pattern {
+    Pattern(
+        repo.config_snapshot()
+            .string("seriate.itemPattern")
+            .map(|p| p.to_string())
+            .or_else(|| kit.item_pattern.clone()),
+    )
+}
+
 pub fn met(meeter: &crate::meet::Meeter, kit: &Kit) -> Result<(), Error> {
     for line in meeter.labels_report(kit.verbose) {
         eprintln!("{line}");

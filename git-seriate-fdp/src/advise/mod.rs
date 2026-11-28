@@ -380,12 +380,7 @@ pub fn read(repo: &gix::Repository, kit: &Kit, into: Option<&str>) -> Result<Inp
     let branch = git_seriate::history::resolve_lineage_branch(repo, into)?;
     let head = tip(repo, &branch_ref(&branch)?)?
         .ok_or_else(|| Error::Refused(format!("no branch {branch:?}")))?;
-    let pattern = git_seriate::plugins::Pattern(
-        repo.config_snapshot()
-            .string("seriate.itemPattern")
-            .map(|p| p.to_string())
-            .or_else(|| kit.item_pattern.clone()),
-    );
+    let pattern = git_seriate::cli::item_paths(repo, kit);
     use git_seriate::plugins::ItemPaths;
     let blobs: Vec<(String, ObjectId)> = tree_files(repo, commit_tree(repo, head)?, "")?
         .into_iter()

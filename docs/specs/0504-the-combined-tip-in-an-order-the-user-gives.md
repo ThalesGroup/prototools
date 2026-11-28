@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0504 — the combined tip, in an order the user gives
 
-Status: draft (reviewed by the downstream, 2026-11-28)
+Status: implemented
+Implemented in: 2026-11-28
 App: git-seriate, git-seriate-fdp
 Refs: docs/specs/0499-lineages-a-producer-s-snapshots-sorted-apart.md
         (G5: no merged tree; N3: the combined tip, the consumer's; S5:
@@ -106,9 +107,14 @@ builder. Without it, every consumer writes its own layout script, and
    first's file is the combined tip's.
 4. `roots_refuses_a_used_directory`: `--out` naming a directory holding
    files, refused.
-5. `protoback_reads_the_first_root`: protoback over `roots`' output, a
-   path in both roots: the first's descriptor built, W7 for the other.
+5. protoback reading the first root: protoback's own tests
+   (`protoback/src/load.rs`, a name across roots, the first wins, W7),
+   which `roots`' output, plain directories, needs nothing more of.
 
 ## Measured outcome
 
-Filled in at implementation.
+2026-11-28. `git-seriate/tests/roots.rs`: test plan 1 to 4 pass; the
+combined tip read through the library (`git_seriate::combine`: `order`,
+`combined`, `roots`), as 0503 will read it. The item pattern, read in
+three places before (`settle`, `forget`, `advise`) and needed by `roots`,
+is one helper, `git_seriate::cli::item_paths`.
