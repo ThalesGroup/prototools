@@ -158,7 +158,6 @@ pub fn add_to(
     meeter: Option<&crate::meet::Meeter>,
 ) -> Result<Added, Error> {
     let identity = snapshot.source.identity.clone();
-    let ref_name = snapshot_ref(&identity)?;
     let mut rejected = snapshot.rejected;
     let Placed {
         files: placed,
@@ -170,6 +169,9 @@ pub fn add_to(
     if placed.is_empty() && record.is_empty() {
         return Ok(Added::Nothing);
     }
+    // Only now the name: one is refused only when something would be
+    // written under it (an input holding nothing may have any name).
+    let ref_name = snapshot_ref(&identity)?;
 
     let mut blobs = Vec::with_capacity(placed.len());
     for (path, bytes) in &placed {

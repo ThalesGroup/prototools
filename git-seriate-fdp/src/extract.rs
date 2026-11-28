@@ -275,6 +275,11 @@ pub struct Input<'a> {
     pub build_time: i64,
     /// Its snapshot's labels, unless grouped.
     pub metadata: Vec<(String, String)>,
+    /// Its refusals alone kept as a record-only snapshot (0495's exception),
+    /// unless grouped: the caller's to say, as a file copied to be scanned
+    /// is worth recording and a file scanned in place may not be (spec
+    /// 0502 S2a). `extract_files_into` keeps them.
+    pub keep_refusals: bool,
 }
 
 /// An input's rendered items, by part (spec 0495 S2): the rest, and each
@@ -422,6 +427,7 @@ impl Parts {
             identity,
             build_time,
             metadata,
+            keep_refusals,
         } = written;
         let group = if self.sets.is_empty() {
             options.group.clone()
@@ -435,9 +441,10 @@ impl Parts {
             group: group.clone(),
             metadata: metadata.to_vec(),
         };
-        // Refusals alone are kept, as a record-only snapshot.
+        // Refusals alone are kept, as a record-only snapshot (0495), when
+        // the caller asks (spec 0502 S2a); else nothing is written.
         let mut record = self.record;
-        if self.rest.is_empty() && record.is_empty() && !self.rejected.is_empty() {
+        if keep_refusals && self.rest.is_empty() && record.is_empty() && !self.rejected.is_empty() {
             record.push(("refused".into(), self.rejected.len().to_string()));
         }
         let mut outcomes = vec![Outcome {
@@ -489,6 +496,7 @@ struct Written<'a> {
     identity: &'a str,
     build_time: i64,
     metadata: &'a [(String, String)],
+    keep_refusals: bool,
 }
 
 /// An input's label as it prefixes origins in a group: `%`, `!` and `;`
@@ -542,6 +550,7 @@ impl<'o> Extraction<'o> {
                     identity: &input.identity,
                     build_time: input.build_time,
                     metadata: &input.metadata,
+                    keep_refusals: input.keep_refusals,
                 };
                 self.outcomes
                     .extend(parts.write(sink, meeter, written, self.options)?);
@@ -563,6 +572,8 @@ impl<'o> Extraction<'o> {
                 identity,
                 build_time: self.options.build_time.or(self.latest).unwrap_or(0),
                 metadata: &self.options.metadata,
+                // A group's members' refusals go with its snapshot.
+                keep_refusals: true,
             };
             self.outcomes
                 .extend(group.write(sink, meeter, written, self.options)?);
@@ -680,6 +691,7 @@ pub fn extract_files_into(
             bytes: Cow::Owned(bytes),
             build_time: options.build_time.unwrap_or(time),
             metadata: options.metadata.clone(),
+            keep_refusals: true,
         };
         extraction.add(sink, meeter, kit, &extractor, input)?;
     }

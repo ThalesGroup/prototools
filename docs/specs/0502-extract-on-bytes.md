@@ -59,7 +59,7 @@ on bytes, so that it can call it rather than copy it.
   `identity` (its snapshot's, unless grouped), `bytes`, a `Cow<'a, [u8]>`
   (borrowed from a caller's map, or owned when a caller copied a member
   stored in several extents), `build_time`, `metadata` (its snapshot's
-  labels, unless grouped).
+  labels, unless grouped), `keep_refusals` (S2a).
 - **S2. `extract_inputs_into(sink, meeter, kit, extractor, inputs,
   options) -> Result<Vec<Outcome>, Error>`:** for each input, 0495's
   parts (`Parts::of`, the split unless `no_split`), written under its
@@ -72,8 +72,22 @@ on bytes, so that it can call it rather than copy it.
 - **S2a. An input holding nothing:** no item, no record entry, no
   refusal: nothing written (`Added::Nothing`), its outcome still naming
   the identity it would have had. An input whose every descriptor was
-  refused is a record-only snapshot, keeping the refusals (0495, as
-  today).
+  refused is a record-only snapshot keeping the refusals (0495's
+  exception) when its `keep_refusals` says so, else nothing is written:
+  the caller knows whether an input's refusals are worth a snapshot (a
+  member copied out of an archive to be scanned, recorded; a source file
+  scanned in place that mentions a descriptor-like name in a comment,
+  not). `extract_files_into` keeps them, so the command line is
+  unchanged; a group's members' refusals go with its snapshot.
+  *Amended 2026-11-28,* the downstream having found 72 record-only
+  snapshots of 117 on one archive, 160 refusals of Python sources, type
+  stubs and YAML files, all `implausible-name`, none ever a descriptor.
+- **S2b. A name checked only for a snapshot written:** `store::add_to`
+  returns `Added::Nothing` before building the snapshot's ref name, so
+  that an input holding nothing may have a name no ref can bear (a
+  `.gitignore` of a runfiles tree); one holding something under such a
+  name is refused, as before. *Amended 2026-11-28,* found by the
+  downstream.
 - **S3. `Outcome`:** `input` (the label, a file's path for
   `extract_files_into`), `identity` (written, or that would have been:
   a rest's or a set's `<identity>!<label>`), `set` (`None` for a rest, a
@@ -109,6 +123,11 @@ on bytes, so that it can call it rather than copy it.
 4. `a_groups_labels`: with `as_one`, the snapshot's labels
    `options.metadata`, the inputs' unused.
 5. The existing `extract` tests unchanged, through `extract_files_into`.
+6. `refusals_alone_kept_only_when_asked`: the corpus's decoys, every
+   descriptor refused: a record-only snapshot with `keep_refusals`,
+   nothing without, the outcome naming its identity either way.
+7. `a_name_is_checked_only_when_something_is_written`: `t/.gitignore`
+   holding nothing passes; holding descriptors, refused.
 
 ## Measured outcome
 
@@ -119,4 +138,5 @@ and on files equal in commit tree and message, alone (a rest and two
 sets) and grouped; the existing `extract` tests unchanged through
 `extract_files_into`, which now reads each file when its turn comes and
 hands it on as an `Input`. The command line's messages name an input by
-`Outcome.input`, a file's path as before.
+`Outcome.input`, a file's path as before. Amended the same day (S2a,
+S2b): tests 6 and 7 pass.

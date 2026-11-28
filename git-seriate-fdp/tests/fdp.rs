@@ -943,6 +943,7 @@ fn input<'a>(
         bytes,
         build_time: 1_700_000_000,
         metadata: Vec::new(),
+        keep_refusals: true,
     }
 }
 
@@ -1093,4 +1094,79 @@ fn a_groups_labels() {
         g.block.source.metadata,
         [("k".to_string(), "the group's".to_string())]
     );
+}
+
+/// Spec 0502 S2a: an input whose every descriptor was refused (the corpus's
+/// decoys) is a record-only snapshot when its refusals are kept, as
+/// `extract_files_into` keeps them, and nothing at all when they aren't.
+#[test]
+fn refusals_alone_kept_only_when_asked() {
+    let decoys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fdp-scan/tests/corpus/decoys.bin");
+    let bytes = std::fs::read(&decoys).unwrap();
+    let options = ExtractOptions::default();
+    let (kept, outcomes) = on_bytes(
+        vec![input(&decoys, "decoys", bytes.as_slice().into())],
+        &options,
+    );
+    assert_eq!(kept.len(), 1, "a record-only snapshot");
+    assert!(matches!(
+        outcomes[0].added,
+        git_seriate::store::Added::Written { .. }
+    ));
+    let mut dropped = input(&decoys, "decoys", bytes.as_slice().into());
+    dropped.keep_refusals = false;
+    let (none, outcomes) = on_bytes(vec![dropped], &options);
+    assert!(none.is_empty(), "nothing written");
+    assert_eq!(outcomes[0].added, git_seriate::store::Added::Nothing);
+    assert_eq!(outcomes[0].identity, "decoys");
+}
+
+/// An input holding nothing may have any name: `add_to` checks a ref name
+/// only when it would write under it. A file no ref can be named after
+/// (`.gitignore`) passes when empty, and is refused when it holds items.
+#[test]
+fn a_name_is_checked_only_when_something_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (x, _) = sets_and_plain(tmp.path());
+    let bx = std::fs::read(&x).unwrap();
+    let empty = vec![0u8; 64];
+    let options = ExtractOptions {
+        no_split: true,
+        ..ExtractOptions::default()
+    };
+    let (written, outcomes) = on_bytes(
+        vec![input(
+            Path::new("t/.gitignore"),
+            "t/.gitignore",
+            empty.as_slice().into(),
+        )],
+        &options,
+    );
+    assert!(written.is_empty());
+    assert_eq!(outcomes[0].added, git_seriate::store::Added::Nothing);
+
+    let tmp2 = tempfile::tempdir().unwrap();
+    let (_, r) = repo(tmp2.path());
+    let kit = kit(&r).unwrap();
+    let schema = Schema::of(&r).unwrap();
+    let extractor = git_seriate_fdp::extract::FdpExtractor {
+        schema: &schema,
+        options: fdp_scan::ScanOptions::default(),
+        inflate: None,
+    };
+    let err = git_seriate_fdp::extract::extract_inputs_into(
+        &mut git_seriate::store::Sink::Repo(&r),
+        None,
+        &kit,
+        &extractor,
+        vec![input(
+            Path::new("t/.gitignore"),
+            "t/.gitignore",
+            bx.as_slice().into(),
+        )],
+        &options,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("not a valid ref name"), "{err}");
 }
