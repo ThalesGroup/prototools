@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0503 — advise over a history: the lineages read as the consumer combines them
 
-Status: draft (reviewed by the downstream, 2026-11-28)
+Status: implemented
+Implemented in: 2026-11-28
 App: git-seriate-fdp
 Refs: docs/specs/0499-lineages-a-producer-s-snapshots-sorted-apart.md
         (G5: no merged tree; N3: the combined tip, the consumer's, one
@@ -127,4 +128,23 @@ Answered by the downstream, 2026-11-28:
 
 ## Measured outcome
 
-Filled in at implementation.
+2026-11-28. `git-seriate-fdp/tests/advise.rs`: test plan 1 to 4 pass
+(`the_order_from_0504`, `a_path_taken_from_the_first_lineage`,
+`the_same_once_canonical`, `one_lineage_as_today`); 3a, a `~N` copy
+counted under its name, by the unit test of `advise::combined`'s naming,
+a `~2` copy existing only beside its first in one lineage's tree. 3b, by
+test 2: the winner dated by its source (day 1) against the other's (day
+5).
+
+As implemented:
+- `advise --into H` of several lineages, no `--lineage`, reads `default`
+  alone and says the others left out, where 0499 refused (its S6 test
+  amended); `--lineage` with `--into H/L`, refused.
+- A lineage's sources keep only the paths it gives in the combination, so
+  that no source is said to hold a version another lineage's file
+  replaced; the overlaps are dated from each lineage's own sources.
+- The `[lineage]` tags on problems in `--json` (`lineages`), the text and
+  `STATUS.md`; `fixups.yaml` carries no lineage at all, comments
+  included, which S3 allows.
+- 0499 S6's report of what the contents suggest, made for each lineage
+  read.

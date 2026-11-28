@@ -78,9 +78,15 @@ enum Fdp {
     /// What the history can't hold in one schema database, and which
     /// sources could fix it.
     Advise {
-        /// The history branch; the current one by default.
+        /// The history, or one of its lineages, H/L; the current one by
+        /// default.
         #[arg(long)]
         into: Option<String>,
+        /// Over a history, a lineage to combine, repeatable, in order, the
+        /// first holding a path winning it; `default` alone if none is
+        /// given. Each lineage left out is said.
+        #[arg(long = "lineage", value_name = "NAME")]
+        lineages: Vec<String>,
         /// Write fixups.yaml and STATUS.md into DIR.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -137,6 +143,7 @@ fn main() -> ExitCode {
                 }
                 Fdp::Advise {
                     into,
+                    lineages,
                     out,
                     json,
                     check,
@@ -145,6 +152,7 @@ fn main() -> ExitCode {
                 } => {
                     let options = advise::Options {
                         into,
+                        lineages,
                         out,
                         json,
                         check,

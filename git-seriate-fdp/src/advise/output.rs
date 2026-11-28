@@ -3,6 +3,8 @@
 //
 // SPDX-License-Identifier: MIT
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use super::actions::actions;
@@ -14,7 +16,15 @@ use super::{fixups, status, Input, Source};
 /// problems when given. Refused if the report isn't from the current
 /// fixups.
 /// `command` is how the generated files name the command (S7's wording).
-pub fn advise(input: &Input, report: Option<&Value>, command: &str) -> Result<Value, String> {
+/// `lineage_of`, each path's lineage over a history's lineages combined
+/// (spec 0503 S3), empty over one: each problem then names its lineages,
+/// in `lineages` and in STATUS.md, never in the fixups.
+pub fn advise(
+    input: &Input,
+    report: Option<&Value>,
+    command: &str,
+    lineage_of: &BTreeMap<String, String>,
+) -> Result<Value, String> {
     let a = analyze(input);
     let (mut ps, dependents) = problems_and_dependents(&a, input);
     if let Some(r) = report {
@@ -23,18 +33,18 @@ pub fn advise(input: &Input, report: Option<&Value>, command: &str) -> Result<Va
     let (candidates, no_source) = actions(&ps, &input.sources);
     Ok(json!({
         "fixups": fixups::render(&a, &input.sources, command),
-        "status": status::render(&a, input, &ps, command),
+        "status": status::render(&a, input, &ps, command, lineage_of),
         "files": a.files.len(),
         "sources": input.sources.len(),
         "decisions": a.decisions.len(),
         "unreadable": a.unreadable,
-        "problems": ps.iter().map(problem).collect::<Vec<_>>(),
+        "problems": ps.iter().map(|p| with_lineages(problem(p), p, lineage_of)).collect::<Vec<_>>(),
         "candidates": candidates.iter().map(|c| json!({
             "group": c.group,
             "sources": c.sources.iter().map(|s| source(s)).collect::<Vec<_>>(),
-            "problems": c.problems.iter().map(|p| problem(p)).collect::<Vec<_>>(),
+            "problems": c.problems.iter().map(|p| with_lineages(problem(p), p, lineage_of)).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "no_source": no_source.iter().map(|p| problem(p)).collect::<Vec<_>>(),
+        "no_source": no_source.iter().map(|p| with_lineages(problem(p), p, lineage_of)).collect::<Vec<_>>(),
     }))
 }
 
@@ -52,6 +62,22 @@ pub fn check(sources: &[Source], files: &[(String, String)]) -> Value {
         out.insert(name.clone(), v);
     }
     Value::Object(out)
+}
+
+/// A problem's `lineages`, over a history's lineages combined (spec 0503
+/// S3); none over one.
+fn with_lineages(mut v: Value, p: &Problem, lineage_of: &BTreeMap<String, String>) -> Value {
+    if !lineage_of.is_empty() {
+        let mut lineages: Vec<&str> = p
+            .files
+            .iter()
+            .filter_map(|f| lineage_of.get(f).map(String::as_str))
+            .collect();
+        lineages.sort_unstable();
+        lineages.dedup();
+        v["lineages"] = json!(lineages);
+    }
+    v
 }
 
 fn problem(p: &Problem) -> Value {

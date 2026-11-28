@@ -606,13 +606,10 @@ fn a_straddled_copy_equal_but_for_its_options_is_reported_not_moved() {
         );
         assert!(!text.contains("Lineages ("), "{lineage}: {text}");
     }
-    let mut out = String::new();
-    let err = advise::run(&r, &kit, &Generic, &into_main(), &mut out).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("main has 2 lineages: give --into main/<lineage>, one of bundler, default"),
-        "{err}"
-    );
+    // Over the history, no order given: default alone, bundler said left
+    // out (spec 0503 N1, 0504 G2), where 0499 refused.
+    let reading = advise::reading(&r, &kit, &into_main()).unwrap();
+    assert_eq!(reading.branches, ["main/default"]);
 
     // A stated lineage's snapshot every copy of which is one of default's.
     // (exe4's copies are exe0's but for g.pb: a stated snapshot
@@ -649,4 +646,192 @@ fn a_straddled_copy_equal_but_for_its_options_is_reported_not_moved() {
         text.contains("git seriate lineage unset 'twin', then settle"),
         "{text}"
     );
+}
+
+// --- spec 0503: advise over a history, its lineages combined -----------------
+
+/// `e.proto`'s field `x`, with `json_name: "x"` (protoc's default, which
+/// `fdp`'s R1 drops): the same once canonical as without it.
+const E_WITH_DEFAULT: &str = r#"name: "e.proto" package: "p" message_type { name: "M" field { name: "x" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 json_name: "x" } }"#;
+const E_PLAIN: &str = r#"name: "e.proto" package: "p" message_type { name: "M" field { name: "x" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 } }"#;
+
+/// A history `main` of two lineages: `default`, a source `d1` on day 5
+/// holding `e.pb` as `default_e` and `f.pb`; `bundler`, a source `b1` on
+/// day 1 holding `e.pb` as `bundler_e` and `g.pb`.
+fn two_lineages(tmp: &std::path::Path, default_e: &str, bundler_e: &str) -> (gix::Repository, Kit) {
+    let r = gix::init_bare(tmp.join("repo.git")).unwrap();
+    let kit = kit(&r).unwrap();
+    add(&r, &kit, "d1", 5, &[("e.pb", default_e), ("f.pb", NEW)]);
+    add(&r, &kit, "b1", 1, &[("e.pb", bundler_e), ("g.pb", OLD)]);
+    env();
+    git_seriate::lineage::state(
+        &r,
+        &[("b1".to_string(), "bundler".to_string())],
+        "set bundler b1",
+        false,
+        None,
+    )
+    .unwrap();
+    settle(&r, &kit, &[]);
+    (r, kit)
+}
+
+fn over(lineages: &[&str]) -> advise::Options {
+    advise::Options {
+        into: Some("main".into()),
+        lineages: lineages.iter().map(|l| l.to_string()).collect(),
+        ..advise::Options::default()
+    }
+}
+
+/// Test 1: no `--lineage`, `default` alone, read as one lineage is; an
+/// unknown lineage refused; `--lineage` with `--into H/L` refused.
+#[test]
+fn the_order_from_0504() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, kit) = two_lineages(tmp.path(), E_PLAIN, STRIPPED);
+    let reading = advise::reading(&r, &kit, &over(&[])).unwrap();
+    assert_eq!(reading.branches, ["main/default"]);
+    assert!(reading.lineage_of.is_empty() && reading.overlaps.is_empty());
+    let paths: Vec<&str> = reading
+        .input
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(paths, ["e.pb", "f.pb"]);
+    let err = advise::reading(&r, &kit, &over(&["nope"]))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("no lineage \"nope\""), "{err}");
+    let err = advise::reading(
+        &r,
+        &kit,
+        &advise::Options {
+            into: Some("main/default".into()),
+            lineages: vec!["default".into()],
+            ..advise::Options::default()
+        },
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        err.contains("--lineage combines a history's lineages"),
+        "{err}"
+    );
+}
+
+/// Test 2: a path two lineages hold, different contents: the first named's
+/// version read, its lineage named on its problems; the overlap reported
+/// as differing, the winner's version not the newest (its source, day 1,
+/// against day 5).
+#[test]
+fn a_path_taken_from_the_first_lineage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, kit) = two_lineages(tmp.path(), E_PLAIN, STRIPPED);
+    let reading = advise::reading(&r, &kit, &over(&["bundler", "default"])).unwrap();
+    assert_eq!(reading.branches, ["main/bundler", "main/default"]);
+    let lineage_of: Vec<(&str, &str)> = reading
+        .lineage_of
+        .iter()
+        .map(|(p, l)| (p.as_str(), l.as_str()))
+        .collect();
+    assert_eq!(
+        lineage_of,
+        [
+            ("e.pb", "bundler"),
+            ("f.pb", "default"),
+            ("g.pb", "bundler")
+        ]
+    );
+    // The bundler's source holds e.pb; the default's no longer does.
+    let holds = |id: &str| {
+        reading
+            .input
+            .sources
+            .iter()
+            .find(|s| s.identity == id)
+            .unwrap()
+            .paths
+            .contains("e.pb")
+    };
+    assert!(holds("b1") && !holds("d1"));
+    assert_eq!(reading.overlaps.len(), 1);
+    let o = &reading.overlaps[0];
+    assert_eq!(
+        (
+            o.name.as_str(),
+            o.winner.as_str(),
+            o.others.as_slice(),
+            o.same,
+            o.winner_newest
+        ),
+        (
+            "e.pb",
+            "bundler",
+            &["default".to_string()][..],
+            false,
+            false
+        )
+    );
+    let (_, text) = advise_text(&r, &kit, &over(&["bundler", "default"]));
+    assert!(
+        text.contains("e.pb: bundler over default; they differ, bundler's version not the newest"),
+        "{text}"
+    );
+    let mut json = String::new();
+    advise::run(
+        &r,
+        &kit,
+        &Generic,
+        &advise::Options {
+            json: true,
+            ..over(&["bundler", "default"])
+        },
+        &mut json,
+    )
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["overlaps"][0]["winner"], "bundler");
+    assert_eq!(v["overlaps"][0]["same"], false);
+}
+
+/// Test 3: two lineages' versions differing only by what the canonical form
+/// drops: counted for their pair in the text, listed `same` in `--json`;
+/// the winner the newest when its source is (default first, day 5).
+#[test]
+fn the_same_once_canonical() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, kit) = two_lineages(tmp.path(), E_PLAIN, E_WITH_DEFAULT);
+    let reading = advise::reading(&r, &kit, &over(&["default", "bundler"])).unwrap();
+    assert_eq!(reading.overlaps.len(), 1);
+    assert!(reading.overlaps[0].same && reading.overlaps[0].winner_newest);
+    let (_, text) = advise_text(&r, &kit, &over(&["default", "bundler"]));
+    assert!(
+        text.contains("default and bundler: 1 the same once canonical"),
+        "{text}"
+    );
+    assert!(!text.contains("e.pb: default over"), "{text}");
+}
+
+/// Test 4: over one lineage, as today: `--into main/default`, or `main`
+/// with `default` alone, the same output, no lineage named, no overlap.
+#[test]
+fn one_lineage_as_today() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, kit) = two_lineages(tmp.path(), E_PLAIN, STRIPPED);
+    let (_, by_branch) = advise_text(
+        &r,
+        &kit,
+        &advise::Options {
+            into: Some("main/default".into()),
+            ..advise::Options::default()
+        },
+    );
+    let (_, alone) = advise_text(&r, &kit, &over(&["default"]));
+    assert_eq!(by_branch, alone);
+    assert!(!alone.contains("Held by several lineages"), "{alone}");
+    assert!(!alone.contains("[default]"), "{alone}");
 }

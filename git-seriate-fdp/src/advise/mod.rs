@@ -11,6 +11,7 @@
 
 pub mod actions;
 pub mod check;
+pub mod combined;
 pub mod decide;
 pub mod fdp_info;
 pub mod fixups;
@@ -20,7 +21,7 @@ pub mod producers;
 pub mod report;
 pub mod status;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -120,6 +121,9 @@ pub struct Options {
     /// The history, or one of its lineages, `H/L` (spec 0499): the
     /// current branch's when `None`.
     pub into: Option<String>,
+    /// Over a history, the lineages combined, in order (spec 0503, 0504):
+    /// `default` alone when empty.
+    pub lineages: Vec<String>,
     /// Where to write `fixups.yaml` and `STATUS.md`.
     pub out: Option<PathBuf>,
     pub json: bool,
@@ -141,7 +145,8 @@ pub fn run(
     options: &Options,
     out: &mut String,
 ) -> Result<u8, Error> {
-    let input = read(repo, kit, options.into.as_deref())?;
+    let reading = reading(repo, kit, options)?;
+    let input = &reading.input;
     if options.check {
         let dir = options.out.clone().unwrap_or_else(|| PathBuf::from("."));
         let mut files = Vec::new();
@@ -191,12 +196,19 @@ pub fn run(
         ),
         None => None,
     };
-    let result =
-        output::advise(&input, report.as_ref(), &wording.command()).map_err(Error::Refused)?;
-    // What the contents suggest of producers (spec 0499 S6): reported only.
-    let history = git_seriate::history::resolve_history(repo, options.into.as_deref())?;
-    let branch = git_seriate::history::resolve_lineage_branch(repo, options.into.as_deref())?;
-    let suspects = producers::suspects(repo, kit, &history, &branch)?;
+    let result = output::advise(
+        input,
+        report.as_ref(),
+        &wording.command(),
+        &reading.lineage_of,
+    )
+    .map_err(Error::Refused)?;
+    // What the contents suggest of producers (spec 0499 S6): reported only,
+    // for each lineage read.
+    let mut suspects = Vec::new();
+    for branch in &reading.branches {
+        suspects.extend(producers::suspects(repo, kit, &reading.history, branch)?);
+    }
     if let Some(dir) = &options.out {
         std::fs::create_dir_all(dir)?;
         std::fs::write(
@@ -215,6 +227,22 @@ pub fn run(
         });
         if options.strict {
             actions["not_foreseen"] = Value::Array(not_foreseen(&result));
+        }
+        if !reading.lineage_of.is_empty() {
+            actions["overlaps"] = reading
+                .overlaps
+                .iter()
+                .map(|o| {
+                    serde_json::json!({
+                        "path": o.name,
+                        "winner": o.winner,
+                        "others": o.others,
+                        "same": o.same,
+                        "winner_newest": o.winner_newest,
+                        "by_writer": o.by_writer,
+                    })
+                })
+                .collect();
         }
         if !suspects.is_empty() {
             actions["lineages"] = suspects
@@ -248,6 +276,12 @@ pub fn run(
                     s.remedy
                 ));
             }
+        }
+        if !reading.overlaps.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&overlaps_text(&reading.overlaps));
         }
         if options.strict {
             let unforeseen = not_foreseen(&result);
@@ -289,8 +323,19 @@ fn problem_line(p: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
+    let lineages: Vec<&str> = p["lineages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let tag = if lineages.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", lineages.join(", "))
+    };
     let mut line = format!(
-        "   - {:<16} {}: {}",
+        "   - {:<16} {}: {}{tag}",
         p["kind"].as_str().unwrap_or(""),
         files.join(", "),
         p["detail"].as_str().unwrap_or("")
@@ -374,11 +419,112 @@ pub fn actions_text(result: &Value, wording: &dyn Wording) -> String {
     text
 }
 
-/// The history's descriptors and sources (spec 0454 S2).
+/// What `advise` reads: its input, each path's lineage when several are
+/// combined (none over one), the names several hold, the history, and the
+/// lineage branches read.
+pub struct Reading {
+    pub input: Input,
+    pub lineage_of: BTreeMap<String, String>,
+    pub overlaps: Vec<combined::Overlap>,
+    pub history: String,
+    pub branches: Vec<String>,
+}
+
+/// One lineage, `--into H/L`; or a history, its lineages in the order
+/// `options.lineages` gives (spec 0504: `default` alone without one, each
+/// lineage left out said on standard error), combined when several
+/// (spec 0503).
+pub fn reading(repo: &gix::Repository, kit: &Kit, options: &Options) -> Result<Reading, Error> {
+    let name = git_seriate::history::resolve_history(repo, options.into.as_deref())?;
+    let one_lineage = options.into.as_deref().is_some_and(|into| into != name);
+    if one_lineage {
+        if !options.lineages.is_empty() {
+            return Err(Error::Refused(format!(
+                "--lineage combines a history's lineages: give --into {name}"
+            )));
+        }
+        let branch = git_seriate::history::resolve_lineage_branch(repo, options.into.as_deref())?;
+        return Ok(Reading {
+            input: read_branch(repo, kit, &branch)?,
+            lineage_of: BTreeMap::new(),
+            overlaps: Vec::new(),
+            history: name,
+            branches: vec![branch],
+        });
+    }
+    let history = git_seriate::history::read_history(repo, &name)?;
+    let items = git_seriate::cli::item_paths(repo, kit);
+    let order = git_seriate::combine::order(repo, &history, &options.lineages, &items)?;
+    for line in order.left_out_lines() {
+        eprintln!("{line}");
+    }
+    let branches: Vec<String> = order.named.iter().map(|l| history.branch(l)).collect();
+    if let [branch] = &branches[..] {
+        return Ok(Reading {
+            input: read_branch(repo, kit, branch)?,
+            lineage_of: BTreeMap::new(),
+            overlaps: Vec::new(),
+            history: name,
+            branches,
+        });
+    }
+    let c = combined::read(repo, kit, &history, &order)?;
+    Ok(Reading {
+        input: c.input,
+        lineage_of: c.lineage_of,
+        overlaps: c.overlaps,
+        history: name,
+        branches,
+    })
+}
+
+/// The paths several lineages hold (spec 0503 S4): those that differ, one
+/// line each; those the same once canonical, counted per pair of lineages.
+pub fn overlaps_text(overlaps: &[combined::Overlap]) -> String {
+    let mut out = String::from("Held by several lineages (the first named wins):\n");
+    for o in overlaps.iter().filter(|o| !o.same) {
+        let newest = if o.winner_newest {
+            "the newest"
+        } else {
+            "not the newest"
+        };
+        let dated = if o.by_writer {
+            ", dated by a writer, no source holding it"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "   - {}: {} over {}; they differ, {}'s version {newest}{dated}\n",
+            o.name,
+            o.winner,
+            o.others.join(", "),
+            o.winner
+        ));
+    }
+    let mut same: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for o in overlaps.iter().filter(|o| o.same) {
+        for other in &o.others {
+            *same.entry((o.winner.clone(), other.clone())).or_default() += 1;
+        }
+    }
+    for ((winner, other), n) in same {
+        out.push_str(&format!(
+            "   - {winner} and {other}: {n} the same once canonical\n"
+        ));
+    }
+    out
+}
+
+/// The history's descriptors and sources (spec 0454 S2): one lineage,
+/// `into` naming it, or the history's only one.
 pub fn read(repo: &gix::Repository, kit: &Kit, into: Option<&str>) -> Result<Input, Error> {
-    // One line of versions: a lineage's branch (spec 0499 S5).
     let branch = git_seriate::history::resolve_lineage_branch(repo, into)?;
-    let head = tip(repo, &branch_ref(&branch)?)?
+    read_branch(repo, kit, &branch)
+}
+
+/// One lineage's branch's descriptors and sources (spec 0454 S2, 0499 S5).
+pub fn read_branch(repo: &gix::Repository, kit: &Kit, branch: &str) -> Result<Input, Error> {
+    let head = tip(repo, &branch_ref(branch)?)?
         .ok_or_else(|| Error::Refused(format!("no branch {branch:?}")))?;
     let pattern = git_seriate::cli::item_paths(repo, kit);
     use git_seriate::plugins::ItemPaths;

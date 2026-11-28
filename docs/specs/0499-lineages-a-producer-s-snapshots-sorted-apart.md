@@ -256,7 +256,10 @@ Decided at implementation, beyond the text above:
   emptied: its branch deleted, its tip saved as `H/L-N`, gone from the
   record. Forgetting every snapshot of the history stays refused.
 - **`--into H/L`** names the history `H`; `advise` reads one lineage,
-  `H` when it has one, else `H/L`, the refusal naming them.
+  `H` when it has one, else `H/L`, the refusal naming them. *Superseded
+  2026-11-28 by 0503 and 0504:* over a history, `advise` reads the
+  lineages `--lineage` names, combined, `default` alone without one, each
+  left out said.
 - **One signer per command:** an encrypted key's passphrase is asked
   once, the records signed with the history commits.
 - **On the toy histories, the sort spares a straddle when it can:** a
