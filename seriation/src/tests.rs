@@ -336,3 +336,120 @@ fn versions_out_of_the_window_are_not_fetched() {
     assert_eq!(texts.1.get(&(1, 1)), Some(&1), "{:?}", texts.1);
     assert_eq!(sorted.order.len(), 4);
 }
+
+/// Spec 0507 test 1 (S4): `score` on the order `sort` returns gives the
+/// scores `sort` reports for its last phase, tau included.
+#[test]
+fn score_of_sorts_result_is_sorts_last_score() {
+    for seed in [6, 11, 12] {
+        let (snapshots, mut texts) = history(seed, 50, 6, 30);
+        let settings = Settings::default();
+        let sorted = sort(&snapshots, &mut texts, &LinesChars, &settings).unwrap();
+        let ordered: Vec<Snapshot> = sorted.order.iter().map(|&i| snapshots[i].clone()).collect();
+        let scored = score(&ordered, &mut texts, &LinesChars, &settings).unwrap();
+        let last = sorted.phases.last().unwrap();
+        assert_eq!(Some(scored.edge_score), last.edge_score, "seed {seed}");
+        assert_eq!(
+            Some(scored.interleaving_score),
+            last.interleaving_score,
+            "seed {seed}"
+        );
+        assert_eq!(scored.tau, last.tau, "seed {seed}");
+        assert_eq!(scored.comparisons, sorted.phases[3].comparisons);
+        assert_eq!(scored.signals, sorted.phases[3].signals);
+        assert_eq!(scored.snapshots, snapshots.len());
+    }
+}
+
+/// One file in versions A (`a`) and B (`a`, `b`): x and z hold A, y holds
+/// B, all built at once, so every pair is compared.
+fn xyz(ids: [&str; 3]) -> (Vec<Snapshot>, Texts) {
+    let texts = Texts(HashMap::from([
+        ((0, 0), b"a\n".to_vec()),
+        ((0, 1), b"a\nb\n".to_vec()),
+    ]));
+    let snapshot = |id: &str, version| Snapshot {
+        identity: id.into(),
+        build_time: 0,
+        order_hint: None,
+        items: vec![(0, version)],
+    };
+    let snapshots = vec![
+        snapshot(ids[0], 0),
+        snapshot(ids[1], 1),
+        snapshot(ids[2], 0),
+    ];
+    (snapshots, texts)
+}
+
+/// Spec 0507 test 2, by hand. The pair x, z of equal versions is an edge
+/// each way, costing 1 in any order; A in B gives x → y and z → y.
+/// - x, y, z: z after y contradicts z → y, so the edge score is −2; A, B, A
+///   is one straddle.
+/// - x, z, y: −1, and no straddle.
+#[test]
+fn score_keeps_the_order_given() {
+    let (s, mut texts) = xyz(["x", "y", "z"]);
+    let settings = Settings::default();
+    let given = score(&s, &mut texts, &LinesChars, &settings).unwrap();
+    assert_eq!(
+        given,
+        Scores {
+            snapshots: 3,
+            edge_score: -2,
+            interleaving_score: -1,
+            tau: 0,
+            comparisons: 2,
+            signals: 2,
+        }
+    );
+    let other = [s[0].clone(), s[2].clone(), s[1].clone()];
+    let other = score(&other, &mut texts, &LinesChars, &settings).unwrap();
+    assert_eq!((other.edge_score, other.interleaving_score), (-1, 0));
+}
+
+/// Spec 0507 test 3: built y, z, x a day apart, within the window, the
+/// order x, y, z is scored as given, not as phase 1 would sort it.
+#[test]
+fn score_runs_no_phase_1() {
+    let (mut s, mut texts) = xyz(["x", "y", "z"]);
+    for (snapshot, day) in s.iter_mut().zip([2, 0, 1]) {
+        snapshot.build_time = day * 86_400;
+    }
+    let scored = score(&s, &mut texts, &LinesChars, &Settings::default()).unwrap();
+    assert_eq!((scored.edge_score, scored.interleaving_score), (-2, -1));
+}
+
+/// Spec 0507 test 5: other identities, in another byte order, the same
+/// contents in the same order: the same scores.
+#[test]
+fn score_does_not_depend_on_identities() {
+    let settings = Settings::default();
+    let (a, mut texts) = xyz(["x", "y", "z"]);
+    let (b, _) = xyz(["zz", "m", "a"]);
+    let one = score(&a, &mut texts, &LinesChars, &settings).unwrap();
+    let two = score(&b, &mut texts, &LinesChars, &settings).unwrap();
+    assert_eq!(one, two);
+}
+
+/// Spec 0507 S1: two snapshots sharing an identity are refused, as `sort`
+/// refuses them.
+#[test]
+fn score_refuses_a_repeated_identity() {
+    let (mut s, mut texts) = xyz(["x", "y", "z"]);
+    s[2].identity = "x".into();
+    let refused = score(&s, &mut texts, &LinesChars, &Settings::default()).unwrap_err();
+    assert!(matches!(refused, Error::DuplicateIdentity(id) if id == "x"));
+}
+
+/// Spec 0507 S3: the graph built before phase 1, phases 1 and 2 carry the
+/// scores of their order, as phases 3 and 4 do.
+#[test]
+fn every_phase_is_scored() {
+    let (snapshots, mut texts) = history(6, 60, 8, 40);
+    let sorted = sort(&snapshots, &mut texts, &LinesChars, &Settings::default()).unwrap();
+    for p in &sorted.phases[1..] {
+        assert!(p.edge_score.is_some(), "{:?}", p.phase);
+        assert!(p.interleaving_score.is_some(), "{:?}", p.phase);
+    }
+}

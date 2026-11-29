@@ -117,7 +117,10 @@ instance count.
 
 ## Reported scores
 
-After every phase, the sort reports all scores, whichever one drove it:
+After every phase, the sort reports all scores, whichever one drove it,
+phases 1 and 2 included, the edge graph being built before phase 1
+(spec 0507 S3). `score` reports the same scores for an order given,
+with no search (spec 0507 S1):
 
 - **edge score** and **interleaving score**, as above;
 - **Kendall's tau** against the true hints, hidden ones included, as a

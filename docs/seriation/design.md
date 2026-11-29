@@ -78,10 +78,15 @@ for nothing. So:
 | 0, load | identities, items | assigns load indices in name order; builds the file and instance tables, the version keys deduplicated |
 | 1, build time | build times | stable sort by build time |
 | 2, order hints (opt-in) | order hints | places the snapshots that have one in hint order, and makes them barriers for phases 3 and 4 |
-| 3, containment | file contents, through the comparator | builds the edge graph, then moves snapshots to maximize the edge score |
+| 3, containment | file contents, through the comparator | moves snapshots to maximize the edge score, on the edge graph built before phase 1 |
 | 4, interleaving | version keys | moves snapshots to minimize A…B…A patterns |
 
-Only phase 3 reads contents. Each phase can be skipped; phase 0 cannot.
+Only phase 3's graph reads contents. It is built before phase 1, since
+it doesn't depend on the order, so that every phase's order is scored
+(spec 0507 S3); skipping phase 3 skips the graph. Each phase can be
+skipped; phase 0 cannot. `score` takes an order as given and reports its
+scores with the same code, with no phase 1, no phase 2 and no search
+(spec 0507 S1).
 
 ### Phase 1: build time
 

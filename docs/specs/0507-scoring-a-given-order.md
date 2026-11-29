@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0507 — scoring a given order with the sort's own code
 
-Status: draft
+Status: implemented
+Implemented in: 2026-11-29
 App: seriation, git-seriate
 Refs: docs/specs/0451-seriation-the-sort-as-a-library.md (the sort, its
         phases and its report, `PhaseReport`),
@@ -109,15 +110,19 @@ from 0.3 % to 4.5 % (0506 S3).
     named;
   - **`score --from FILE`** does the same with one identity per line,
     blank lines and `#` lines ignored;
-  - **`score --into HISTORY [--lineage L]`** scores each lineage's
-    branch as it stands, in its order, or lineage `L` alone. Its
-    snapshot commits are scored, and its manual commits skipped.
+  - **`score [--into HISTORY] [--lineage L]`** scores each lineage's
+    branch as it stands, in its order, or lineage `L` alone: the history
+    `--into` names, else the current branch's, as for `settle`. Its
+    snapshot commits are scored, from the walk `settle --no-cutoff` would
+    re-sort, and its manual commits skipped; where the walk stops, its
+    warning is printed on standard error.
 
   The output is one line per order scored: `snapshots` (the number
   scored, so that a script can check that none was dropped),
   `edge_score`, `interleaving_score`, `tau`, `comparisons` and `signals`,
-  as `key=value` on standard output, preceded by the lineage's name with
-  `--into`. The same order scored twice gives the same line. It
+  as `key=value` on standard output, preceded by the lineage's branch
+  (`main/default`) when a history is scored. The same order scored twice
+  gives the same line. It
   ends with exit 0, and writes nothing to the repository. An identity
   that isn't a snapshot is refused, as `settle` refuses it. An identity
   named twice is refused too, since an order holds a snapshot once.
@@ -180,4 +185,20 @@ from 0.3 % to 4.5 % (0506 S3).
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Nothing the sort returns changed.** The corpora test, which checks
+  the order against the earlier implementation's, passes unchanged, and
+  so do all of git-seriate's tests but the one line S3 meant to change:
+  `--stats`' phase 1 line now ends `; edge score …; interleaving score
+  …`.
+- **The starting order, for the record:** the sort loads its snapshots
+  in their identities' byte order whatever order they are passed in
+  (`SortState::load`), and phase 1's sort is stable. So `score` puts
+  each snapshot back where it was passed after loading, and undated
+  `settle` starts from the identities' order, not from the history's.
+- **Test 6 is per lineage,** as written. Test 1 holds on three of the
+  generator's corpora; tests 2, 3 and 5 on the toy by hand, in the
+  library and at the command line.
+- **Not done:** the tutorial's `settle --stats` example
+  (`docs/git-seriate/tutorial.md`) still shows phase 1's line without
+  its scores. Its racks' contents are not in the tree, so its output
+  can't be regenerated, only guessed.

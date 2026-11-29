@@ -125,6 +125,25 @@ enum Command<E: Subcommand> {
         /// The snapshots to settle; every new one by default.
         branches: Vec<String>,
     },
+    /// Score an order with the sort's own code, with no search, and write
+    /// nothing: the snapshots named, in the order named, or each lineage's
+    /// branch of a history (the current one by default) as it stands. One
+    /// line per order: snapshots, edge_score, interleaving_score, tau,
+    /// comparisons and signals, as key=value.
+    Score {
+        /// Each lineage's branch of this history.
+        #[arg(long, conflicts_with_all = ["from", "identities"])]
+        into: Option<String>,
+        /// This lineage's branch alone.
+        #[arg(long, conflicts_with_all = ["from", "identities"])]
+        lineage: Option<String>,
+        /// The snapshots' identities, oldest first, one per line; blank
+        /// lines and lines beginning with # ignored.
+        #[arg(long, value_name = "FILE", conflicts_with = "identities")]
+        from: Option<PathBuf>,
+        /// The snapshots' identities, oldest first.
+        identities: Vec<String>,
+    },
     /// Garbage-collect the history before a cutoff.
     Compact {
         /// The history branch; the current one by default.
@@ -567,6 +586,56 @@ fn dispatch<E: Subcommand>(
                 Added::Nothing => say(format!("nothing to add: {} holds no file", dir.display())),
             }
             met(&meeter, kit)?;
+        }
+        Command::Score {
+            into,
+            lineage,
+            from,
+            identities,
+        } => {
+            let order = match from {
+                Some(file) => {
+                    let text = std::fs::read_to_string(&file)
+                        .map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
+                    text.lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                        .map(str::to_string)
+                        .collect()
+                }
+                None => identities,
+            };
+            let what = if order.is_empty() {
+                history::Scoring::History { into, lineage }
+            } else {
+                history::Scoring::Order(order)
+            };
+            let item_paths = item_paths(&repo, kit);
+            let plugins = Plugins {
+                renderer: kit.renderer.as_ref(),
+                canonicalizer: kit.canonicalizer.as_ref(),
+                item_paths: &item_paths,
+                comparator: kit.comparator.as_ref(),
+                legacy: kit.legacy.as_deref(),
+            };
+            let scored = history::score(&repo, &what, &seriation::Settings::default(), &plugins)?;
+            for s in &scored {
+                for w in &s.warnings {
+                    eprintln!("warning: {w}");
+                }
+                let c = &s.scores;
+                let prefix = s.branch.as_ref().map_or(String::new(), |b| format!("{b} "));
+                println!(
+                    "{prefix}snapshots={} edge_score={} interleaving_score={} tau={} \
+                     comparisons={} signals={}",
+                    c.snapshots,
+                    c.edge_score,
+                    c.interleaving_score,
+                    c.tau,
+                    c.comparisons,
+                    c.signals
+                );
+            }
         }
         Command::Settle {
             into,

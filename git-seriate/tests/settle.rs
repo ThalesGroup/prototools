@@ -859,8 +859,11 @@ fn stats_name_each_move_of_the_sort() {
         "{out}"
     );
     assert!(err.contains("sort: 3 snapshot(s)\n"), "{err}");
+    // Spec 0507 S3: phase 1 scored too, the graph built before it.
     assert!(
-        err.contains("phase 1 build time: 2 position(s) changed\n"),
+        err.contains(
+            "phase 1 build time: 2 position(s) changed; edge score -1; interleaving score 0\n"
+        ),
         "{err}"
     );
     assert!(err.contains("phase 2 order hints: skipped\n"), "{err}");

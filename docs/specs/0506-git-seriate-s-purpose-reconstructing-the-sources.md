@@ -248,10 +248,11 @@ a `.pb.go` path resolves it), but only its origins are implemented. Today
 
      **The starting order.** Today, with no dates (one build time for
      all), the search stays near the order it starts from, and that order
-     is the history's commits, then the new snapshots in their
-     identities' byte order (`store::list`): phase 1's sort by build
-     time is stable. A user's result there is partly the order of
-     their snapshots' names (Measurements). `order_hint` doesn't help
+     is the snapshots' identities' byte order, the history's commits and
+     the new snapshots alike: the sort loads its snapshots in that order
+     whatever order they are passed in (`SortState::load`), and phase 1's
+     sort by build time is stable. A user's result there is partly the
+     order of their snapshots' names (Measurements). `order_hint` doesn't help
      today: `settle` runs the sort with phase 2, the order hints, off.
      A starting order the caller gives, and whether the search keeps it
      where contents say nothing, is part of this step's spec.

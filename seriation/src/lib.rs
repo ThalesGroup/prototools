@@ -8,7 +8,8 @@
 //! A snapshot is the set of files a source held at one point of an unknown
 //! history. Given each snapshot's build time, its order hint when it has
 //! one, the version of each of its files, a way to fetch a version's bytes
-//! and a comparator, [`sort`] returns the order that best explains them.
+//! and a comparator, [`sort`] returns the order that best explains them,
+//! and [`score`] scores an order given, with no search (spec 0507).
 //! The algorithm is described in `docs/seriation/`.
 //!
 //! The crate reads no repository and prints nothing: the caller owns where
@@ -241,27 +242,43 @@ pub fn sort(
     let mut state = state::SortState::load(snapshots, settings.reveal_percent)?;
     let mut phases = vec![state.report(Phase::Load, false, 0)];
 
+    // Phase 3's graph, built first: it doesn't depend on the order, so
+    // phases 1 and 2 are scored too (spec 0507 S3).
+    let graph = if settings.skip.containment {
+        None
+    } else {
+        Some(state.build_edges(contents, comparator, settings.window)?)
+    };
+    // A phase's report with the interleaving score of its order, once the
+    // graph is built.
+    let scored = |state: &state::SortState, mut report: PhaseReport| {
+        if graph.is_some() {
+            report.interleaving_score = Some(interleaving::Untangle::new(state).score());
+        }
+        report
+    };
+
     // Phase 1.
     if settings.skip.build_time {
-        phases.push(state.report(Phase::BuildTime, true, 0));
+        phases.push(scored(&state, state.report(Phase::BuildTime, true, 0)));
     } else {
         let moved = state.sort_by_build_time();
-        phases.push(state.report(Phase::BuildTime, false, moved));
+        phases.push(scored(&state, state.report(Phase::BuildTime, false, moved)));
     }
 
     // Phase 2.
     if settings.order_hints {
         let moves = order_hints::place(&mut state);
-        phases.push(state.report(Phase::OrderHints, false, moves));
+        phases.push(scored(
+            &state,
+            state.report(Phase::OrderHints, false, moves),
+        ));
     } else {
-        phases.push(state.report(Phase::OrderHints, true, 0));
+        phases.push(scored(&state, state.report(Phase::OrderHints, true, 0)));
     }
 
     // Phase 3.
-    if settings.skip.containment {
-        phases.push(state.report(Phase::Containment, true, 0));
-    } else {
-        let (comparisons, signals) = state.build_edges(contents, comparator, settings.window)?;
+    if let Some((comparisons, signals)) = graph {
         let start = state.order();
         let steps = greedy::search(&mut state::EdgeSearch::new(&mut state), settings);
         let moved = named(start, steps);
@@ -271,6 +288,8 @@ pub fn sort(
         report.signals = signals;
         report.interleaving_score = Some(interleaving::Untangle::new(&state).score());
         phases.push(report);
+    } else {
+        phases.push(state.report(Phase::Containment, true, 0));
     }
 
     // Phase 4.
@@ -292,6 +311,55 @@ pub fn sort(
     Ok(Sorted {
         order: state.order(),
         phases,
+    })
+}
+
+/// The scores of one order (spec 0507 S1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scores {
+    /// The snapshots scored.
+    pub snapshots: usize,
+    /// Phase 3's score: the negated number of edges the order contradicts.
+    pub edge_score: i64,
+    /// Phase 4's: the negated straddle count.
+    pub interleaving_score: i64,
+    /// Kendall's tau against the true order hints, as [`PhaseReport::tau`].
+    pub tau: i64,
+    /// Phase 3's graph: pairs of different versions compared, and how many
+    /// the comparator ordered.
+    pub comparisons: u64,
+    pub signals: u64,
+}
+
+/// Score `snapshots` in the order passed, with the code [`sort`] searches
+/// with (spec 0507 S1): phase 3's graph built over `settings.window`, and
+/// no phase 1, no phase 2, no search. The graph depends on the build times
+/// only through the window, so an undated set (one build time for all)
+/// compares every pair of each file's instances; and nothing depends on
+/// the identities but their being distinct. `settings.skip` and
+/// `settings.order_hints` are not read.
+pub fn score(
+    snapshots: &[Snapshot],
+    contents: &mut dyn Contents,
+    comparator: &dyn Comparator,
+    settings: &Settings,
+) -> Result<Scores, Error> {
+    check_settings(settings)?;
+    let mut state = state::SortState::load(snapshots, settings.reveal_percent)?;
+    // Loaded in identity order: put each snapshot where it was passed.
+    let mut sid_at = vec![0u32; snapshots.len()];
+    for (sid, snap) in state.snaps.iter().enumerate() {
+        sid_at[snap.index] = sid as u32;
+    }
+    state.adopt_order(&sid_at);
+    let (comparisons, signals) = state.build_edges(contents, comparator, settings.window)?;
+    Ok(Scores {
+        snapshots: snapshots.len(),
+        edge_score: state.edge_score().unwrap_or(0),
+        interleaving_score: interleaving::Untangle::new(&state).score(),
+        tau: kendall::tau(&state),
+        comparisons,
+        signals,
     })
 }
 

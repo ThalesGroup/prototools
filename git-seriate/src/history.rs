@@ -693,6 +693,140 @@ pub struct Settled {
     pub notes: Vec<String>,
 }
 
+/// What `score` scores (spec 0507 S2).
+pub enum Scoring {
+    /// These snapshots, in this order.
+    Order(Vec<String>),
+    /// Each lineage's branch of the history `into` names (the current
+    /// branch's when `None`), in its order; `lineage` alone when given.
+    History {
+        into: Option<String>,
+        lineage: Option<String>,
+    },
+}
+
+/// One order scored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoredOrder {
+    /// The lineage's branch, with [`Scoring::History`].
+    pub branch: Option<String>,
+    pub scores: seriation::Scores,
+    /// What the walk of the branch warned of (where it stopped, say).
+    pub warnings: Vec<String>,
+}
+
+/// Score an order with the sort's own code (spec 0507 S2): the snapshots
+/// prepared as `settle` prepares them, the same kit and the same canonical
+/// items, then [`seriation::score`]. Nothing is written: canonical forms go
+/// to an in-memory object store, as under `settle --dry-run`.
+pub fn score(
+    repo: &gix::Repository,
+    what: &Scoring,
+    sort: &seriation::Settings,
+    plugins: &Plugins,
+) -> Result<Vec<ScoredOrder>, Error> {
+    let legacy = plugins.legacy;
+    let target = repo.clone().with_object_memory();
+    let listed = store::list_with(repo, legacy)?;
+    let by_branch: HashMap<&str, &store::Listed> =
+        listed.iter().map(|l| (l.identity.as_str(), l)).collect();
+    let scored = |inputs: &[SortInput]| -> Result<seriation::Scores, Error> {
+        let mut versions = Versions::new(&target, plugins);
+        let snapshots: Vec<seriation::Snapshot> = inputs
+            .iter()
+            .map(|input| versions.snapshot(input))
+            .collect::<Result<_, _>>()?;
+        seriation::score(&snapshots, &mut versions, plugins.comparator, sort)
+            .map_err(|e| Error::Refused(format!("scoring: {e}")))
+    };
+    match what {
+        Scoring::Order(identities) => {
+            let mut seen = HashSet::new();
+            let mut inputs = Vec::new();
+            for id in identities {
+                if !seen.insert(id.as_str()) {
+                    return Err(Error::Refused(format!(
+                        "{id:?} is named twice: an order holds a snapshot once"
+                    )));
+                }
+                match by_branch.get(id.as_str()) {
+                    Some(l) if l.block.contents.is_some() => {
+                        inputs.push(sort_input_from_branch(&target, l)?);
+                    }
+                    _ => return Err(Error::Refused(format!("{id:?} is not a snapshot"))),
+                }
+            }
+            Ok(vec![ScoredOrder {
+                branch: None,
+                scores: scored(&inputs)?,
+                warnings: Vec::new(),
+            }])
+        }
+        Scoring::History { into, lineage } => {
+            let name = resolve_history(repo, into.as_deref())?;
+            let history = read_history(repo, &name)?;
+            let tips: Vec<(&String, &ObjectId)> = match lineage {
+                Some(l) => match history.tips.get_key_value(l) {
+                    Some(tip) => vec![tip],
+                    None => {
+                        return Err(Error::Refused(format!(
+                            "history {name} has no lineage {l:?}"
+                        )))
+                    }
+                },
+                None => history.tips.iter().collect(),
+            };
+            if tips.is_empty() {
+                return Err(Error::Refused(format!(
+                    "history {name} has no lineage: nothing to score"
+                )));
+            }
+            let rules = plugins.canonicalizer.rule_sets();
+            let renderer = plugins.renderer.version();
+            let trust = Trust {
+                rules: &rules,
+                renderer: &renderer,
+                verify: false,
+            };
+            let mut out = Vec::new();
+            for (lineage, &tip) in tips {
+                let mut report = Report::default();
+                let walk = walk(
+                    repo,
+                    Some(tip),
+                    None,
+                    0,
+                    plugins.item_paths,
+                    legacy,
+                    &mut report,
+                )?;
+                let mut trees = Trees::default();
+                let mut inputs = Vec::new();
+                // The region, oldest first: the branch's order.
+                for entry in walk.entries[..walk.region_len].iter().rev() {
+                    if let Entry::Snapshot(s) = entry {
+                        inputs.push(sort_input_from_history(
+                            &target,
+                            s,
+                            &by_branch,
+                            &trust,
+                            &mut trees,
+                            true,
+                            &mut report,
+                        )?);
+                    }
+                }
+                out.push(ScoredOrder {
+                    branch: Some(history.branch(lineage)),
+                    scores: scored(&inputs)?,
+                    warnings: report.warnings,
+                });
+            }
+            Ok(out)
+        }
+    }
+}
+
 /// Settle a history (spec 0452 S5, 0499 S3): each candidate to the branch
 /// of its lineage as the statements stand, each lineage sorted on its own;
 /// a snapshot whose lineage changed since moved (S3a), its former lineage
