@@ -12,6 +12,7 @@
 //! [`plugins`].
 
 pub mod archive;
+pub mod backups;
 pub mod cli;
 pub mod combine;
 pub mod compact;

@@ -5,8 +5,9 @@
 //! Where git-seriate keeps what (spec 0499 S2): snapshots under
 //! `refs/seriate/snapshots/`, a history as a branch per lineage,
 //! `<history>/<lineage>`, the history's record under
-//! `refs/seriate/histories/`, and the lineage statements' record,
-//! `refs/seriate/lineages`.
+//! `refs/seriate/histories/`, the lineage statements' record,
+//! `refs/seriate/lineages`, and the backups, under `refs/seriate/backups/`
+//! (spec 0505).
 
 use crate::Error;
 
@@ -16,6 +17,9 @@ pub const SNAPSHOTS: &str = "refs/seriate/snapshots/";
 pub const HISTORIES: &str = "refs/seriate/histories/";
 /// The lineage statements' record (S1b).
 pub const LINEAGES: &str = "refs/seriate/lineages";
+/// The namespace of the histories' backups, one set per operation
+/// (spec 0505): `refs/seriate/backups/<history>/<N>/<lineage>`.
+pub const BACKUPS: &str = "refs/seriate/backups/";
 /// Where `migrate` keeps a history's former branch, until pruned (S4).
 pub const MIGRATED: &str = "refs/seriate/migrated/";
 /// The lineage of every snapshot no statement names (S1).

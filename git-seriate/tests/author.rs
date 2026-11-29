@@ -299,6 +299,7 @@ fn a_rewrite_re_authors_only_the_authorless() {
         },
     )
     .unwrap()
+    .lineages
     .remove(0);
     assert_eq!(report.marked, 1, "{report:?}");
     let history = authors(&repo, "main/default");

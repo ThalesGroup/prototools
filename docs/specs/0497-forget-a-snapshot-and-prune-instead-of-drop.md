@@ -63,7 +63,8 @@ copies the history can rebuild; it removes nothing.
   the commits below it are kept as they were; those above are rewritten
   as a re-sort rewrites them, their blocks stamped with today's rule sets
   and renderer (spec 0464), their trees rebuilt without the forgotten
-  snapshots' items. The previous tip is saved as `NAME-N`. Then each
+  snapshots' items. The previous tip is saved as `NAME-N` (*superseded 2026-11-29 by
+  0505:* every lineage's, as one set). Then each
   forgotten snapshot's branch is deleted, so that `settle` doesn't put it
   back. `--dry-run` lists what it would do, and writes nothing, its
   listing saying "would" throughout.

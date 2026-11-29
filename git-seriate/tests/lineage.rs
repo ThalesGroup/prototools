@@ -386,7 +386,7 @@ fn a_lineage_stated_after_a_settle_moves_the_snapshot_at_the_next() {
         "{out}"
     );
     assert!(
-        out.contains("previous tip saved as main/default-1"),
+        out.contains("previous tips saved as refs/seriate/backups/main/1/*\n"),
         "{out}"
     );
     assert_eq!(
@@ -408,9 +408,7 @@ fn a_lineage_stated_after_a_settle_moves_the_snapshot_at_the_next() {
     let (ok, out, err) = git_seriate(&repo, &["settle", "--into", "main"]);
     assert!(ok, "{err}");
     assert!(
-        out.contains(
-            "emptied main/bundler: every snapshot of it moved; its tip saved as main/bundler-1"
-        ),
+        out.contains("emptied main/bundler: every snapshot of it moved\n"),
         "{out}"
     );
     assert!(subjects(&repo, "main/default").contains("exe2!set@100"));
@@ -504,9 +502,7 @@ fn forgetting_a_lineages_only_snapshot_empties_it() {
     assert!(ok, "{err}");
     assert!(out.contains("forgot exe2!set@100"), "{out}");
     assert!(
-        out.contains(
-            "emptied main/bundler: every snapshot of it forgotten; its tip saved as main/bundler-1"
-        ),
+        out.contains("emptied main/bundler: every snapshot of it forgotten\n"),
         "{out}"
     );
     assert_eq!(git(&repo, &["rev-parse", "main/default"]), default);

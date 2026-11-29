@@ -30,6 +30,7 @@ use gix::object::tree::EntryKind;
 use gix::refs::transaction::PreviousValue;
 use gix::ObjectId;
 
+use crate::backups::{Backups, Saved};
 use crate::format::Block;
 use crate::history::{
     apply, author_identity, authored, canonical_form, commit_tree, committer, diff, files,
@@ -76,7 +77,6 @@ pub struct Report {
     /// given the renderer's version (spec 0464 S3).
     pub marked: usize,
     pub moved: bool,
-    pub backup: Option<String>,
     pub warnings: Vec<String>,
     /// The snapshots deleted (or, with `dry_run`, to delete): those
     /// of the identities whose last commit is dropped, which `settle`
@@ -100,7 +100,8 @@ struct Commit {
     mark: bool,
 }
 
-/// Compact a history branch (spec 0452 S6).
+/// Compact a history, each lineage's branch (spec 0452 S6), the history's
+/// backup set taken before the first moves (spec 0505).
 ///
 /// With `plugins.legacy`, commits of an older format are read, and written
 /// in `format: 1`; commits with no renderer's version whose items are
@@ -110,7 +111,7 @@ pub fn compact(
     repo: &gix::Repository,
     options: &Options,
     plugins: &Plugins,
-) -> Result<Vec<Report>, Error> {
+) -> Result<Compacted, Error> {
     let name = crate::history::resolve_history(repo, options.into.as_deref())?;
     let history = crate::history::read_history(repo, &name)?;
     if history.tips.is_empty() {
@@ -118,20 +119,32 @@ pub fn compact(
     }
     // One signer for the command: an encrypted key's passphrase asked once.
     let signer = Signer::from_config(repo)?;
-    let mut reports = Vec::new();
+    let backups = Backups::new(repo, &history, options.dry_run)?;
+    let mut lineages = Vec::new();
     for lineage in history.tips.keys() {
-        reports.push(compact_branch(
+        lineages.push(compact_branch(
             repo,
             &history.branch(lineage),
             options,
             plugins,
             &signer,
+            &backups,
         )?);
     }
+    let saved = backups.saved();
     if !options.dry_run {
-        crate::history::record_history(repo, &signer, &history, "compact")?;
+        crate::history::record_history(repo, &signer, &history, "compact", saved.as_ref())?;
     }
-    Ok(reports)
+    Ok(Compacted { lineages, saved })
+}
+
+/// What [`compact`] did, or would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Compacted {
+    /// Each lineage's, in name order.
+    pub lineages: Vec<Report>,
+    /// The backup set taken (spec 0505), or that would be with `dry_run`.
+    pub saved: Option<Saved>,
 }
 
 /// One lineage's branch compacted.
@@ -141,6 +154,7 @@ fn compact_branch(
     options: &Options,
     plugins: &Plugins,
     signer: &Signer,
+    backups: &Backups,
 ) -> Result<Report, Error> {
     let legacy = plugins.legacy;
     let rules = plugins.canonicalizer.rule_sets();
@@ -597,21 +611,11 @@ fn compact_branch(
         });
         parent = Some(rewrite(parent, tree, c.id, message)?);
     }
+    backups.take(repo)?;
     if options.dry_run {
         return Ok(report);
     }
     let new_tip = parent.expect("a compacted history has a tip");
-    let backup = (1..)
-        .map(|n| format!("{branch}-{n}"))
-        .find(|b| matches!(branch_ref(b).and_then(|r| tip(repo, &r)), Ok(None)))
-        .unwrap();
-    store::set_ref(
-        repo,
-        &branch_ref(&backup)?,
-        PreviousValue::MustNotExist,
-        old_tip,
-    )?;
-    report.backup = Some(backup);
     store::set_ref(
         repo,
         &ref_name,

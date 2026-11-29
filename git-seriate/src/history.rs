@@ -11,6 +11,7 @@ use gix::object::tree::EntryKind;
 use gix::refs::transaction::PreviousValue;
 use gix::ObjectId;
 
+use crate::backups::{Backups, Saved};
 use crate::format::Block;
 use crate::layout::{lineage_branch, record_ref, snapshot_ref, DEFAULT_LINEAGE};
 use crate::plugins::{Canonicalizer, ItemPaths, Renderer};
@@ -77,6 +78,8 @@ pub struct Report {
     pub replayed: Vec<String>,
     /// Whether the branch moved (always false with `dry_run`).
     pub moved: bool,
+    /// The ref saving the branch's previous tip in the operation's backup
+    /// set (spec 0505), when it moved, or would, and had one.
     pub backup: Option<String>,
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
@@ -123,7 +126,8 @@ pub struct Change {
 /// One lineage's branch settled (spec 0452 S5), with `candidates`, the new
 /// snapshots to sort in, and the snapshots of `forget` left out of it
 /// (spec 0497): with any, no new snapshot is settled, and each must be in
-/// the re-sorted region.
+/// the re-sorted region. The history's backup set is taken before the
+/// branch moves (spec 0505).
 fn settle_with(
     repo: &gix::Repository,
     branch: &str,
@@ -131,6 +135,7 @@ fn settle_with(
     candidate_ids: &[String],
     forget: &HashSet<String>,
     signer: &Signer,
+    backups: &Backups,
 ) -> Result<Report, Error> {
     let branch = branch.to_string();
     let ref_name = branch_ref(&branch)?;
@@ -390,23 +395,15 @@ fn settle_with(
 
     // 7. The ref.
     let new_tip = parent;
-    if new_tip == old_tip || options.dry_run {
+    if new_tip == old_tip {
+        return Ok(report);
+    }
+    backups.take(repo)?;
+    report.backup = backups.of_branch(&branch);
+    if options.dry_run {
         return Ok(report);
     }
     let new_tip = new_tip.expect("a moved branch has a tip");
-    if let Some(old) = old_tip {
-        let backup = (1..)
-            .map(|n| format!("{branch}-{n}"))
-            .find(|b| matches!(branch_ref(b).and_then(|r| tip(repo, &r)), Ok(None)))
-            .unwrap();
-        store::set_ref(
-            repo,
-            &branch_ref(&backup)?,
-            PreviousValue::MustNotExist,
-            old,
-        )?;
-        report.backup = Some(backup);
-    }
     let expected = match old_tip {
         Some(old) => PreviousValue::MustExistAndMatch(gix::refs::Target::Object(old)),
         None => PreviousValue::MustNotExist,
@@ -571,6 +568,7 @@ fn write_history_record(
     tips: &BTreeMap<String, ObjectId>,
     statements: Option<ObjectId>,
     what: &str,
+    saved: Option<&Saved>,
 ) -> Result<Option<ObjectId>, Error> {
     if previous.record.is_some() && previous.recorded == *tips && previous.statements == statements
     {
@@ -613,10 +611,15 @@ fn write_history_record(
             parents.push(id);
         }
     }
-    let body: String = tips
+    let mut body: String = tips
         .iter()
         .map(|(l, id)| format!("{}: {}\n", lineage_branch(&previous.name, l), id))
         .collect();
+    // Information, not a reference: the set, by default, isn't pushed
+    // (spec 0505 S7).
+    if let Some(saved) = saved {
+        body.push_str(&format!("backups: {}\n", saved.set));
+    }
     let message = format!(
         "History {}: {what}, {} lineage(s)\n\n{body}",
         previous.name,
@@ -638,6 +641,7 @@ pub(crate) fn record_history(
     signer: &Signer,
     history: &History,
     what: &str,
+    saved: Option<&Saved>,
 ) -> Result<Option<ObjectId>, Error> {
     let mut tips = BTreeMap::new();
     for lineage in history.tips.keys() {
@@ -646,7 +650,7 @@ pub(crate) fn record_history(
         }
     }
     let statements = crate::lineage::read(repo)?.record;
-    write_history_record(repo, signer, history, &tips, statements, what)
+    write_history_record(repo, signer, history, &tips, statements, what, saved)
 }
 
 /// The snapshot commits of the history from `tip`, along first parents,
@@ -680,8 +684,10 @@ pub struct Settled {
     /// Each snapshot moved to another lineage (S3a): identity, from, to.
     pub moved: Vec<(String, String, String)>,
     /// Each lineage every snapshot of which moved out: its branch, deleted,
-    /// and the backup keeping its tip.
-    pub emptied: Vec<(String, String)>,
+    /// its tip in the backup set.
+    pub emptied: Vec<String>,
+    /// The backup set taken (spec 0505), or that would be with `dry_run`.
+    pub saved: Option<Saved>,
     /// The history's new record, when one was written.
     pub record: Option<ObjectId>,
     pub notes: Vec<String>,
@@ -696,6 +702,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
     let legacy = options.plugins.legacy;
     let name = resolve_history(repo, options.into.as_deref())?;
     let history = read_history(repo, &name)?;
+    let backups = Backups::new(repo, &history, options.dry_run)?;
     let statements = crate::lineage::read(repo)?;
     // One signer for the command: an encrypted key's passphrase asked once.
     let signer = Signer::from_config(repo)?;
@@ -815,19 +822,12 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
             .map(|(i, _, _)| i.as_str())
             .collect();
         if all.iter().all(|i| set.contains(*i)) {
-            let old = history.tips[lineage];
-            let backup = backup_name(repo, &branch)?;
+            backups.take(repo)?;
             if !options.dry_run {
-                store::set_ref(
-                    repo,
-                    &branch_ref(&backup)?,
-                    PreviousValue::MustNotExist,
-                    old,
-                )?;
-                store::delete_ref(repo, branch_ref(&branch)?, old)?;
+                store::delete_ref(repo, branch_ref(&branch)?, history.tips[lineage])?;
             }
             tips.remove(lineage);
-            out.emptied.push((branch, backup));
+            out.emptied.push(branch);
             continue;
         }
         let oldest = gone.iter().map(|(_, _, t)| *t).min().expect("one moved");
@@ -848,6 +848,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
             &[],
             &set,
             &signer,
+            &backups,
         )?;
         out.lineages.push(report);
     }
@@ -874,12 +875,21 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
         if candidates.is_empty() && options.cutoff == Cutoff::Auto {
             continue;
         }
-        let report = settle_with(repo, &branch, options, &candidates, &no_forget, &signer)?;
+        let report = settle_with(
+            repo,
+            &branch,
+            options,
+            &candidates,
+            &no_forget,
+            &signer,
+            &backups,
+        )?;
         out.lineages.push(report);
     }
     if out.lineages.is_empty() && out.emptied.is_empty() {
         out.notes.push("nothing new to settle".into());
     }
+    out.saved = backups.saved();
     if options.dry_run {
         return Ok(out);
     }
@@ -898,6 +908,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
         &now_tips,
         statements.record,
         "settle",
+        out.saved.as_ref(),
     )?;
     Ok(out)
 }
@@ -935,17 +946,6 @@ fn point_unborn_head(
     Ok(Some(format!(
         "HEAD named {history}, unborn: it names {branch} now, a lineage of {history}"
     )))
-}
-
-/// The lowest free `<branch>-N`, where a branch's previous tip is saved.
-fn backup_name(repo: &gix::Repository, branch: &str) -> Result<String, Error> {
-    for n in 1.. {
-        let candidate = format!("{branch}-{n}");
-        if tip(repo, &branch_ref(&candidate)?)?.is_none() {
-            return Ok(candidate);
-        }
-    }
-    unreachable!("a free name")
 }
 
 /// The same plugins, for another call.
@@ -1039,13 +1039,15 @@ pub struct Forgotten {
     /// The snapshots deleted from the store.
     pub deleted: Vec<String>,
     /// Each lineage every snapshot of which was forgotten: its branch,
-    /// deleted, and the backup keeping its tip.
-    pub emptied: Vec<(String, String)>,
+    /// deleted, its tip in the backup set.
+    pub emptied: Vec<String>,
+    /// The backup set taken (spec 0505), or that would be with `dry_run`.
+    pub saved: Option<Saved>,
 }
 
 /// Forget snapshots (spec 0497): out of the history, each lineage holding
-/// one rewritten from the oldest of them as `settle` rewrites it, the
-/// previous tip saved; out of the store, so that `settle` doesn't put them
+/// one rewritten from the oldest of them as `settle` rewrites it, every
+/// lineage's previous tip saved (spec 0505); out of the store, so that `settle` doesn't put them
 /// back; kept, with the reason, by one record per decision,
 /// `refs/seriate/forgotten/<n>`: a commit whose parents are the forgotten
 /// snapshots, whose message gives the reason, and whose tree lists them.
@@ -1056,6 +1058,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
     if history.tips.is_empty() {
         return Err(Error::Refused(format!("{name} has no history")));
     }
+    let backups = Backups::new(repo, &history, options.dry_run)?;
     let signer = Signer::from_config(repo)?;
     let mut members: BTreeMap<String, Vec<(String, ObjectId, i64)>> = BTreeMap::new();
     for (lineage, &t) in &history.tips {
@@ -1097,18 +1100,11 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
         chosen_all.extend(chosen.iter().map(|(i, c, _)| (i.clone(), *c)));
         // A lineage every snapshot of which goes: emptied, its tip saved.
         if snapshots.iter().all(|(i, _, _)| set.contains(i)) {
-            let old = history.tips[lineage];
-            let backup = backup_name(repo, &branch)?;
+            backups.take(repo)?;
             if !options.dry_run {
-                store::set_ref(
-                    repo,
-                    &branch_ref(&backup)?,
-                    PreviousValue::MustNotExist,
-                    old,
-                )?;
-                store::delete_ref(repo, branch_ref(&branch)?, old)?;
+                store::delete_ref(repo, branch_ref(&branch)?, history.tips[lineage])?;
             }
-            out.emptied.push((branch, backup));
+            out.emptied.push(branch);
             continue;
         }
         let oldest = chosen
@@ -1133,6 +1129,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
             &[],
             &set,
             &signer,
+            &backups,
         )?;
         out.settles.push(settle);
     }
@@ -1160,6 +1157,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
             out.deleted.push(identity);
         }
     }
+    out.saved = backups.saved();
     if options.dry_run {
         return Ok(out);
     }
@@ -1194,7 +1192,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
             store::delete_snapshot(repo, identity, *t)?;
         }
     }
-    record_history(repo, &signer, &history, "forget")?;
+    record_history(repo, &signer, &history, "forget", out.saved.as_ref())?;
     Ok(out)
 }
 
@@ -1279,6 +1277,7 @@ pub fn migrate_history(
         &tips,
         statements,
         &format!("migrate {from}"),
+        None,
     )?;
     Ok(out)
 }

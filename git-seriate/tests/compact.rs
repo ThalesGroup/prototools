@@ -352,7 +352,7 @@ fn a_dry_run_lists_and_writes_nothing() {
     );
     assert_eq!(git(&repo, &["rev-parse", "main/default"]), before);
     assert_eq!(git(&repo, &["count-objects", "-v"]), objects);
-    assert!(git(&repo, &["branch", "--list", "main/default-*"]).is_empty());
+    assert!(git(&repo, &["for-each-ref", "refs/seriate/backups/"]).is_empty());
 }
 
 #[test]
@@ -668,7 +668,7 @@ fn a_base_commit_held_by_a_later_snapshot_is_dropped() {
     assert!(out.contains("dropped 1, reduced 0"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
     git(&repo, &["fsck", "--full", "--strict", "--no-dangling"]);
 }
 
@@ -714,7 +714,7 @@ fn no_cycle() {
     );
     assert_eq!(subjects(&repo), "Snapshot s1\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
 }
 
 /// Test 4: a path held again only after the cutoff keeps its older owner.
@@ -747,7 +747,7 @@ fn level_3_removes_held_items() {
     );
     assert!(out.contains("dropped 0, reduced 1"), "{out}");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
     let first = git(&repo, &["rev-list", "--max-parents=0", "main/default"]);
     let block = Block::read(&git(&repo, &["log", "-1", "--format=%B", first.trim()]))
         .unwrap()
@@ -790,7 +790,7 @@ fn a_deletion_owns_its_path() {
     assert!(out.contains("dropped 1, reduced 1"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
 
     // A manual writer, then the deletion, then a snapshot: at level 2 the
     // writer owns nothing, and the deletion then deletes nothing.
@@ -818,7 +818,7 @@ fn a_deletion_owns_its_path() {
     );
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
 }
 
 /// Test 7: a second copy, dropped at level 1, owns nothing, though it is
@@ -834,7 +834,7 @@ fn a_second_copy_owns_nothing() {
     assert!(out.contains("dropped 1, reduced 0"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\nSnapshot s1\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
 }
 
 /// Test 8: a dropped commit names the first two of the commits owning its
@@ -927,7 +927,7 @@ fn one_pass_is_final_when_a_deletion_has_nothing_left() {
     assert!(out.contains("dropped 2, reduced 0"), "{out}");
     assert_eq!(subjects(&repo), "Snapshot s0\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
 
     let again = compact(&repo, "2", &after_everything(), &[]);
     assert!(again.contains("dropped 0, reduced 0"), "{again}");
@@ -1035,5 +1035,5 @@ fn a_kept_snapshot_still_holds_an_item_a_later_commit_owns() {
     );
     assert_eq!(subjects(&repo), "Snapshot s0\nSnapshot s1\n");
     assert_eq!(tree_of(&repo), tree);
-    each_snapshot_holds_its_items(&repo, "main/default-1");
+    each_snapshot_holds_its_items(&repo, "refs/seriate/backups/main/1/default");
 }

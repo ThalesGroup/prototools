@@ -307,7 +307,10 @@ pub fn refuse_former_layout(
 }
 
 /// The refs under `prefix`, by their name past it, and their targets.
-fn refs_under(repo: &gix::Repository, prefix: &str) -> Result<Vec<(String, ObjectId)>, Error> {
+pub(crate) fn refs_under(
+    repo: &gix::Repository,
+    prefix: &str,
+) -> Result<Vec<(String, ObjectId)>, Error> {
     let mut out = Vec::new();
     let refs = repo.references().map_err(Error::git)?;
     for r in refs.prefixed(prefix).map_err(Error::git)? {

@@ -263,7 +263,7 @@ fn nothing_new_writes_nothing() {
     assert!(out.contains("kept 3, wrote 0"), "{out}");
     assert_eq!(git(&repo, &["rev-parse", "main/default"]), before);
     assert!(
-        git(&repo, &["branch", "--list", "main/default-*"]).is_empty(),
+        git(&repo, &["for-each-ref", "refs/seriate/backups/"]).is_empty(),
         "no backup"
     );
 }
@@ -282,7 +282,7 @@ fn a_manual_commit_follows_its_anchor() {
     assert!(ok, "{err}");
     assert!(out.contains("replay "), "{out}");
     assert!(
-        out.contains("previous tip saved as main/default-1"),
+        out.contains("previous tips saved as refs/seriate/backups/main/1/*\n"),
         "{out}"
     );
     let subjects = git(&repo, &["log", "--reverse", "--format=%s", "main/default"]);
@@ -806,7 +806,7 @@ fn the_checked_out_note_names_a_command_that_works() {
     assert!(ok, "{err}");
     assert_eq!(
         run_note(&repo, &err),
-        "git read-tree -m -u main/default-1 main/default"
+        "git read-tree -m -u refs/seriate/backups/main/1/default main/default"
     );
     assert_eq!(
         git(&repo, &["status", "--porcelain"]),

@@ -269,6 +269,10 @@ legacy reader, the commit is a manual commit.
    can lose staged work, which this merge from the previous tip refuses
    to, keeping local changes. `git reset --keep` would not do: `HEAD`
    already names the new tip, so it sees nothing to bring over.
+   *Superseded 2026-11-29 by 0505:* every lineage's previous tip is
+   saved, as one set per operation, under
+   `refs/seriate/backups/<history>/<N>/`, `N` one more than the highest
+   the history uses; the note names the lineage's ref in the set.
    `--dry-run` writes nothing and prints the plan, warnings included.
    *Amended 2026-11-22:* `--stats` prints on stderr, with or without
    `--dry-run`, a line per phase of the sort (its moves, phase 3's
@@ -321,7 +325,7 @@ too): left, `settle` would take it for a new snapshot and put back what
 `compact` dropped. The saved previous tip keeps it reachable. The rebuilt tree at
 the cutoff must equal the old one, or nothing is written. Commits at and
 after the cutoff keep their trees, on the new parents. The previous tip is
-saved as `NAME-N`, as by `settle`; commits are written with the committer
+saved as `NAME-N`, as by `settle` (*superseded 2026-11-29 by 0505*); commits are written with the committer
 and signing of S5 step 6. A manual commit whose trailer anchors it to a
 snapshot no kept commit holds is warned about: `settle` will look for
 that anchor. A dropped copy of a snapshot another kept commit holds

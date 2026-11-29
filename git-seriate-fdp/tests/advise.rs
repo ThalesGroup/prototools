@@ -299,6 +299,7 @@ fn a_manual_files_age_survives_a_rewrite() {
         },
     )
     .unwrap()
+    .lineages
     .remove(0);
     assert_eq!(report.dropped, 1, "{report:?}");
     assert_eq!(age(&r), before);

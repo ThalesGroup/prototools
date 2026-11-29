@@ -91,7 +91,7 @@ line, the bundler's.
   - **`lineage set NAME IDENTITY…`**, and **`--from FILE`**, one
     `<identity> <lineage>` per line (`-` for standard input): the
     snapshots named go to lineage `NAME`. An identity neither the store
-    nor any branch's history holds (a backup such as `H/L-N` included) is
+    nor any branch's history holds (a backup included: since 0505, a set under `refs/seriate/backups/`) is
     refused, naming it, nothing written, so that a statement cannot
     silently miss;
   - **`lineage unset IDENTITY…`:** back to `default`. It also takes an
@@ -253,7 +253,7 @@ Decided at implementation, beyond the text above:
   is pointed at the lineage `settle` writes: git holds no `H` beside
   `H/default`, so HEAD would name a branch that can never be.
 - **A lineage every snapshot of which moves out, or is forgotten,** is
-  emptied: its branch deleted, its tip saved as `H/L-N`, gone from the
+  emptied: its branch deleted, its tip saved (*since 0505,* in the operation's backup set), gone from the
   record. Forgetting every snapshot of the history stays refused.
 - **`--into H/L`** names the history `H`; `advise` reads one lineage,
   `H` when it has one, else `H/L`, the refusal naming them. *Superseded

@@ -277,7 +277,10 @@ fn a_forgotten_snapshot_leaves_the_history_and_the_store() {
     );
     // The previous tip saved; the branch gone; the snapshot kept by the
     // decision's record, with why, and listed in its tree.
-    assert_eq!(git(&repo, &["rev-parse", "main/default-1"]), old);
+    assert_eq!(
+        git(&repo, &["rev-parse", "refs/seriate/backups/main/1/default"]),
+        old
+    );
     assert!(!ref_exists(&repo, "refs/seriate/snapshots/s2"));
     let record = "refs/seriate/forgotten/1";
     assert_eq!(git(&repo, &["rev-parse", &format!("{record}^1")]), s2);

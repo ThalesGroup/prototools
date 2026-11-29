@@ -152,8 +152,9 @@ enum Command<E: Subcommand> {
         record_only: bool,
     },
     /// Forget snapshots: out of the history, which is rewritten from the
-    /// oldest of them (the previous tip saved), and out of the store; each
-    /// kept, with the reason, under refs/seriate/forgotten/.
+    /// oldest of them (every lineage's previous tip saved under
+    /// refs/seriate/backups/), and out of the store; each kept, with the
+    /// reason, under refs/seriate/forgotten/.
     Forget {
         /// The history branch; the current one by default.
         #[arg(long)]
@@ -335,6 +336,21 @@ pub fn run<E: Subcommand>(
 /// A name clap keeps for the process's life; made once per run.
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
+}
+
+/// The backup set an operation took (spec 0505 S6), once, after the
+/// per-lineage lines; with `dry_run`, the lineages it would hold too.
+fn print_saved(saved: Option<&crate::backups::Saved>, dry_run: bool) {
+    let Some(saved) = saved else { return };
+    if dry_run {
+        println!(
+            "would save previous tips as {}/*: {}",
+            saved.set,
+            saved.lineages.join(", ")
+        );
+    } else {
+        println!("previous tips saved as {}/*", saved.set);
+    }
 }
 
 /// `settle --stats`: a line per phase of the sort, and one per move of the
@@ -593,9 +609,9 @@ fn dispatch<E: Subcommand>(
             for (identity, from, to) in &settled.moved {
                 println!("{verb} {identity}: {from} -> {to}");
             }
-            for (branch, backup) in &settled.emptied {
+            for branch in &settled.emptied {
                 let verb = if dry_run { "would empty" } else { "emptied" };
-                println!("{verb} {branch}: every snapshot of it moved; its tip saved as {backup}");
+                println!("{verb} {branch}: every snapshot of it moved");
             }
             let mut false_markers = Vec::new();
             for report in &settled.lineages {
@@ -613,18 +629,15 @@ fn dispatch<E: Subcommand>(
                 }
                 let verb = if dry_run { "would settle" } else { "settled" };
                 println!(
-                    "{verb} {}: kept {}, wrote {} snapshot(s), replayed {} commit(s){}",
+                    "{verb} {}: kept {}, wrote {} snapshot(s), replayed {} commit(s)",
                     report.branch,
                     report.kept,
                     report.written.len(),
                     report.replayed.len(),
-                    report
-                        .backup
-                        .as_ref()
-                        .map_or(String::new(), |b| format!("; previous tip saved as {b}"))
                 );
                 false_markers.extend(report.false_markers.iter().cloned());
             }
+            print_saved(settled.saved.as_ref(), dry_run);
             if settled.record.is_some() {
                 println!(
                     "recorded in {}",
@@ -683,26 +696,21 @@ fn dispatch<E: Subcommand>(
                 let verb = if dry_run { "would delete" } else { "deleted" };
                 println!("{verb} its snapshot {b}");
             }
-            for (branch, backup) in &forgotten.emptied {
+            for branch in &forgotten.emptied {
                 let verb = if dry_run { "would empty" } else { "emptied" };
-                println!(
-                    "{verb} {branch}: every snapshot of it forgotten; its tip saved as {backup}"
-                );
+                println!("{verb} {branch}: every snapshot of it forgotten");
             }
             for report in &forgotten.settles {
                 println!(
-                    "{} {}: kept {}, rewrote {} snapshot(s), replayed {} commit(s){}",
+                    "{} {}: kept {}, rewrote {} snapshot(s), replayed {} commit(s)",
                     if dry_run { "would rewrite" } else { "rewrote" },
                     report.branch,
                     report.kept,
                     report.written.len(),
                     report.replayed.len(),
-                    report
-                        .backup
-                        .as_ref()
-                        .map_or(String::new(), |b| format!("; previous tip saved as {b}"))
                 );
             }
+            print_saved(forgotten.saved.as_ref(), dry_run);
             let kept = if dry_run {
                 "would be kept by"
             } else {
@@ -732,7 +740,8 @@ fn dispatch<E: Subcommand>(
                 renderer: kit.renderer.as_ref(),
                 canonicalizer: kit.canonicalizer.as_ref(),
             };
-            for report in crate::compact::compact(&repo, &options, &plugins)? {
+            let compacted = crate::compact::compact(&repo, &options, &plugins)?;
+            for report in &compacted.lineages {
                 for a in &report.actions {
                     println!("{a}");
                 }
@@ -745,18 +754,11 @@ fn dispatch<E: Subcommand>(
                     "compacted"
                 };
                 println!(
-                    "{verb} {}: dropped {}, reduced {}, converted {}, marked {}{}",
-                    report.branch,
-                    report.dropped,
-                    report.reduced,
-                    report.converted,
-                    report.marked,
-                    report
-                        .backup
-                        .as_ref()
-                        .map_or(String::new(), |b| format!("; previous tip saved as {b}"))
+                    "{verb} {}: dropped {}, reduced {}, converted {}, marked {}",
+                    report.branch, report.dropped, report.reduced, report.converted, report.marked,
                 );
             }
+            print_saved(compacted.saved.as_ref(), dry_run);
         }
         Command::List { record_only } => {
             for listed in store::list_with(&repo, kit.legacy.as_deref())? {

@@ -196,8 +196,9 @@ pub fn parse_statements(text: &str) -> Result<Vec<(String, String)>, Error> {
 }
 
 /// Every snapshot identity of the repository: in the store, and in every
-/// branch's history (a snapshot pruned from the store stays in its
-/// history, spec 0497 S4).
+/// branch's history and every backup's (a snapshot pruned from the store
+/// stays in its history, spec 0497 S4; a backup set holds an emptied
+/// lineage's, spec 0505 S8).
 fn known_identities(
     repo: &gix::Repository,
     legacy: Option<&dyn crate::plugins::LegacyReader>,
@@ -206,10 +207,18 @@ fn known_identities(
         .into_iter()
         .map(|(identity, _)| identity)
         .collect();
+    let mut tips: Vec<gix::ObjectId> = crate::store::refs_under(repo, crate::layout::BACKUPS)?
+        .into_iter()
+        .map(|(_, tip)| tip)
+        .collect();
     let refs = repo.references().map_err(Error::git)?;
     for r in refs.local_branches().map_err(Error::git)? {
         let mut r = r.map_err(Error::git)?;
-        let tip = r.peel_to_id().map_err(Error::git)?.detach();
+        tips.push(r.peel_to_id().map_err(Error::git)?.detach());
+    }
+    tips.sort();
+    tips.dedup();
+    for tip in tips {
         known.extend(crate::history::history_identities(repo, Some(tip), legacy)?);
     }
     Ok(known)

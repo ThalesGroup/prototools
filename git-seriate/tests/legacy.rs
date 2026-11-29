@@ -194,6 +194,7 @@ fn an_old_history_is_settled_and_converted() {
         },
     )
     .unwrap()
+    .lineages
     .remove(0);
     assert_eq!((report.dropped, report.converted), (0, 2), "{report:?}");
     for m in messages(&repo) {

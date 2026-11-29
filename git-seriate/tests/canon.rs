@@ -292,6 +292,7 @@ fn legacy_histories_are_canonicalized_and_compact_marks_them() {
         },
     )
     .unwrap()
+    .lineages
     .remove(0);
     assert_eq!(report.marked, 1, "{report:?}");
     assert!(blocks(&repo)
