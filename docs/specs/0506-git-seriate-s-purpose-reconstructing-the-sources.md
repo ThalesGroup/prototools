@@ -261,7 +261,9 @@ a `.pb.go` path resolves it), but only its origins are implemented. Today
      which S3's conflicts check. Measured before its spec, in
      seriate-tuto: dominance with the dates' window, and across
      consumers within one lineage, cycles included, since in a
-     downstream history one lineage commonly holds several consumers;
+     downstream history one lineage commonly holds several consumers
+     (done: across consumers costs almost nothing, the window nothing
+     measurable, and no cycle occurred; Measurements);
      and the guarded orders (0008 S11), linear extensions of the strict
      relation whose free choices are made by today's ranks, by the
      dates, or by fewest straddles, which bound what the fill rule can
@@ -371,6 +373,8 @@ never appended to.
 | Own files as a third kind of evidence | equal-pin pairs 0.846 → 0.900; all pairs 0.988 → 0.989, higher on 20 seeds of 20 | `evidence_together.py` |
 | A consumer's own source alone, no dates: the strict relation | orders 0.507 of the pairs of states, at 0.999 precision; no search, so no starting order | `own_states.py` |
 | The same, today's sort, the identities salted (four orders) | all streams 0.773, 0.815, 0.812, 0.821; loki-canary 0.524, 0.798, 0.579, 0.627; against 0.725 in the flat mixture (single draw) | `own-states-salt*.log` |
+| Two stages, one lineage of five consumers, ±30 days, twenty draws (per consumer / all, no window / all, 60-day window) | primary 0.9875 / 0.9850 / 0.9859; control (ancestry only) 0.9719 / 0.9731 / 0.9732 | `across_consumers.py` (0008 S20, `003b414`) |
+| Cycles in strict dominance across consumers | none, over 308,084 related pairs (63,916 and 244,168 in the two halves) | `across_consumers.py` |
 | Guarded orders, executables (filled by dates / by today's ranks / today's sort) | 0.989 / 0.986 / 0.905 | `guarded_orders.py` |
 | Guarded order, a consumer's own source | single draws, to be restated over twenty starting orders | `guarded_orders.py` |
 | Straddle share, per source, true order within a line | 0.3 % (19 % with absence counted as a content) | `straddle_premise.py` |
