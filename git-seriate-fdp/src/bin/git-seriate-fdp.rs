@@ -68,8 +68,10 @@ enum Fdp {
         #[arg(required_unless_present = "files_from")]
         files: Vec<PathBuf>,
     },
-    /// What each FILE tells about where its descriptors come from, beyond
-    /// them (seriate-tuto spec 0007): one JSON line per file.
+    /// Experimental: what each FILE tells about where its descriptors come from.
+    ///
+    /// One JSON line per file, beyond what the descriptors say (spec 0492).
+    /// Experimental: the format may change without notice in any release.
     Hints {
         /// The executables to read.
         #[arg(required = true)]

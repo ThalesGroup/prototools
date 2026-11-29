@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 //! `hints`: what an executable tells about where its descriptors come from,
-//! beyond the descriptors (seriate-tuto spec 0007), read cheaply: strings
+//! beyond the descriptors (spec 0492; experimental, S4), read cheaply: strings
 //! found by offset or by a byte search, nothing decoded.
 //!
 //! Go, from the runtime's function table (`pclntab`), which survives

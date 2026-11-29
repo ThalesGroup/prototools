@@ -71,6 +71,13 @@ found by offset or by a byte search, nothing decoded.
     initializer (`_GLOBAL__sub_I_…`) or a path, the repository being the
     Bazel external repository a path names (`…/external/<repo>/…`),
     `null` for none.
+- **S4. Experimental** (*amended 2026-11-29*). The command is listed in
+  `--help`, its description beginning `Experimental:`, and its own help
+  says that the format may change without notice in any release (N1). It
+  graduates by losing the word, in the spec that gives its output a
+  reader. Not hidden: a hidden command here is a deprecated alias (`git
+  seriate drop`). Not behind a cargo feature: one more build variant for
+  `check --nix` to build and test, for one command.
 
 ## Alternatives considered
 
@@ -90,6 +97,8 @@ found by offset or by a byte search, nothing decoded.
    and types, `%2e` unescaped.
 3. `the_cpp_hints_are_read_from_symbols_and_strings`,
    `a_malformed_escape_is_no_table`.
+4. `the_command_list_marks_hints_experimental`,
+   `the_help_of_hints_says_its_format_may_change` (`tests/hints.rs`): S4.
 
 ## Measured outcome
 
