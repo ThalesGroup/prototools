@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0508 — hints read the Go descriptor variables
 
-Status: draft
+Status: implemented
+Implemented in: 2026-11-29
 App: git-seriate-fdp
 Refs: docs/specs/0492-extraction-hints-what-an-executable-tells-beyond-its-descriptors.md
         (the hints this extends: S2's Go hints, from `pclntab`; S3's C++
@@ -165,4 +166,12 @@ then string-table pieces):
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Tests 1 to 8 pass,** on bytes made by hand
+  (`git-seriate-fdp/src/hints.rs`). Two cases the plan didn't name are
+  covered with them: an empty package (`.fileDescriptor_…`) and an empty
+  name (`fileDescriptor__<16 hex>`) are not kept.
+- **Test 9,** seriate-tuto's counts reproduced on its bench, is
+  seriate-tuto's to run.
+- **The whole file is now split at NUL twice,** once for the C++ hints
+  and once for these. Both are a linear scan; merging them was not worth
+  coupling the two readers.

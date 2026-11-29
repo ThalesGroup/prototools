@@ -15,6 +15,10 @@
 //! - the generated messages' `ProtoReflect` and `Descriptor` methods, with
 //!   their Go package: what binds a descriptor to its package by its
 //!   message names when two `.proto` share a name.
+//!
+//! And, from the whole file's strings, where a build keeps its symbol table:
+//! the old generators' (golang/protobuf v1, gogo) descriptor variables, each
+//! with its package (spec 0508).
 
 use serde_json::{json, Value};
 
@@ -103,6 +107,61 @@ fn split_symbol(s: &str) -> Option<(String, &str)> {
     Some((s[..dot].replace("%2e", "."), &s[dot + 1..]))
 }
 
+/// Whether `suffix`, after `fileDescriptor`, is one of the three shapes the
+/// old generators give a descriptor variable (spec 0508 S2): `_` and 16
+/// lowercase hex digits (the hash of the file's name); `_<name>_` and 16;
+/// or digits alone.
+fn descriptor_var_shape(suffix: &str) -> bool {
+    let hex16 =
+        |h: &str| h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    let Some(rest) = suffix.strip_prefix('_') else {
+        return false;
+    };
+    if hex16(rest) {
+        return true;
+    }
+    let Some((name, hash)) = rest.len().checked_sub(17).map(|at| rest.split_at(at)) else {
+        return false;
+    };
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && hash.strip_prefix('_').is_some_and(hex16)
+}
+
+/// The old generators' descriptor variables (spec 0508): every string of
+/// the whole file, NUL-terminated, that reads `<package>.fileDescriptor<suffix>`
+/// with a suffix of one of [`descriptor_var_shape`]'s shapes, as `[package,
+/// suffix]`, sorted. They are in the symbol table's strings, not in
+/// `pclntab`, and gone from a stripped build. Not paired with any copy:
+/// the hashed form names the copy whose file name's SHA-256 begins with
+/// its 8 bytes, for a reader holding the copies.
+fn descriptor_vars(bytes: &[u8]) -> Vec<Value> {
+    let mut vars = std::collections::BTreeSet::new();
+    let mut pieces = bytes.split(|&b| b == 0);
+    // The piece after the last NUL, which no NUL ends, is not read.
+    pieces.next_back();
+    for piece in pieces {
+        let Ok(s) = std::str::from_utf8(piece) else {
+            continue;
+        };
+        if !s.contains(".fileDescriptor") {
+            continue;
+        }
+        let Some((package, rest)) = split_symbol(s) else {
+            continue;
+        };
+        if let Some(suffix) = rest.strip_prefix("fileDescriptor") {
+            if !package.is_empty() && descriptor_var_shape(suffix) {
+                vars.insert((package, suffix.to_string()));
+            }
+        }
+    }
+    vars.into_iter().map(|(p, s)| json!([p, s])).collect()
+}
+
 /// The Go hints of one executable, or `None` if it has no `pclntab`.
 pub fn go_hints(bytes: &[u8]) -> Option<Value> {
     let tab = find_pclntab(bytes)?;
@@ -159,6 +218,7 @@ pub fn go_hints(bytes: &[u8]) -> Option<Value> {
         "pb_go": pb_go,
         "proto_init": inits,
         "types": types,
+        "descriptor_vars": descriptor_vars(bytes),
     }))
 }
 
@@ -340,5 +400,100 @@ mod tests {
     #[test]
     fn no_pclntab_no_go_hints() {
         assert_eq!(go_hints(b"\x7fELF not go at all"), None);
+    }
+
+    /// A 1.20 executable whose symbol strings, `strings`, follow its
+    /// `pclntab`, outside its tables (spec 0508 S2).
+    fn with_symbols(strings: &[u8]) -> Value {
+        let mut bytes = go120(b"main.main\0", b"main.go\0");
+        bytes.extend_from_slice(b"\0");
+        bytes.extend_from_slice(strings);
+        go_hints(&bytes).unwrap()["descriptor_vars"].clone()
+    }
+
+    /// Spec 0508 tests 1 and 3: the three forms, read outside `pclntab`'s
+    /// tables, sorted.
+    #[test]
+    fn descriptor_vars_reads_the_three_forms() {
+        let vars = with_symbols(
+            b"a/b.fileDescriptor_grpc_broker_0123456789abcdef\0\
+              a/b.fileDescriptor_0123456789abcdef\0c.fileDescriptor0\0",
+        );
+        assert_eq!(
+            vars,
+            json!([
+                ["a/b", "_0123456789abcdef"],
+                ["a/b", "_grpc_broker_0123456789abcdef"],
+                ["c", "0"],
+            ])
+        );
+    }
+
+    /// Spec 0508 test 2: name-shaped suffixes, a short hash, an uppercase
+    /// one, and other names are not kept.
+    #[test]
+    fn descriptor_vars_skips_other_names() {
+        let vars = with_symbols(
+            b"p.fileDescriptors\0p.fileDescriptorPlugin\0p.fileDescriptor_0123\0\
+              p.fileDescriptor_0123456789ABCDEF\0p.fileDescriptor\0p.fileDescriptor__0123456789abcdef\0\
+              .fileDescriptor_0123456789abcdef\0",
+        );
+        assert_eq!(vars, json!([]));
+    }
+
+    /// Spec 0508 test 4: a package as 0492 reads `proto_init`'s, `/vendor/`
+    /// kept, `%2e` read as `.`.
+    #[test]
+    fn descriptor_vars_reads_packages_as_proto_init_does() {
+        let vars = with_symbols(
+            b"x/vendor/github.com/golang/protobuf/ptypes/any.fileDescriptor_b53526c13ae22eb4\0\
+              gopkg.in/yaml%2ev3.fileDescriptor1\0",
+        );
+        assert_eq!(
+            vars,
+            json!([
+                ["gopkg.in/yaml.v3", "1"],
+                [
+                    "x/vendor/github.com/golang/protobuf/ptypes/any",
+                    "_b53526c13ae22eb4"
+                ],
+            ])
+        );
+    }
+
+    /// Spec 0508 test 5: a Go executable with none gives `[]`.
+    #[test]
+    fn descriptor_vars_is_empty_not_absent() {
+        let hints = go_hints(&go120(b"main.main\0", b"main.go\0")).unwrap();
+        assert_eq!(hints["descriptor_vars"], json!([]));
+    }
+
+    /// Spec 0508 test 6: methods, whose package would hold a type.
+    #[test]
+    fn descriptor_vars_skips_methods() {
+        let vars = with_symbols(b"p/q.Proc.fileDescriptors\0p/q.(*Proc).fileDescriptors\0");
+        assert_eq!(vars, json!([]));
+    }
+
+    /// Spec 0508 test 7: a longer symbol, after `.` or 0xc2 (Go's `\u{b7}`,
+    /// or a lone byte), is not kept.
+    #[test]
+    fn descriptor_vars_skips_longer_symbols() {
+        let vars = with_symbols(
+            b"p.fileDescriptor_0123456789abcdef.func1\0\
+              p.fileDescriptor_0123456789abcdef\xc2\xb7f\0\
+              p.fileDescriptor_0123456789abcdef\xc2\0",
+        );
+        assert_eq!(vars, json!([]));
+    }
+
+    /// Spec 0508 test 8: a match at the very end, with no NUL after it, is
+    /// not kept.
+    #[test]
+    fn descriptor_vars_needs_a_nul() {
+        let vars = with_symbols(b"p.fileDescriptor_0123456789abcdef");
+        assert_eq!(vars, json!([]));
+        let vars = with_symbols(b"p.fileDescriptor_0123456789abcdef\0");
+        assert_eq!(vars, json!([["p", "_0123456789abcdef"]]));
     }
 }

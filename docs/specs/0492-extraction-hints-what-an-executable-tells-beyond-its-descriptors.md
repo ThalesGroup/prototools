@@ -61,7 +61,10 @@ found by offset or by a byte search, nothing decoded.
     the current generator's per-file init function: the Go package that
     registers the file (`%2e` in a package read as `.`);
   - `types`: `[package, type, methods]` for each pointer method
-    `ProtoReflect` or `Descriptor`: the generated messages, per Go package.
+    `ProtoReflect` or `Descriptor`: the generated messages, per Go package;
+  - `descriptor_vars` (*added 2026-11-29 by spec 0508*): `[package,
+    suffix]` for each of the old generators' `<package>.fileDescriptor<suffix>`
+    variables, read from the whole file's strings, not `pclntab`'s.
 - **S3. C++** (`cpp`), from symbols and strings:
   - `descriptor_tables`: the `.proto` paths from protobuf's
     `descriptor_table_<escaped>_2eproto` symbols (every character but a

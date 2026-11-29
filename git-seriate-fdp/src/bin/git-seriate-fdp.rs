@@ -72,6 +72,13 @@ enum Fdp {
     ///
     /// One JSON line per file, beyond what the descriptors say (spec 0492).
     /// Experimental: the format may change without notice in any release.
+    ///
+    /// Go's `descriptor_vars` (spec 0508), `[package, suffix]` for each
+    /// `<package>.fileDescriptor<suffix>` the file's symbol strings hold:
+    /// `_` and 16 hex digits names the copy whose file name's SHA-256 begins
+    /// with those 8 bytes, registered by that package; `_<name>_` and 16, a
+    /// package and a stem, whose hash pairs nothing known; digits alone, a
+    /// package only. Stripped builds have none.
     Hints {
         /// The executables to read.
         #[arg(required = true)]
