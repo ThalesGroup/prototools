@@ -170,8 +170,12 @@ then string-table pieces):
   (`git-seriate-fdp/src/hints.rs`). Two cases the plan didn't name are
   covered with them: an empty package (`.fileDescriptor_…`) and an empty
   name (`fileDescriptor__<16 hex>`) are not kept.
-- **Test 9,** seriate-tuto's counts reproduced on its bench, is
-  seriate-tuto's to run.
+- **Test 9 passes** (seriate-tuto 0008 S22, 2026-11-30): `hints` at
+  `66c84526`, on the 1,118 executables of seriate-tuto's bench holding
+  gzip copies, reports 10,425 hashed in 210 executables, 440 named and
+  hashed in 128, 74 numbered in 37: exactly seriate-tuto's counts. Per
+  executable, the `[package, suffix]` set equals its byte search's for
+  1,118 of 1,118.
 - **The whole file is now split at NUL twice,** once for the C++ hints
   and once for these. Both are a linear scan; merging them was not worth
   coupling the two readers.
