@@ -218,6 +218,22 @@ five open-source Go consumers):
   only the piece around each match, out to the NULs on either side: the
   same pieces a whole-file split gives, within 64 KiB of the match on
   each side. A longer piece isn't a symbol name.
+- **S10. The two other searches at memory speed** (*added 2026-11-30,
+  after prototools' run at `783b30f4`*). The Go reading also looks for
+  the `pclntab`'s magic and for the build info's start sentinel, each by
+  comparing a window at every byte, about 5× slower than a memory-speed
+  pass. Where they find nothing, the window runs to the end of the
+  file: the `pclntab` on every input that isn't Go, the sentinel on
+  every Go build without a build info. Both now search with
+  `memchr::memmem`:
+  - the `pclntab`, for the magic's fixed bytes `ff ff ff 00 00`, each
+    match then checked by the byte before it (`fb`, `fa`, `f0` or `f1`)
+    and by the header's checks, as before;
+  - the build info, for its start sentinel, then its end sentinel after
+    it.
+
+  The output is the same: the same first valid `pclntab`, the same
+  sentinels.
 
 ## Alternatives considered
 
@@ -271,6 +287,14 @@ build info between its sentinels), through `extract`:
     `proto_init` is `cloud.google.com/go/iam/apiv1/iampb` records the
     latter as `by` and its module as `module` (seriate-tuto's 425
     copies).
+12a. `the_pclntab_is_found_by_its_fixed_bytes` (S10): a magic at the
+    file's first byte; the fixed bytes with no byte before them;
+    near-misses (the fixed bytes after another byte, an implausible
+    header) before a valid one, whose tables are given; a 1.2 magic
+    ending the file, with and without its two header bytes; and a file
+    with none. `the_build_info_is_read_by_its_sentinels` also covers a
+    start sentinel without an end, an end only before the start, and two
+    blocks, of which the first is read.
 13. On a real corpus, run by seriate-tuto: its placement by rules 1 and
     3 (the registering package, clear and gzip, and the replacements)
     reproduced from the snapshots' `by`, `module` and `pin`, copy for
@@ -319,6 +343,25 @@ build info between its sentinels), through `extract`:
   takes 0.088 s, with the hints at 0.074 s. That leaves one extra pass
   over a Go input at memory speed; fusing it into fdp-scan's own pass
   would remove it, at a cost not worth paying.
+
+  That profile repeated one binary, so its `pclntab` and its build info
+  were found within the first copy. Prototools' rerun at `783b30f4`
+  (CPU time, the fastest of three rounds) still found Go at +20 % and C++
+  at +9 %, about 0.25 s on each of its two large Go builds, which have
+  no build info. Profiled here, the best of five, on files read and
+  never run, the two byte-by-byte searches (S10) explained it: where
+  they find nothing, they cost about 5× a memory-speed pass. With S10:
+
+  | input | memory-speed pass | Go reading before S10 | with S10 |
+  |---|---:|---:|---:|
+  | a Go build, 337 MB, with a build info | 0.042 s | 0.087 s | 0.071 s |
+  | a C++ executable, 107 MB | 0.012 s | 0.073 s | 0.013 s |
+  | a C++ library, 188 MB | 0.024 s | 0.131 s | 0.026 s |
+
+  The build info's search, on an input without one, went from 0.077 s
+  to 0.012 s on 107 MB. On 18 inputs (Go and C++ executables, and
+  archives), both searches give the same positions as before S10, every
+  `pclntab` candidate and every sentinel.
 - **What it records on that corpus:** 9,888 of its Go executables'
   11,916 copies get `by`, and none gets `module` or `pin`, since none of
   the 5 has a build info. Its C++ executables get nothing (N3). Its

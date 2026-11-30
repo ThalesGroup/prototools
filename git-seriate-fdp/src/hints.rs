@@ -49,15 +49,19 @@ fn word(bytes: &[u8], at: usize, size: usize) -> Option<u64> {
 
 /// The first valid `pclntab` in `bytes`: its magic, then a header whose
 /// fields are plausible and whose table offsets grow within the file.
+///
+/// The magic's fixed bytes are searched at memory speed, each match then
+/// checked by the byte before it (spec 0509 S10). They can't overlap
+/// themselves, so no match is skipped.
 pub fn find_pclntab(bytes: &[u8]) -> Option<Pclntab<'_>> {
-    let mut at = 0;
-    while let Some(i) = bytes[at..].windows(6).position(|w| {
-        w[1..4] == [0xff, 0xff, 0xff]
-            && w[4..6] == [0, 0]
-            && matches!(w[0], 0xfb | 0xfa | 0xf0 | 0xf1)
-    }) {
-        let start = at + i;
-        at = start + 1;
+    const FIXED: &[u8] = &[0xff, 0xff, 0xff, 0, 0];
+    for at in memchr::memmem::find_iter(bytes, FIXED) {
+        let Some(start) = at.checked_sub(1) else {
+            continue;
+        };
+        if !matches!(bytes[start], 0xfb | 0xfa | 0xf0 | 0xf1) {
+            continue;
+        }
         let magic = u32::from_le_bytes(bytes[start..start + 4].try_into().ok()?);
         let format = MAGICS.iter().find(|(m, _)| *m == magic)?.1;
         let (Some(&quantum), Some(&ptr)) = (bytes.get(start + 6), bytes.get(start + 7)) else {
@@ -352,6 +356,43 @@ mod tests {
         let mut bytes = go120(b"main.main\0", b"main.go\0");
         bytes[3 + 7] = 5; // pointer size
         assert_eq!(find_pclntab(&bytes), None);
+    }
+
+    /// Spec 0509 S10: the magic's fixed bytes searched, the byte before
+    /// them and the header checked, as the byte-by-byte search did.
+    #[test]
+    fn the_pclntab_is_found_by_its_fixed_bytes() {
+        let valid = go120(b"main.main\0", b"main.go\0");
+        let want = find_pclntab(&valid).unwrap();
+        // At the file's first byte.
+        let first = &valid[3..];
+        assert_eq!(find_pclntab(first), Some(want));
+        // The fixed bytes at the first byte, with no byte before them.
+        assert_eq!(find_pclntab(&[0xff, 0xff, 0xff, 0, 0, 1, 8]), None);
+        // Near-misses before a valid one: the fixed bytes after another
+        // byte, and a magic whose header is implausible.
+        let mut bytes = vec![0x00, 0xff, 0xff, 0xff, 0, 0, 1, 8];
+        bytes.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0, 0, 1, 8]);
+        bytes.extend_from_slice(&[0xf1, 0xff, 0xff, 0xff, 0, 0, 3, 8]);
+        let at = bytes.len();
+        bytes.extend_from_slice(first);
+        let tab = find_pclntab(&bytes).unwrap();
+        assert_eq!(tab.format, "1.20");
+        assert_eq!(tab.tables, vec![&b"main.main\0"[..], &b"main.go\0"[..]]);
+        assert_eq!(
+            tab.tables[0].as_ptr(),
+            bytes[at + 8 + 8 * 8..].as_ptr(),
+            "the tables are the valid one's"
+        );
+        // A 1.2 magic ending the file with its two header bytes, then
+        // without them.
+        let mut end = vec![0xaa; 4];
+        end.extend_from_slice(&[0xfb, 0xff, 0xff, 0xff, 0, 0, 1, 8]);
+        assert_eq!(find_pclntab(&end).map(|t| t.format), Some("1.2"));
+        assert_eq!(find_pclntab(&end[..end.len() - 2]), None);
+        // None at all.
+        assert_eq!(find_pclntab(&[0xaa; 64]), None);
+        assert_eq!(find_pclntab(&[]), None);
     }
 
     #[test]

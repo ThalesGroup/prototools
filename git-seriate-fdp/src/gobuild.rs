@@ -53,8 +53,10 @@ pub enum Replace {
     Directory(String),
 }
 
+/// At memory speed: a Go build without a build info is searched to its
+/// end (spec 0509 S10).
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 /// The module information between the first start sentinel and the end
@@ -368,6 +370,21 @@ mod tests {
             Some(Replace::Directory("/abs/path".into()))
         );
         assert_eq!(build_info(b"no sentinels here"), None);
+        // Spec 0509 S10: a start without an end; an end only before the
+        // start.
+        let mut start_only = vec![0x55; 5];
+        start_only.extend_from_slice(&INFO_START);
+        start_only.extend_from_slice(b"mod\texample.com/m\tv1.0.0\t\n");
+        assert_eq!(build_info(&start_only), None);
+        let mut end_first = INFO_END.to_vec();
+        end_first.extend_from_slice(&start_only);
+        assert_eq!(build_info(&end_first), None);
+        // The first start, then the first end after it.
+        let mut twice = INFO_END.to_vec();
+        twice.extend_from_slice(&modinfo("mod\texample.com/m\tv1.0.0\t\n"));
+        twice.extend_from_slice(&modinfo("mod\texample.com/n\tv2.0.0\t\n"));
+        let info = build_info(&twice).unwrap();
+        assert_eq!(info.main, Some(("example.com/m".into(), "v1.0.0".into())));
     }
 
     #[test]
