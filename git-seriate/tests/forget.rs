@@ -80,6 +80,7 @@ fn add(repo: &Path, identity: &str, build_time: i64, files: &[(&str, &str)]) {
                     bytes: text.as_bytes().to_vec(),
                     record: Vec::new(),
                     origin: None,
+                    registrant: None,
                 })
                 .collect(),
             rejected: Vec::new(),

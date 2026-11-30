@@ -36,6 +36,7 @@ fn add(repo: &gix::Repository, kit: &Kit, id: &str, day: i64, files: &[(&str, &s
                 bytes: kit.renderer.render(path, &fdp).unwrap(),
                 record: Vec::new(),
                 origin: None,
+                registrant: None,
             }
         })
         .collect();

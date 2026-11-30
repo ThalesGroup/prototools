@@ -586,6 +586,7 @@ fn compact_branch(
                     contents.retain(|p| !k.removed.contains(p));
                 }
                 block.evidence.retain(|p, _| !k.removed.contains(p));
+                block.pins.retain(|p, _| !k.removed.contains(p));
                 block.reduced |= k.reduced;
                 Some(block.message())
             }

@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0509 — pins in snapshots: each Go copy's registrant, module and pin
 
-Status: draft
+Status: implemented
+Implemented in: 2026-11-30
 App: git-seriate, git-seriate-fdp
 Refs: docs/specs/0506-git-seriate-s-purpose-reconstructing-the-sources.md
         (S2 step 1, which this is; G7: strict evidence, abstain where it
@@ -254,4 +255,31 @@ build info between its sentinels), through `extract`:
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Tests 1 to 12 pass:**
+  - tests 3 to 5a and 11 are unit tests of `git-seriate-fdp/src/gobuild.rs`;
+  - test 9 is in `git-seriate/src/format.rs`;
+  - the others are in `git-seriate-fdp/tests/pins.rs`, on executables
+    made by hand.
+
+  Test 13, seriate-tuto's placement reproduced copy for copy, is
+  seriate-tuto's to run.
+- **What these pins cost the ordering of executables,** measured by
+  seriate-tuto outside the tool before implementation (0008 S27,
+  `analysis/0008/pins_0509.py`), restricting its pins to what 0509
+  records, two stages, ±30 days, twenty draws:
+
+  | | primary | control (ancestry) |
+  |---|---:|---:|
+  | dates alone | 0.8889 | 0.8897 |
+  | seriate-tuto's reconstructed pins | 0.9875 | 0.9719 |
+  | 0509's pins | **0.9816** | **0.9577** |
+
+  The cost is 0.006 on the primary and 0.014 on the control, from fewer
+  pins: 13.2 comparable pins per executable against 17.2, 109
+  executables with none against 56, 94.9 % of pairs sharing one against
+  98.5 %. The gzip copies of stripped builds (N1) and packages that
+  resolve to no module are the two sources. Step 2 can expect about
+  0.98 from these pins on that bench.
+- **Two copies of one path's bytes with different registrants** leave
+  the path with none (`store::place_items`), as two packages for one
+  name do (S2): the evidence is then not exact.

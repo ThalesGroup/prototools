@@ -28,6 +28,9 @@ pub struct FdpExtractor<'a> {
 impl Extractor for FdpExtractor<'_> {
     fn extract(&self, bytes: &[u8]) -> Extracted {
         let mut out = Extracted::default();
+        // What the input's bytes say of its Go copies (spec 0509).
+        let go = crate::gobuild::Go::read(bytes);
+        let go = go.as_ref();
         let Some(limits) = &self.inflate else {
             let explained = match &self.schema.graph {
                 Some((graph, root)) => {
@@ -35,7 +38,7 @@ impl Extractor for FdpExtractor<'_> {
                 }
                 None => fdp_scan::scan_explained_options(bytes, &self.options),
             };
-            collect(bytes, &explained, None, &mut out);
+            collect(bytes, &explained, None, go, &mut out);
             return out;
         };
         let visit = |visit: fdp_scan::Visit<'_>| match visit {
@@ -45,7 +48,7 @@ impl Extractor for FdpExtractor<'_> {
                 explained,
             } => {
                 let inner = (!origin.layers.is_empty()).then_some(origin);
-                collect(data, explained, inner, &mut out);
+                collect(data, explained, inner, go, &mut out);
             }
             fdp_scan::Visit::Skipped { origin, reason } => out.record.push((
                 format!("skipped {}", reason.place(origin, None)),
@@ -64,11 +67,15 @@ impl Extractor for FdpExtractor<'_> {
 
 /// What the scan of `data` found, added to `out`. `origin` is that of a
 /// member (spec 0480 S8): each descriptor found in it records it, and its
-/// order cuts are told by origin. `None`, the input: as before.
+/// order cuts are told by origin. `None`, the input: as before. `go`, the
+/// input's Go evidence, gives each copy its registrant (spec 0509 S2):
+/// clear in the input, or gzip in its gzip members; none in a zip member
+/// (N4).
 fn collect(
     data: &[u8],
     explained: &fdp_scan::Explained,
     origin: Option<&fdp_scan::Origin>,
+    go: Option<&crate::gobuild::Go>,
     out: &mut Extracted,
 ) {
     let path_of = |start: usize| name_at(data, start).map(|n| item_path(&n));
@@ -84,12 +91,23 @@ fn collect(
     // Each item's set (spec 0495 S2), labelled after the member it lies in.
     let chain = within.chain(None);
     let sets = framed_sets(data, &records);
+    // Clear, gzip, or neither (a zip member, a class file's strings).
+    let gzip = match within.layers.as_slice() {
+        [] => Some(false),
+        layers if layers.iter().all(|l| l.kind == fdp_scan::MemberKind::Gzip) => Some(true),
+        _ => None,
+    };
     for ((start, end, path), set) in records.into_iter().zip(sets) {
+        let registrant = go.zip(gzip).and_then(|(go, gzip)| {
+            let name = name_at(data, start)?;
+            go.registrant(&name, gzip)
+        });
         out.items.push(Item {
             path,
             bytes: data[start..end].to_vec(),
             record: Vec::new(),
             origin: Some(within.text(None, start, end)),
+            registrant,
         });
         out.sets.push(set.map(|first| match chain.as_str() {
             "" => format!("set@{first}"),
@@ -334,6 +352,7 @@ impl Parts {
                 bytes: text,
                 record: item.record,
                 origin: item.origin,
+                registrant: item.registrant,
             };
             match label.filter(|_| split) {
                 None => {

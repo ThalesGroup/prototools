@@ -1182,6 +1182,7 @@ pub fn read_dir(dir: &Path) -> Result<(Vec<Item>, i64), Error> {
                     bytes: std::fs::read(&path)?,
                     record: Vec::new(),
                     origin: None,
+                    registrant: None,
                 });
             }
         }

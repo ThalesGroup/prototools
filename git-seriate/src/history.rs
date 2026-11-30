@@ -94,7 +94,9 @@ pub struct Report {
 
 /// A commit of the history, as the walk reads it.
 enum Entry {
-    Snapshot(SnapCommit),
+    /// Boxed: a snapshot commit's block is much larger than a manual
+    /// commit's changes, and the walk holds every commit of a branch.
+    Snapshot(Box<SnapCommit>),
     Manual(ManualCommit),
 }
 
@@ -1131,6 +1133,7 @@ fn write_back(
             bytes: blob.data.clone(),
             record: Vec::new(),
             origin: s.block.evidence.get(path).cloned(),
+            registrant: s.block.pins.get(path).cloned(),
         });
     }
     let mut block = s.block.clone();
@@ -1459,7 +1462,7 @@ fn walk(
                     }
                 }
                 let build_time = block.source.build_time;
-                entries.push(Entry::Snapshot(SnapCommit { id, tree, block }));
+                entries.push(Entry::Snapshot(Box::new(SnapCommit { id, tree, block })));
                 if cutoff.is_some_and(|c| build_time < c - settling) {
                     break;
                 }
@@ -2482,6 +2485,7 @@ mod tests {
                         bytes: t.as_bytes().to_vec(),
                         record: Vec::new(),
                         origin: None,
+                        registrant: None,
                     })
                     .collect(),
                 rejected: Vec::new(),

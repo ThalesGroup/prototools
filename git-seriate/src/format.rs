@@ -4,7 +4,8 @@
 
 //! The commit block (spec 0452 S4): a subject, a line `---`, and a YAML
 //! block, `format: 1`, or `format: 2` when it holds what format 1 can't
-//! (spec 0494 S5): each block its own format, a history mixing both.
+//! (spec 0494 S5), or `format: 3` when it holds a copy's registrant (spec
+//! 0509 S5): each block its own format, a history mixing them.
 //!
 //! Written by hand, in a fixed key order and with every string quoted, so
 //! that one snapshot always gives one message, byte for byte. Read with
@@ -15,8 +16,21 @@ use std::fmt::Write as _;
 
 /// The highest block format this crate reads and writes. A block is
 /// written in the lowest format that holds it: format 1 unless it has
-/// format 2's evidence, so a block without stays byte for byte as before.
-pub const FORMAT: u64 = 2;
+/// format 2's evidence, format 3 only with a registrant, so a block without
+/// stays byte for byte as before.
+pub const FORMAT: u64 = 3;
+
+/// The code that registers a copy, where the bytes say (spec 0509 S4): its
+/// package, the module that package belongs to, and the distribution and
+/// version the build used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registrant {
+    /// `go:<package>`, as the hints name it.
+    pub by: String,
+    pub module: Option<String>,
+    /// `<distribution>@<version>`.
+    pub pin: Option<String>,
+}
 
 /// Where a snapshot comes from (spec 0450 S3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +60,9 @@ pub struct Block {
     /// in `contents`: where the extractor found it, its origin. Only paths
     /// of `contents`; a path without evidence is absent.
     pub evidence: BTreeMap<String, String>,
+    /// Format 3 (spec 0509 S4): each path's registrant, written with its
+    /// origin as the leaf's tagged map. Only paths of `contents`.
+    pub pins: BTreeMap<String, Registrant>,
     pub rejected: Vec<Rejection>,
     /// The extractor's, shown, never interpreted.
     pub record: Vec<(String, String)>,
@@ -133,7 +150,7 @@ impl Block {
                     m.push_str("contents: {}\n");
                 } else {
                     m.push_str("contents:\n");
-                    write_tree(&mut m, paths, &self.evidence);
+                    write_tree(&mut m, paths, &self.evidence, &self.pins);
                 }
             }
         }
@@ -174,10 +191,12 @@ impl Block {
 
     /// The format this block is written in: the lowest that holds it.
     pub fn format(&self) -> u64 {
-        if self.evidence.is_empty() {
-            1
-        } else {
+        if !self.pins.is_empty() {
+            3
+        } else if !self.evidence.is_empty() {
             2
+        } else {
+            1
         }
     }
 
@@ -249,6 +268,7 @@ impl Block {
             metadata: pairs(source.get("metadata"), "metadata")?,
         };
         let mut evidence = BTreeMap::new();
+        let mut pins = BTreeMap::new();
         let contents = if map.get("kind").and_then(serde_yaml::Value::as_str) == Some("record-only")
         {
             None
@@ -260,6 +280,7 @@ impl Block {
                 format,
                 &mut paths,
                 &mut evidence,
+                &mut pins,
             )
             .map_err(ReadError::Malformed)?;
             paths.sort();
@@ -306,6 +327,7 @@ impl Block {
             source,
             contents,
             evidence,
+            pins,
             rejected,
             record: pairs(map.get("record"), "record")?,
             canon_rules,
@@ -316,8 +338,15 @@ impl Block {
 }
 
 /// Sorted paths as nested maps, two spaces per level, each leaf its
-/// evidence, `null` for none.
-fn write_tree(out: &mut String, paths: &[String], evidence: &BTreeMap<String, String>) {
+/// evidence, `null` for none: its origin, or with a registrant the tagged
+/// map `!evidence {at, by, module, pin}`, each key only when known (spec
+/// 0509 S4).
+fn write_tree(
+    out: &mut String,
+    paths: &[String],
+    evidence: &BTreeMap<String, String>,
+    pins: &BTreeMap<String, Registrant>,
+) {
     let mut open: Vec<&str> = Vec::new();
     for path in paths {
         let parts: Vec<&str> = path.split('/').collect();
@@ -328,9 +357,23 @@ fn write_tree(out: &mut String, paths: &[String], evidence: &BTreeMap<String, St
             writeln!(out, "{}{}:", "  ".repeat(open.len() + 1), quote(dir)).unwrap();
             open.push(dir);
         }
-        let value = evidence
-            .get(path)
-            .map_or_else(|| "null".to_string(), |e| quote(e));
+        let origin = evidence.get(path);
+        let value = match pins.get(path) {
+            Some(r) => {
+                let fields = [
+                    ("at", origin),
+                    ("by", Some(&r.by)),
+                    ("module", r.module.as_ref()),
+                    ("pin", r.pin.as_ref()),
+                ];
+                let inner: Vec<String> = fields
+                    .iter()
+                    .filter_map(|(k, v)| v.map(|v| format!("{k}: {}", quote(v))))
+                    .collect();
+                format!("!evidence {{{}}}", inner.join(", "))
+            }
+            None => origin.map_or_else(|| "null".to_string(), |e| quote(e)),
+        };
         writeln!(
             out,
             "{}{}: {value}",
@@ -342,13 +385,15 @@ fn write_tree(out: &mut String, paths: &[String], evidence: &BTreeMap<String, St
 }
 
 /// `contents`' paths, and their evidence: a leaf is `null`, or from format
-/// 2 a string, the origin; a map is a directory.
+/// 2 a string, the origin, or from format 3 the tagged map `!evidence`; an
+/// untagged map is a directory.
 fn flatten(
     v: &serde_yaml::Value,
     prefix: &str,
     format: u64,
     out: &mut Vec<String>,
     evidence: &mut BTreeMap<String, String>,
+    pins: &mut BTreeMap<String, Registrant>,
 ) -> Result<(), String> {
     let map = v.as_mapping().ok_or("contents is not a map")?;
     for (k, child) in map {
@@ -368,8 +413,43 @@ fn flatten(
             }
             evidence.insert(path.clone(), origin.to_string());
             out.push(path);
+        } else if let serde_yaml::Value::Tagged(tagged) = child {
+            if format < 3 {
+                return Err(format!(
+                    "{path}: a tagged value in a format-{format} block's contents"
+                ));
+            }
+            if tagged.tag != "evidence" {
+                return Err(format!("{path}: an unknown tag {}", tagged.tag));
+            }
+            let fields = tagged
+                .value
+                .as_mapping()
+                .ok_or_else(|| format!("{path}: !evidence is not a map"))?;
+            let field = |key: &str| -> Result<Option<String>, String> {
+                match fields.get(key) {
+                    None => Ok(None),
+                    Some(v) => v
+                        .as_str()
+                        .map(|s| Some(s.to_string()))
+                        .ok_or_else(|| format!("{path}: !evidence {key} is not a string")),
+                }
+            };
+            if let Some(at) = field("at")? {
+                evidence.insert(path.clone(), at);
+            }
+            let by = field("by")?.ok_or_else(|| format!("{path}: !evidence without by"))?;
+            pins.insert(
+                path.clone(),
+                Registrant {
+                    by,
+                    module: field("module")?,
+                    pin: field("pin")?,
+                },
+            );
+            out.push(path);
         } else {
-            flatten(child, &path, format, out, evidence)?;
+            flatten(child, &path, format, out, evidence, pins)?;
         }
     }
     Ok(())
@@ -395,6 +475,7 @@ mod tests {
                 "z".into(),
             ]),
             evidence: BTreeMap::new(),
+            pins: BTreeMap::new(),
             rejected: vec![Rejection {
                 name: "../x".into(),
                 reason: "dotdot".into(),
@@ -487,7 +568,65 @@ mod tests {
             Ok(None),
             "an older format"
         );
-        let newer = block().message().replace("format: 1", "format: 3");
-        assert_eq!(Block::read(&newer), Err(ReadError::Newer(3)));
+        let newer = block().message().replace("format: 1", "format: 4");
+        assert_eq!(Block::read(&newer), Err(ReadError::Newer(4)));
+    }
+
+    /// Spec 0509 S4, S5 (test 9): a registrant makes a format-3 block, its
+    /// leaf the tagged map, each key only when known; read back the same.
+    #[test]
+    fn a_registrant_makes_a_format_3_block() {
+        let mut b = block();
+        b.evidence.insert("a.txt".into(), "88..4210".into());
+        b.pins.insert(
+            "a.txt".into(),
+            Registrant {
+                by: "go:example.com/m/p".into(),
+                module: Some("example.com/m".into()),
+                pin: Some("example.com/m@v1.2.3".into()),
+            },
+        );
+        b.pins.insert(
+            "z".into(),
+            Registrant {
+                by: "go:q".into(),
+                module: None,
+                pin: None,
+            },
+        );
+        let m = b.message();
+        assert!(m.contains("format: 3\n"), "{m}");
+        assert!(
+            m.contains(
+                "\"a.txt\": !evidence {at: \"88..4210\", by: \"go:example.com/m/p\", \
+                 module: \"example.com/m\", pin: \"example.com/m@v1.2.3\"}\n"
+            ),
+            "{m}"
+        );
+        assert!(m.contains("\"z\": !evidence {by: \"go:q\"}\n"), "{m}");
+        assert_eq!(Block::read(&m).unwrap(), Some(b));
+    }
+
+    /// Spec 0509 S5: a tagged map in a block that says format 2 is
+    /// malformed, and a format-3 block is newer to a format-2 reader (the
+    /// rule every reader applies: `format` above its own).
+    #[test]
+    fn a_tagged_map_needs_format_3() {
+        let mut b = block();
+        b.pins.insert(
+            "z".into(),
+            Registrant {
+                by: "go:q".into(),
+                module: None,
+                pin: None,
+            },
+        );
+        let m = b.message().replace("format: 3", "format: 2");
+        assert!(matches!(Block::read(&m), Err(ReadError::Malformed(_))));
+        let unknown = b.message().replace("!evidence", "!other");
+        assert!(matches!(
+            Block::read(&unknown),
+            Err(ReadError::Malformed(_))
+        ));
     }
 }

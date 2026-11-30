@@ -1,0 +1,461 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+//! What a Go executable's bytes say of where each copy comes from (spec
+//! 0509): its build info, read by its sentinels; each copy's registering
+//! package, from the hints (0492's `proto_init` for a clear copy, 0508's
+//! hashed descriptor variable for a gzip one); the module that package
+//! belongs to; and the pin, the distribution and version the build used.
+//! Only exact evidence: a copy it is silent on gets no registrant.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+
+use git_seriate::format::Registrant;
+use sha2::{Digest, Sha256};
+
+/// The module information's sentinels, as Go's linker writes them around
+/// it (runtime/debug's `modinfo`).
+const INFO_START: [u8; 16] = [
+    0x30, 0x77, 0xaf, 0x0c, 0x92, 0x74, 0x08, 0x02, 0x41, 0xe1, 0xc1, 0x07, 0xe6, 0xd6, 0x18, 0xe6,
+];
+const INFO_END: [u8; 16] = [
+    0xf9, 0x32, 0x43, 0x31, 0x86, 0x18, 0x20, 0x72, 0x00, 0x82, 0x42, 0x10, 0x41, 0x16, 0xd8, 0xf2,
+];
+
+/// A Go build's module information (spec 0509 S1).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BuildInfo {
+    /// The `mod` line: the main module's path and version.
+    pub main: Option<(String, String)>,
+    pub deps: Vec<Dep>,
+    /// `build vcs.revision=…`.
+    pub revision: Option<String>,
+}
+
+/// A `dep` line, with the `=>` line after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dep {
+    pub path: String,
+    pub version: String,
+    pub replace: Option<Replace>,
+}
+
+/// A replacement's right-hand side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replace {
+    Module {
+        path: String,
+        version: String,
+    },
+    /// A directory, as written (`./sdk`, `../x`, `/abs`).
+    Directory(String),
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The module information between the first start sentinel and the end
+/// sentinel after it, or `None`: a byte search, no section table read.
+pub fn build_info(bytes: &[u8]) -> Option<BuildInfo> {
+    let start = find(bytes, &INFO_START)? + INFO_START.len();
+    let end = start + find(&bytes[start..], &INFO_END)?;
+    let text = std::str::from_utf8(&bytes[start..end]).ok()?;
+    let mut info = BuildInfo::default();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["mod", path, version, ..] => info.main = Some((path.to_string(), version.to_string())),
+            ["dep", path, version, ..] => info.deps.push(Dep {
+                path: path.to_string(),
+                version: version.to_string(),
+                replace: None,
+            }),
+            ["=>", path, rest @ ..] => {
+                let version = rest.first().copied().unwrap_or("");
+                let replace = if version.is_empty() {
+                    Replace::Directory(path.to_string())
+                } else {
+                    Replace::Module {
+                        path: path.to_string(),
+                        version: version.to_string(),
+                    }
+                };
+                if let Some(dep) = info.deps.last_mut() {
+                    dep.replace = Some(replace);
+                }
+            }
+            ["build", setting] => {
+                if let Some(r) = setting.strip_prefix("vcs.revision=") {
+                    info.revision = Some(r.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(info)
+}
+
+/// protoc-gen-go's sanitizing of a `.proto` name, `.proto` left out: what
+/// its `file_<…>_proto_init` holds. Every byte but an ASCII letter or digit
+/// is `_`; a leading digit is prefixed `_`.
+pub fn sanitized(name: &str) -> String {
+    let stem = name.strip_suffix(".proto").unwrap_or(name);
+    let s: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if s.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{s}")
+    } else {
+        s
+    }
+}
+
+/// The old generators' variable suffix for a file: `_` and the first 8
+/// bytes of SHA-256 of its name, in lowercase hex.
+pub fn name_hash(name: &str) -> String {
+    let digest = Sha256::digest(name.as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("_{hex}")
+}
+
+/// What one input's bytes say, for its copies (spec 0509 S2, S3).
+pub struct Go {
+    /// Sanitized name → the packages whose `proto_init` has it.
+    inits: HashMap<String, BTreeSet<String>>,
+    /// `_<16 hex>` suffix → the packages whose variable has it.
+    vars: HashMap<String, BTreeSet<String>>,
+    info: Option<BuildInfo>,
+}
+
+impl Go {
+    /// The input's Go evidence, or `None` when it has no Go hints (no
+    /// `pclntab`): a C++ executable or a set (S7).
+    pub fn read(bytes: &[u8]) -> Option<Go> {
+        let hints = crate::hints::go_hints(bytes)?;
+        let pairs = |key: &str| -> Vec<(String, String)> {
+            hints[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str()?.to_string())))
+                .collect()
+        };
+        let mut inits: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (package, name) in pairs("proto_init") {
+            inits.entry(name).or_default().insert(package);
+        }
+        let mut vars: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (package, suffix) in pairs("descriptor_vars") {
+            vars.entry(suffix).or_default().insert(package);
+        }
+        Some(Go {
+            inits,
+            vars,
+            info: build_info(bytes),
+        })
+    }
+
+    /// The registrant of the copy named `name`, clear or gzip (S2): the one
+    /// package its pairing gives, with its module and pin (S3).
+    pub fn registrant(&self, name: &str, gzip: bool) -> Option<Registrant> {
+        let packages = if gzip {
+            self.vars.get(&name_hash(name))?
+        } else {
+            self.inits.get(&sanitized(name))?
+        };
+        if packages.len() != 1 {
+            return None;
+        }
+        let package = packages.iter().next()?;
+        let (module, pin) = match &self.info {
+            Some(info) => match module_of(info, unvendored(package)) {
+                Some((module, pin)) => (Some(module), pin),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        Some(Registrant {
+            by: format!("go:{package}"),
+            module,
+            pin,
+        })
+    }
+}
+
+/// A package after its last `/vendor/`, if it has one.
+fn unvendored(package: &str) -> &str {
+    package.rsplit_once("/vendor/").map_or(package, |(_, p)| p)
+}
+
+/// The build info's longest module path equal to `package` or prefixing
+/// it at a `/`, and the pin it gives (S3).
+fn module_of(info: &BuildInfo, package: &str) -> Option<(String, Option<String>)> {
+    let covers =
+        |m: &str| package == m || package.strip_prefix(m).is_some_and(|r| r.starts_with('/'));
+    let main = info
+        .main
+        .as_ref()
+        .map(|(p, _)| p.as_str())
+        .filter(|m| covers(m));
+    let dep = info
+        .deps
+        .iter()
+        .filter(|d| covers(&d.path))
+        .max_by_key(|d| d.path.len());
+    match (main, dep) {
+        (Some(m), Some(d)) if d.path.len() > m.len() => Some((d.path.clone(), dep_pin(info, d))),
+        (Some(m), _) => Some((m.to_string(), main_pin(info))),
+        (None, Some(d)) => Some((d.path.clone(), dep_pin(info, d))),
+        (None, None) => None,
+    }
+}
+
+fn dep_pin(info: &BuildInfo, dep: &Dep) -> Option<String> {
+    match &dep.replace {
+        None => Some(format!("{}@{}", dep.path, dep.version)),
+        Some(Replace::Module { path, version }) => Some(format!("{path}@{version}")),
+        Some(Replace::Directory(d)) if d == "." || d.starts_with("./") => main_pin(info),
+        Some(Replace::Directory(_)) => None,
+    }
+}
+
+/// The main module at its revision; else at its version when it isn't
+/// `(devel)`; else none.
+fn main_pin(info: &BuildInfo) -> Option<String> {
+    let (path, version) = info.main.as_ref()?;
+    match &info.revision {
+        Some(r) => Some(format!("{path}@{r}")),
+        None if version != "(devel)" && !version.is_empty() => Some(format!("{path}@{version}")),
+        None => None,
+    }
+}
+
+/// Two versions of one Go distribution in Go's order (spec 0509 S6):
+/// semver precedence, a pseudo-version being the pre-release it is, build
+/// metadata (`+incompatible`) ignored. `None` when either isn't a version
+/// (a revision), whose order needs the commit graph or the time.
+pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    let (a, b) = (Semver::parse(a)?, Semver::parse(b)?);
+    Some(a.cmp(&b))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Semver<'a> {
+    core: [u64; 3],
+    pre: Vec<&'a str>,
+}
+
+impl<'a> Semver<'a> {
+    fn parse(v: &'a str) -> Option<Self> {
+        let v = v.strip_prefix('v')?;
+        let v = v.split_once('+').map_or(v, |(v, _)| v);
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, p.split('.').collect()),
+            None => (v, Vec::new()),
+        };
+        let mut parts = core.split('.');
+        let mut n = || -> Option<u64> {
+            let p = parts.next()?;
+            (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok())?
+        };
+        let core = [n()?, n()?, n()?];
+        if parts.next().is_some() || pre.iter().any(|p: &&str| p.is_empty()) {
+            return None;
+        }
+        Some(Semver { core, pre })
+    }
+}
+
+impl Ord for Semver<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (x, y) in self.pre.iter().zip(&other.pre) {
+                        let numeric = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+                        let o = match (numeric(x), numeric(y)) {
+                            (true, true) => x.len().cmp(&y.len()).then_with(|| x.cmp(y)),
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => x.cmp(y),
+                        };
+                        if o != Ordering::Equal {
+                            return o;
+                        }
+                    }
+                    self.pre.len().cmp(&other.pre.len())
+                }
+            })
+    }
+}
+
+impl PartialOrd for Semver<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module information block, between its sentinels.
+    pub(crate) fn modinfo(lines: &str) -> Vec<u8> {
+        let mut v = vec![0x55; 5];
+        v.extend_from_slice(&INFO_START);
+        v.extend_from_slice(lines.as_bytes());
+        v.extend_from_slice(&INFO_END);
+        v.push(0);
+        v
+    }
+
+    #[test]
+    fn the_build_info_is_read_by_its_sentinels() {
+        let info = build_info(&modinfo(
+            "path\texample.com/m/cmd\nmod\texample.com/m\t(devel)\t\n\
+             dep\ta/b\tv1.2.3\th1:x=\n\
+             dep\tc/d\tv0.1.0\th1:y=\n=>\tother/mod\tv1.2.3\th1:z=\n\
+             dep\te/f\tv0.0.0-00010101000000-000000000000\n=>\t./sdk\t\t\n\
+             build\tvcs.revision=0123abcd\nbuild\tvcs.time=2026-01-01T00:00:00Z\n",
+        ))
+        .unwrap();
+        assert_eq!(info.main, Some(("example.com/m".into(), "(devel)".into())));
+        assert_eq!(info.revision.as_deref(), Some("0123abcd"));
+        assert_eq!(info.deps.len(), 3);
+        assert_eq!(info.deps[0].replace, None);
+        assert_eq!(
+            info.deps[1].replace,
+            Some(Replace::Module {
+                path: "other/mod".into(),
+                version: "v1.2.3".into()
+            })
+        );
+        assert_eq!(
+            info.deps[2].replace,
+            Some(Replace::Directory("./sdk".into()))
+        );
+        assert_eq!(build_info(b"no sentinels here"), None);
+    }
+
+    #[test]
+    fn names_sanitize_and_hash_as_the_generators_do() {
+        assert_eq!(
+            sanitized("google/pubsub/v1/pubsub.proto"),
+            "google_pubsub_v1_pubsub"
+        );
+        assert_eq!(sanitized("a-b.c/d.proto"), "a_b_c_d");
+        assert_eq!(sanitized("3d/x.proto"), "_3d_x");
+        // The hashed form's suffix: SHA-256("google/protobuf/any.proto"),
+        // its first 8 bytes.
+        let h = name_hash("google/protobuf/any.proto");
+        assert_eq!(h.len(), 17);
+        assert!(h.starts_with('_'));
+        assert_eq!(h, name_hash("google/protobuf/any.proto"));
+        assert_ne!(h, name_hash("google/protobuf/empty.proto"));
+    }
+
+    /// Spec 0509 tests 3, 4, 5, 5a.
+    #[test]
+    fn modules_and_pins() {
+        let info = |main: (&str, &str), revision: Option<&str>, deps: Vec<Dep>| BuildInfo {
+            main: Some((main.0.into(), main.1.into())),
+            deps,
+            revision: revision.map(str::to_string),
+        };
+        let dep = |path: &str, version: &str, replace: Option<Replace>| Dep {
+            path: path.into(),
+            version: version.into(),
+            replace,
+        };
+        let i = info(
+            ("m", "(devel)"),
+            Some("rev"),
+            vec![
+                dep("a/b", "v1.0.0", None),
+                dep("a/b/c", "v2.0.0", None),
+                dep(
+                    "r/s",
+                    "v1.0.0",
+                    Some(Replace::Module {
+                        path: "other/mod".into(),
+                        version: "v1.2.3".into(),
+                    }),
+                ),
+                dep("l/sdk", "v0.0.0", Some(Replace::Directory("./sdk".into()))),
+                dep(
+                    "o/x",
+                    "v0.0.0",
+                    Some(Replace::Directory("../elsewhere".into())),
+                ),
+            ],
+        );
+        let at = |p: &str| module_of(&i, p);
+        // The longest module wins.
+        assert_eq!(
+            at("a/b/c/d"),
+            Some(("a/b/c".into(), Some("a/b/c@v2.0.0".into())))
+        );
+        assert_eq!(at("a/b/x"), Some(("a/b".into(), Some("a/b@v1.0.0".into()))));
+        // A prefix only at a `/`.
+        assert_eq!(at("a/bc"), None);
+        // Replacements: the right-hand side; a directory inside the
+        // checkout, the main module's revision; outside, no pin.
+        assert_eq!(
+            at("r/s/t"),
+            Some(("r/s".into(), Some("other/mod@v1.2.3".into())))
+        );
+        assert_eq!(at("l/sdk/p"), Some(("l/sdk".into(), Some("m@rev".into()))));
+        assert_eq!(at("o/x"), Some(("o/x".into(), None)));
+        // The main module: its revision; else a tagged version; else none.
+        assert_eq!(at("m/internal/p"), Some(("m".into(), Some("m@rev".into()))));
+        let tagged = info(("m", "v1.4.0"), None, Vec::new());
+        assert_eq!(
+            module_of(&tagged, "m/p"),
+            Some(("m".into(), Some("m@v1.4.0".into())))
+        );
+        let devel = info(("m", "(devel)"), None, Vec::new());
+        assert_eq!(module_of(&devel, "m/p"), Some(("m".into(), None)));
+        // After `/vendor/`.
+        assert_eq!(unvendored("x/vendor/a/b/c"), "a/b/c");
+        assert_eq!(unvendored("a/b"), "a/b");
+    }
+
+    /// Spec 0509 test 11.
+    #[test]
+    fn versions_order_as_go_orders_them() {
+        let lt = |a: &str, b: &str| {
+            assert_eq!(compare_versions(a, b), Some(Ordering::Less), "{a} < {b}");
+            assert_eq!(compare_versions(b, a), Some(Ordering::Greater), "{b} > {a}");
+        };
+        lt("v1.2.3", "v1.10.0");
+        lt("v1.2.3-rc.1", "v1.2.3");
+        lt("v1.2.3-alpha", "v1.2.3-alpha.1");
+        lt("v1.2.3-alpha.2", "v1.2.3-alpha.10");
+        lt("v1.2.3-1", "v1.2.3-alpha");
+        // Pseudo-versions on one base: by their time.
+        lt(
+            "v0.0.0-20200101000000-abcdefabcdef",
+            "v0.0.0-20210101000000-000000000000",
+        );
+        lt("v1.2.4-0.20200101000000-abcdefabcdef", "v1.2.4");
+        lt("v1.2.3", "v1.2.4-0.20200101000000-abcdefabcdef");
+        // `+incompatible` ignored.
+        assert_eq!(
+            compare_versions("v2.0.0+incompatible", "v2.0.0"),
+            Some(Ordering::Equal)
+        );
+        // The renumbered tags: newer by semver, though older in time.
+        lt("v0.39.1", "v1.8.2-0.20200101000000-abcdefabcdef");
+        // A revision is no version.
+        assert_eq!(compare_versions("0123abcd", "v1.0.0"), None);
+        assert_eq!(compare_versions("v1.2", "v1.2.0"), None);
+    }
+}

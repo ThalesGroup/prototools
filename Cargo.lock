@@ -1278,6 +1278,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "seriation",
+ "sha2",
  "tempfile",
  "workspace-hack",
 ]

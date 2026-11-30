@@ -35,6 +35,9 @@ pub struct Item {
     /// Where the extractor found it, its origin (spec 0494 S1): written as
     /// its path's leaf in `contents`, which makes the block format 2.
     pub origin: Option<String>,
+    /// The code that registers it, where the bytes say (spec 0509 S4):
+    /// written with its origin as its leaf's tagged map, format 3.
+    pub registrant: Option<crate::format::Registrant>,
 }
 
 /// A snapshot to add.
@@ -163,6 +166,7 @@ pub fn add_to(
         files: placed,
         record: item_record,
         evidence,
+        pins,
     } = place_items(snapshot.items, &mut rejected);
     let mut record = snapshot.record;
     record.extend(item_record);
@@ -184,6 +188,7 @@ pub fn add_to(
         source: snapshot.source,
         contents: (!placed.is_empty()).then(|| placed.iter().map(|(p, _)| p.clone()).collect()),
         evidence,
+        pins,
         rejected: rejected.clone(),
         record,
         canon_rules: Vec::new(),
@@ -517,6 +522,10 @@ struct Placed {
     /// Their origins, by those paths (spec 0494 S1); the same bytes found
     /// again join theirs to the kept copy's, `; `-separated, in item order.
     evidence: BTreeMap<String, String>,
+    /// Their registrants, by those paths (spec 0509): the same bytes found
+    /// again with another registrant leave the path with none, the
+    /// evidence then not exact.
+    pins: BTreeMap<String, crate::format::Registrant>,
 }
 
 /// Places the items. An item dropped as the same bytes again gives its
@@ -548,6 +557,18 @@ fn place_items(items: Vec<Item>, rejected: &mut Vec<Rejection>) -> Placed {
                 .or_insert(origin);
         }
     };
+    // `None`: two copies of the path's bytes disagree.
+    let mut registrants: BTreeMap<String, Option<crate::format::Registrant>> = BTreeMap::new();
+    let mut registered = |registrant: Option<crate::format::Registrant>, path: &str| {
+        registrants
+            .entry(path.to_string())
+            .and_modify(|r| {
+                if *r != registrant {
+                    *r = None;
+                }
+            })
+            .or_insert(registrant);
+    };
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
     let mut dirs: HashSet<String> = HashSet::new();
     // Per path as given, the paths its items were written under.
@@ -576,6 +597,7 @@ fn place_items(items: Vec<Item>, rejected: &mut Vec<Rejection>) -> Placed {
         if let Some(kept) = seen.iter().find(|p| files[*p] == item.bytes) {
             note(item.record, kept); // the same item again
             found_at(item.origin, kept);
+            registered(item.registrant, kept);
             continue;
         }
         let taken = |p: &str| files.contains_key(p) || dirs.contains(p);
@@ -594,14 +616,20 @@ fn place_items(items: Vec<Item>, rejected: &mut Vec<Rejection>) -> Placed {
         seen.push(path.clone());
         note(item.record, &path);
         found_at(item.origin, &path);
+        registered(item.registrant, &path);
         files.insert(path, item.bytes);
     }
     let mut placed: Vec<(String, Vec<u8>)> = files.into_iter().collect();
     placed.sort_by(|a, b| a.0.cmp(&b.0));
+    let pins = registrants
+        .into_iter()
+        .filter_map(|(path, r)| Some((path, r?)))
+        .collect();
     Placed {
         files: placed,
         record,
         evidence,
+        pins,
     }
 }
 
@@ -785,6 +813,7 @@ mod tests {
                 bytes: b.as_bytes().to_vec(),
                 record: Vec::new(),
                 origin: None,
+                registrant: None,
             })
             .collect()
     }
@@ -846,6 +875,7 @@ mod tests {
             bytes: bytes.as_bytes().to_vec(),
             record: vec![("origin".into(), origin.into())],
             origin: None,
+            registrant: None,
         };
         let mut rejected = Vec::new();
         let Placed { record, .. } = place_items(
@@ -870,6 +900,7 @@ mod tests {
             bytes: bytes.as_bytes().to_vec(),
             record: Vec::new(),
             origin: origin.map(str::to_string),
+            registrant: None,
         };
         let mut rejected = Vec::new();
         let Placed {

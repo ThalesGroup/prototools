@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0494 — extract records the evidence: origins, types, registrants, provenance
 
-Status: draft (S1's origins and S5 implemented on 2026-11-27; the rest
-        to come)
+Status: draft (S1's origins and S5 implemented on 2026-11-27; S1's Go
+        registrant on 2026-11-30, by spec 0509; the rest to come)
 App: git-seriate, git-seriate-fdp
 Refs: docs/specs/0452-git-seriate-the-store-and-the-history.md
         (the snapshot, its block S4, and adding a snapshot S3, which this
@@ -68,6 +68,11 @@ the block already lists in `contents`.
     function's package), `cpp:<library>` (a descriptor table's holder),
     and `module: <module>@<version>` where the build info or a `.pb.go`
     path resolves it.
+    (*Amended 2026-11-30 by spec 0509:* for Go, the map is
+    `!evidence {at, by, module, pin}`, `by` the registering package,
+    `module` its module and `pin` `<distribution>@<version>`, each only
+    when known, from the build info only, not a `.pb.go` path; it makes the
+    block format 3. `cpp:` is not recorded.)
 - **S2. `buffers` in the block:** once per buffer holding descriptors, by
   the chain its copies' origins begin with (`""` for the input), its type
   by magic bytes (`elf`, `mach-o`, `pe`, `wasm`, `zip`, `gzip`, `class`,

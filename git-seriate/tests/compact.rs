@@ -79,6 +79,7 @@ fn history(root: &Path, snapshots: &[&[(&str, &str)]]) -> PathBuf {
                         bytes: t.as_bytes().to_vec(),
                         record: Vec::new(),
                         origin: None,
+                        registrant: None,
                     })
                     .collect(),
                 rejected: Vec::new(),

@@ -1,0 +1,342 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+//! Pins in snapshots (spec 0509), through `extract`: executables made by
+//! hand, each a Go `pclntab` naming `proto_init` functions, a module
+//! information block between its sentinels, descriptors in the clear and
+//! in a gzip member, and symbol strings naming a descriptor variable.
+
+use std::path::{Path, PathBuf};
+
+use git_seriate::format::{Block, Registrant};
+use git_seriate_fdp::extract::{extract_files, Options as ExtractOptions};
+use git_seriate_fdp::gobuild::name_hash;
+use git_seriate_fdp::kit;
+use prototext_upb::text_format::parse_descriptor;
+
+const INFO_START: [u8; 16] = [
+    0x30, 0x77, 0xaf, 0x0c, 0x92, 0x74, 0x08, 0x02, 0x41, 0xe1, 0xc1, 0x07, 0xe6, 0xd6, 0x18, 0xe6,
+];
+const INFO_END: [u8; 16] = [
+    0xf9, 0x32, 0x43, 0x31, 0x86, 0x18, 0x20, 0x72, 0x00, 0x82, 0x42, 0x10, 0x41, 0x16, 0xd8, 0xf2,
+];
+
+/// A 1.20 `pclntab`, 64-bit, its function names `names` and one file name.
+fn pclntab(names: &[u8]) -> Vec<u8> {
+    let files = b"main.go\0";
+    let header = 8 + 8 * 8;
+    let mut v = vec![0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8];
+    let (n, f, h) = (names.len() as u64, files.len() as u64, header as u64);
+    for w in [1, 1, 0, h, h + n, h + n, h + n + f, h + n + f] {
+        v.extend_from_slice(&u64::to_le_bytes(w));
+    }
+    v.extend_from_slice(names);
+    v.extend_from_slice(files);
+    v
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(bytes).unwrap();
+    e.finish().unwrap()
+}
+
+fn descriptor(name: &str, message: &str, go_package: Option<&str>) -> Vec<u8> {
+    let options = go_package.map_or(String::new(), |p| {
+        format!(r#" options {{ go_package: "{p}" }}"#)
+    });
+    parse_descriptor(
+        &format!(
+            r#"name: "{name}" package: "p" message_type {{ name: "{message}" field {{ name: "f" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }} }}{options}"#
+        ),
+        false,
+    )
+    .unwrap()
+}
+
+/// An executable: its parts, each after 64 bytes of padding.
+struct Exe {
+    parts: Vec<Vec<u8>>,
+}
+
+impl Exe {
+    fn new() -> Exe {
+        Exe { parts: Vec::new() }
+    }
+    fn go(mut self, inits: &[&str]) -> Exe {
+        let mut names = Vec::new();
+        for i in inits {
+            names.extend_from_slice(i.as_bytes());
+            names.push(0);
+        }
+        names.extend_from_slice(b"main.main\0");
+        self.parts.push(pclntab(&names));
+        self
+    }
+    fn modinfo(mut self, lines: &str) -> Exe {
+        let mut v = INFO_START.to_vec();
+        v.extend_from_slice(lines.as_bytes());
+        v.extend_from_slice(&INFO_END);
+        self.parts.push(v);
+        self
+    }
+    fn symbols(mut self, strings: &[String]) -> Exe {
+        let mut v = vec![0u8];
+        for s in strings {
+            v.extend_from_slice(s.as_bytes());
+            v.push(0);
+        }
+        self.parts.push(v);
+        self
+    }
+    fn part(mut self, bytes: Vec<u8>) -> Exe {
+        self.parts.push(bytes);
+        self
+    }
+    fn write(&self, dir: &Path, name: &str) -> PathBuf {
+        let mut bytes = Vec::new();
+        for p in &self.parts {
+            bytes.extend_from_slice(&[0u8; 64]);
+            bytes.extend_from_slice(p);
+        }
+        bytes.extend_from_slice(&[0u8; 64]);
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+fn repo(root: &Path) -> gix::Repository {
+    let path = root.join("repo.git");
+    gix::init_bare(&path).unwrap();
+    gix::open(&path).unwrap()
+}
+
+/// `file` extracted, with `--inflate`, as snapshot `id`: its block.
+fn extracted(root: &Path, file: &Path, id: &str) -> Block {
+    let r = repo(root);
+    let kit = kit(&r).unwrap();
+    extract_files(
+        &r,
+        &kit,
+        std::slice::from_ref(&file.to_path_buf()),
+        &ExtractOptions {
+            id: Some(id.into()),
+            build_time: Some(1_700_000_000),
+            inflate: true,
+            ..ExtractOptions::default()
+        },
+        &mut Vec::new(),
+    )
+    .unwrap();
+    git_seriate::store::list_with(&r, None)
+        .unwrap()
+        .remove(0)
+        .block
+}
+
+fn registrant(by: &str, module: Option<&str>, pin: Option<&str>) -> Registrant {
+    Registrant {
+        by: by.into(),
+        module: module.map(str::to_string),
+        pin: pin.map(str::to_string),
+    }
+}
+
+const MODINFO: &str = "path\texample.com/m/cmd\nmod\texample.com/m\t(devel)\t\n\
+    dep\texample.com/old\tv1.3.0\th1:x=\n\
+    dep\tcloud.google.com/go/iam\tv1.1.0\th1:y=\n\
+    dep\tgoogle.golang.org/genproto\tv0.0.0-20230101000000-abcdefabcdef\th1:z=\n\
+    build\tvcs.revision=abc123\n";
+
+/// Tests 1, 2 and 12: a clear copy by its `proto_init`, the main module's,
+/// pinned at the revision; a gzip copy by its name's hash; a clear copy
+/// whose `go_package` names genproto, registered by `cloud.google.com/go/iam`'s
+/// code, recorded as the latter's. A gzip copy whose hash pairs nothing
+/// gets none.
+#[test]
+fn copies_get_their_registrant_module_and_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clear = descriptor("x/a.proto", "A", None);
+    let iam = descriptor(
+        "google/iam/v1/policy.proto",
+        "Policy",
+        Some("google.golang.org/genproto/googleapis/iam/v1;iam"),
+    );
+    let packed = descriptor("y/b.proto", "B", None);
+    let unpaired = descriptor("y/c.proto", "C", None);
+    let file = Exe::new()
+        .go(&[
+            "example.com/m/gen.file_x_a_proto_init",
+            "cloud.google.com/go/iam/apiv1/iampb.file_google_iam_v1_policy_proto_init",
+        ])
+        .modinfo(MODINFO)
+        .symbols(&[format!(
+            "example.com/old/pb.fileDescriptor{}",
+            name_hash("y/b.proto")
+        )])
+        .part(clear)
+        .part(iam)
+        .part(gzip(&packed))
+        .part(gzip(&unpaired))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert_eq!(block.format(), 3);
+    assert_eq!(
+        block.pins.get("x/a.pb"),
+        Some(&registrant(
+            "go:example.com/m/gen",
+            Some("example.com/m"),
+            Some("example.com/m@abc123")
+        ))
+    );
+    assert_eq!(
+        block.pins.get("google/iam/v1/policy.pb"),
+        Some(&registrant(
+            "go:cloud.google.com/go/iam/apiv1/iampb",
+            Some("cloud.google.com/go/iam"),
+            Some("cloud.google.com/go/iam@v1.1.0")
+        ))
+    );
+    assert_eq!(
+        block.pins.get("y/b.pb"),
+        Some(&registrant(
+            "go:example.com/old/pb",
+            Some("example.com/old"),
+            Some("example.com/old@v1.3.0")
+        ))
+    );
+    assert_eq!(block.pins.get("y/c.pb"), None);
+    // Every copy keeps its origin; the unpaired one as a plain string.
+    assert_eq!(block.evidence.len(), 4, "{:?}", block.evidence);
+    let message = block.message();
+    assert!(message.contains("\"c.pb\": \"gzip@"), "{message}");
+}
+
+/// Test 6: no build info, `by` alone.
+#[test]
+fn no_build_info_gives_by_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert_eq!(
+        block.pins.get("x/a.pb"),
+        Some(&registrant("go:example.com/m/gen", None, None))
+    );
+}
+
+/// Test 7: two packages for one sanitized name, no registrant.
+#[test]
+fn two_packages_give_no_registrant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .go(&[
+            "example.com/m/gen.file_x_a_proto_init",
+            "example.com/other/gen.file_x_a_proto_init",
+        ])
+        .modinfo(MODINFO)
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert!(block.pins.is_empty(), "{:?}", block.pins);
+    assert_eq!(block.format(), 2);
+}
+
+/// Test 8: an input with no Go (no `pclntab`) is extracted as before:
+/// origins only, format 2.
+#[test]
+fn a_snapshot_without_pins_is_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .modinfo(MODINFO)
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert!(block.pins.is_empty());
+    assert_eq!(block.format(), 2);
+    assert!(!block.message().contains("!evidence"));
+}
+
+/// Test 10: `settle` doesn't read pins. The same three copies of a growing
+/// file, extracted from Go executables (pinned) and from plain ones (not),
+/// their dates against their contents: both histories settle to the same
+/// order.
+#[test]
+fn settle_ignores_pins() {
+    use git_seriate::history::{self, Cutoff, Options, Plugins};
+    use git_seriate::plugins::Pattern;
+    std::env::set_var("GIT_COMMITTER_NAME", "Tester");
+    std::env::set_var("GIT_COMMITTER_EMAIL", "tester@example.com");
+    let grown = |fields: u32| {
+        let fields: String = (1..=fields)
+            .map(|n| {
+                format!(r#" field {{ name: "f{n}" number: {n} label: LABEL_OPTIONAL type: TYPE_INT32 }}"#)
+            })
+            .collect();
+        parse_descriptor(
+            &format!(r#"name: "x/a.proto" package: "p" message_type {{ name: "A"{fields} }}"#),
+            false,
+        )
+        .unwrap()
+    };
+    let order = |go: bool| -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = repo(tmp.path());
+        let kit = kit(&r).unwrap();
+        // Built in the order 2, 1, 3: the contents say 1, 2, 3.
+        for (id, fields, day) in [("s1", 1, 1), ("s2", 2, 0), ("s3", 3, 2)] {
+            let mut exe = Exe::new();
+            if go {
+                exe = exe
+                    .go(&["example.com/m/gen.file_x_a_proto_init"])
+                    .modinfo(MODINFO);
+            }
+            let file = exe.part(grown(fields)).write(tmp.path(), id);
+            extract_files(
+                &r,
+                &kit,
+                std::slice::from_ref(&file),
+                &ExtractOptions {
+                    id: Some(id.into()),
+                    build_time: Some(1_700_000_000 + day * 86_400),
+                    ..ExtractOptions::default()
+                },
+                &mut Vec::new(),
+            )
+            .unwrap();
+        }
+        let blocks = git_seriate::store::list_with(&r, None).unwrap();
+        assert_eq!(blocks.iter().all(|l| !l.block.pins.is_empty()), go);
+        let pattern = Pattern(kit.item_pattern.clone());
+        let settled = history::settle(
+            &r,
+            &Options {
+                into: Some("main".into()),
+                cutoff: Cutoff::Off,
+                settling_days: 60,
+                dry_run: false,
+                branches: Vec::new(),
+                sort: seriation::Settings::default(),
+                plugins: Plugins {
+                    renderer: kit.renderer.as_ref(),
+                    canonicalizer: kit.canonicalizer.as_ref(),
+                    item_paths: &pattern,
+                    comparator: kit.comparator.as_ref(),
+                    legacy: None,
+                },
+                verify_canon: false,
+                verbose: false,
+            },
+        )
+        .unwrap();
+        settled.lineages[0].written.clone()
+    };
+    let pinned = order(true);
+    assert_eq!(pinned, ["s1", "s2", "s3"]);
+    assert_eq!(pinned, order(false));
+}
