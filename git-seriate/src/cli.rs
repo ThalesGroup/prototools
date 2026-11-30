@@ -1060,6 +1060,9 @@ pub fn met(meeter: &crate::meet::Meeter, kit: &Kit) -> Result<(), Error> {
     for line in meeter.labels_report(kit.verbose) {
         eprintln!("{line}");
     }
+    for line in meeter.pins_report(kit.verbose) {
+        eprintln!("{line}");
+    }
     match meeter.refusal() {
         Some(refusal) => Err(refusal),
         None => Ok(()),

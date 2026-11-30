@@ -340,3 +340,56 @@ fn settle_ignores_pins() {
     assert_eq!(pinned, ["s1", "s2", "s3"]);
     assert_eq!(pinned, order(false));
 }
+
+/// Spec 0509 S8: a snapshot met as the same as its history's, extracted
+/// again with pins its history commit doesn't hold, is left as it was;
+/// the command says the pins weren't recorded.
+#[test]
+fn unrecorded_pins_are_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo.git");
+    gix::init_bare(&repo).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_git-seriate-fdp"))
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env("HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env_remove("SSH_AUTH_SOCK")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {err}");
+        err
+    };
+    let copy = descriptor("x/a.proto", "A", None);
+    let plain = Exe::new().part(copy.clone()).write(tmp.path(), "plain");
+    let go = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .modinfo(MODINFO)
+        .part(copy)
+        .write(tmp.path(), "go");
+    let extract = |file: &PathBuf| {
+        run(&[
+            "extract",
+            "--id",
+            "x",
+            "--build-time",
+            "1700000000",
+            file.to_str().unwrap(),
+        ])
+    };
+    extract(&plain);
+    run(&["settle", "--into", "main"]);
+    let err = extract(&go);
+    assert!(err.contains("pins on 1 snapshot(s), not recorded"), "{err}");
+    // The plain one again: nothing to say.
+    assert!(!extract(&plain).contains("pins on"));
+}

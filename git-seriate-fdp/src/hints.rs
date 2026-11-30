@@ -139,17 +139,18 @@ fn descriptor_var_shape(suffix: &str) -> bool {
 /// the hashed form names the copy whose file name's SHA-256 begins with
 /// its 8 bytes, for a reader holding the copies.
 fn descriptor_vars(bytes: &[u8]) -> Vec<Value> {
+    // One pass at memory speed for the needle, then only the bytes around
+    // each match (spec 0509 S9): splitting a large file at every NUL, and
+    // checking each piece, cost most of the Go reading.
+    const NEEDLE: &[u8] = b".fileDescriptor";
     let mut vars = std::collections::BTreeSet::new();
-    let mut pieces = bytes.split(|&b| b == 0);
-    // The piece after the last NUL, which no NUL ends, is not read.
-    pieces.next_back();
-    for piece in pieces {
+    for at in memchr::memmem::find_iter(bytes, NEEDLE) {
+        let Some(piece) = nul_terminated_around(bytes, at) else {
+            continue;
+        };
         let Ok(s) = std::str::from_utf8(piece) else {
             continue;
         };
-        if !s.contains(".fileDescriptor") {
-            continue;
-        }
         let Some((package, rest)) = split_symbol(s) else {
             continue;
         };
@@ -160,6 +161,26 @@ fn descriptor_vars(bytes: &[u8]) -> Vec<Value> {
         }
     }
     vars.into_iter().map(|(p, s)| json!([p, s])).collect()
+}
+
+/// The longest a symbol string is read: a piece holding a match but no NUL
+/// within this many bytes on either side is not a symbol name.
+const MAX_SYMBOL: usize = 64 * 1024;
+
+/// The NUL-separated piece of `bytes` holding offset `at`, as the whole
+/// file split at NUL bytes gives it: from after the NUL before it (or the
+/// file's start) to the NUL after it. `None` when no NUL ends it, or when
+/// it is longer than [`MAX_SYMBOL`] either way.
+fn nul_terminated_around(bytes: &[u8], at: usize) -> Option<&[u8]> {
+    let lo = at.saturating_sub(MAX_SYMBOL);
+    let start = match memchr::memrchr(0, &bytes[lo..at]) {
+        Some(i) => lo + i + 1,
+        None if lo == 0 => 0,
+        None => return None,
+    };
+    let hi = bytes.len().min(at + MAX_SYMBOL);
+    let end = at + memchr::memchr(0, &bytes[at..hi])?;
+    Some(&bytes[start..end])
 }
 
 /// The Go hints of one executable, or `None` if it has no `pclntab`.
@@ -485,6 +506,23 @@ mod tests {
               p.fileDescriptor_0123456789abcdef\xc2\0",
         );
         assert_eq!(vars, json!([]));
+    }
+
+    /// Spec 0509 S9: the search around each match finds what splitting the
+    /// whole file at NUL would: a match at the file's start, two in one
+    /// piece, and a piece with no NUL before it within reach.
+    #[test]
+    fn descriptor_vars_reads_around_each_match() {
+        let mut bytes = b"a.fileDescriptor0\0x".to_vec();
+        bytes.extend_from_slice(b"\0p.fileDescriptor_0123456789abcdef.fileDescriptor1\0");
+        bytes.extend_from_slice(b"\0q.fileDescriptor1\0");
+        assert_eq!(
+            json!(descriptor_vars(&bytes)),
+            json!([["a", "0"], ["q", "1"]])
+        );
+        let mut far = vec![b'z'; MAX_SYMBOL + 10];
+        far.extend_from_slice(b"r.fileDescriptor2\0");
+        assert_eq!(json!(descriptor_vars(&far)), json!([]));
     }
 
     /// Spec 0508 test 8: a match at the very end, with no NUL after it, is

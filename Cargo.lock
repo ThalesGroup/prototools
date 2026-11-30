@@ -1271,6 +1271,7 @@ dependencies = [
  "flate2",
  "git-seriate",
  "gix",
+ "memchr",
  "prototext",
  "prototext-core",
  "prototext-graph",

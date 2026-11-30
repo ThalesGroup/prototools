@@ -196,6 +196,26 @@ five open-source Go consumers):
   executable or a set, the snapshot is as before. Gzip copies need
   `--inflate` (spec 0480), as today; without it, they aren't found.
 
+- **S8. Pins not recorded are said** (*added 2026-11-30, after
+  prototools' run*). A snapshot met as the same as its history's (spec
+  0500) is left as it was, so pins it carries that its history commit
+  doesn't hold are not recorded. The command prints, on standard error,
+  beside the labels' line:
+
+      pins on N snapshot(s), not recorded: each was met as the same as its history's
+      (spec 0509 S8); forget it and extract it again to record them
+
+  `--verbose` lists each snapshot with its pins' count. Nothing else
+  changes: the meeting still decides, and the evidence doesn't count in
+  it.
+- **S9. One pass for the descriptor variables** (*added 2026-11-30*).
+  0508's search split the whole file at NUL and checked every piece,
+  which was most of the Go reading's cost. It now finds `.fileDescriptor`
+  with a substring search at memory speed (`memchr::memmem`) and reads
+  only the piece around each match, out to the NULs on either side: the
+  same pieces a whole-file split gives, within 64 KiB of the match on
+  each side. A longer piece isn't a symbol name.
+
 ## Alternatives considered
 
 - **`go_package` as the copy's module.** It is what the file's author
@@ -280,6 +300,26 @@ build info between its sentinels), through `extract`:
   98.5 %. The gzip copies of stripped builds (N1) and packages that
   resolve to no module are the two sources. Step 2 can expect about
   0.98 from these pins on that bench.
+- **The cost on a downstream's corpus** (prototools, 38 executables,
+  10.36 GB, at `f0ffd910`, before S9), extraction's wall time, the
+  better of two runs:
+
+  | | size | before 0509 | 0509 | change |
+  |---|---:|---:|---:|---:|
+  | Go (5) | 0.92 GB | 4.2 s | 6.1 s | +44 % |
+  | C++ only (24) | 7.98 GB | 30.4 s | 30.8 s | +1 % |
+  | neither (9) | 1.46 GB | 9.3 s | 9.4 s | 0 % |
+
+  Profiled here on 459 MB of a Go executable's bytes repeated (read,
+  never run), the Go reading took 0.754 s, 0.745 s of it the hints,
+  almost all the descriptor variables' whole-file split. With S9 it
+  takes 0.088 s, with the hints at 0.074 s. That leaves one extra pass
+  over a Go input at memory speed; fusing it into fdp-scan's own pass
+  would remove it, at a cost not worth paying.
+- **What it records on that corpus:** 9,888 of its Go executables'
+  11,916 copies get `by`, and none gets `module` or `pin`, since none of
+  the 5 has a build info. Its C++ executables get nothing (N3). Its
+  snapshots' trees are unchanged, and 5 blocks become format 3.
 - **Two copies of one path's bytes with different registrants** leave
   the path with none (`store::place_items`), as two packages for one
   name do (S2): the evidence is then not exact.

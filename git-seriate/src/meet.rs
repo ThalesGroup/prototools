@@ -110,6 +110,10 @@ pub struct Meeter<'a> {
     pub refused: RefCell<Vec<Meeting>>,
     /// The labels that differed, by identity.
     pub labels: RefCell<Vec<(String, Labels)>>,
+    /// The snapshots met as the same whose pins the history commit doesn't
+    /// hold, with their pins' count (spec 0509 S8): left as they were, the
+    /// pins not recorded.
+    pub unrecorded_pins: RefCell<Vec<(String, usize)>>,
 }
 
 impl<'a> Meeter<'a> {
@@ -131,6 +135,7 @@ impl<'a> Meeter<'a> {
                 .collect(),
             refused: RefCell::new(Vec::new()),
             labels: RefCell::new(Vec::new()),
+            unrecorded_pins: RefCell::new(Vec::new()),
         })
     }
 
@@ -204,6 +209,11 @@ impl<'a> Meeter<'a> {
         }
         match meeting.verdict {
             Verdict::Is => {
+                if !block.pins.is_empty() && block.pins != held[0].block.pins {
+                    self.unrecorded_pins
+                        .borrow_mut()
+                        .push((identity.clone(), block.pins.len()));
+                }
                 let labels =
                     Labels::between(&held[0].block.source.metadata, &block.source.metadata);
                 if !labels.is_empty() {
@@ -333,6 +343,26 @@ impl<'a> Meeter<'a> {
             }
         }
         Some(Error::Refused(text.trim_end().to_string()))
+    }
+
+    /// The pins not recorded (spec 0509 S8): one line, and each snapshot's
+    /// with `verbose`.
+    pub fn pins_report(&self, verbose: bool) -> Vec<String> {
+        let unrecorded = self.unrecorded_pins.borrow();
+        if unrecorded.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![format!(
+            "pins on {} snapshot(s), not recorded: each was met as the same as its history's \
+             (spec 0509 S8); forget it and extract it again to record them",
+            unrecorded.len()
+        )];
+        if verbose {
+            for (identity, n) in unrecorded.iter() {
+                out.push(format!("  {identity}: {n} pin(s)"));
+            }
+        }
+        out
     }
 
     /// The labels that differed, one line per key (S1a), and each
