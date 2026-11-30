@@ -149,6 +149,7 @@ const MODINFO: &str = "path\texample.com/m/cmd\nmod\texample.com/m\t(devel)\t\n\
     dep\texample.com/old\tv1.3.0\th1:x=\n\
     dep\tcloud.google.com/go/iam\tv1.1.0\th1:y=\n\
     dep\tgoogle.golang.org/genproto\tv0.0.0-20230101000000-abcdefabcdef\th1:z=\n\
+    dep\texample.com/m/sdk\tv0.0.0-00010101000000-000000000000\n=>\t./sdk\t(devel)\t\n\
     build\tvcs.revision=abc123\n";
 
 /// Tests 1, 2 and 12: a clear copy by its `proto_init`, the main module's,
@@ -171,6 +172,7 @@ fn copies_get_their_registrant_module_and_pin() {
         .go(&[
             "example.com/m/gen.file_x_a_proto_init",
             "cloud.google.com/go/iam/apiv1/iampb.file_google_iam_v1_policy_proto_init",
+            "example.com/m/sdk/pb.file_z_s_proto_init",
         ])
         .modinfo(MODINFO)
         .symbols(&[format!(
@@ -181,8 +183,19 @@ fn copies_get_their_registrant_module_and_pin() {
         .part(iam)
         .part(gzip(&packed))
         .part(gzip(&unpaired))
+        .part(descriptor("z/s.proto", "S", None))
         .write(tmp.path(), "exe");
     let block = extracted(tmp.path(), &file, "exe");
+    // A directory replacement, as real builds write it (`=> ./sdk
+    // (devel)`): the main module at its revision (seriate-tuto 0008 S28).
+    assert_eq!(
+        block.pins.get("z/s.pb"),
+        Some(&registrant(
+            "go:example.com/m/sdk/pb",
+            Some("example.com/m/sdk"),
+            Some("example.com/m@abc123")
+        ))
+    );
     assert_eq!(block.format(), 3);
     assert_eq!(
         block.pins.get("x/a.pb"),
@@ -210,7 +223,7 @@ fn copies_get_their_registrant_module_and_pin() {
     );
     assert_eq!(block.pins.get("y/c.pb"), None);
     // Every copy keeps its origin; the unpaired one as a plain string.
-    assert_eq!(block.evidence.len(), 4, "{:?}", block.evidence);
+    assert_eq!(block.evidence.len(), 5, "{:?}", block.evidence);
     let message = block.message();
     assert!(message.contains("\"c.pb\": \"gzip@"), "{message}");
 }

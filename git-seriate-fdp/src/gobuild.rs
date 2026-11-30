@@ -75,7 +75,9 @@ pub fn build_info(bytes: &[u8]) -> Option<BuildInfo> {
             }),
             ["=>", path, rest @ ..] => {
                 let version = rest.first().copied().unwrap_or("");
-                let replace = if version.is_empty() {
+                // A directory by its form, as Go tells one, whatever the
+                // version field says: real builds write `(devel)` there.
+                let replace = if is_directory(path) {
                     Replace::Directory(path.to_string())
                 } else {
                     Replace::Module {
@@ -96,6 +98,17 @@ pub fn build_info(bytes: &[u8]) -> Option<BuildInfo> {
         }
     }
     Some(info)
+}
+
+/// Whether a replacement's right-hand side is a directory: a file path,
+/// relative (`.`, `..`, `./…`, `../…`) or absolute, as Go's module files
+/// tell one from a module path.
+fn is_directory(path: &str) -> bool {
+    path == "."
+        || path == ".."
+        || path.starts_with("./")
+        || path.starts_with("../")
+        || path.starts_with('/')
 }
 
 /// protoc-gen-go's sanitizing of a `.proto` name, `.proto` left out: what
@@ -323,13 +336,15 @@ mod tests {
             "path\texample.com/m/cmd\nmod\texample.com/m\t(devel)\t\n\
              dep\ta/b\tv1.2.3\th1:x=\n\
              dep\tc/d\tv0.1.0\th1:y=\n=>\tother/mod\tv1.2.3\th1:z=\n\
-             dep\te/f\tv0.0.0-00010101000000-000000000000\n=>\t./sdk\t\t\n\
+             dep\te/f\tv0.0.0-00010101000000-000000000000\n=>\t./sdk\t(devel)\t\n\
+             dep\tg/h\tv1.0.0\n=>\t../elsewhere\t\t\n\
+             dep\ti/j\tv1.0.0\n=>\t/abs/path\t(devel)\t\n\
              build\tvcs.revision=0123abcd\nbuild\tvcs.time=2026-01-01T00:00:00Z\n",
         ))
         .unwrap();
         assert_eq!(info.main, Some(("example.com/m".into(), "(devel)".into())));
         assert_eq!(info.revision.as_deref(), Some("0123abcd"));
-        assert_eq!(info.deps.len(), 3);
+        assert_eq!(info.deps.len(), 5);
         assert_eq!(info.deps[0].replace, None);
         assert_eq!(
             info.deps[1].replace,
@@ -338,9 +353,19 @@ mod tests {
                 version: "v1.2.3".into()
             })
         );
+        // A directory, though the real line's version field says
+        // `(devel)` (seriate-tuto 0008 S28: vault's `=> ./sdk`).
         assert_eq!(
             info.deps[2].replace,
             Some(Replace::Directory("./sdk".into()))
+        );
+        assert_eq!(
+            info.deps[3].replace,
+            Some(Replace::Directory("../elsewhere".into()))
+        );
+        assert_eq!(
+            info.deps[4].replace,
+            Some(Replace::Directory("/abs/path".into()))
         );
         assert_eq!(build_info(b"no sentinels here"), None);
     }

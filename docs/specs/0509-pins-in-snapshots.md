@@ -125,7 +125,10 @@ five open-source Go consumers):
   - **what is kept:**
     - `mod <path> <version>`: the main module;
     - `dep <path> <version>`, each with the `=> <path> <version>` or
-      `=> <directory>` line after it;
+      `=> <directory>` line after it. A right-hand side is a directory
+      by its form, as Go tells one (`.`, `..`, `./…`, `../…`, or an
+      absolute path), whatever its version field says: real builds write
+      `(devel)` there (*corrected 2026-11-30*, test 13);
     - `build vcs.revision=…` and `vcs.time=…`.
 
   An input with none (a stripped build info, a GOPATH build, a C++
@@ -320,6 +323,21 @@ build info between its sentinels), through `extract`:
   11,916 copies get `by`, and none gets `module` or `pin`, since none of
   the 5 has a build info. Its C++ executables get nothing (N3). Its
   snapshots' trees are unchanged, and 5 blocks become format 3.
+- **Test 13** (seriate-tuto 0008 S28, at `783b30f4`, the bench of 1,386
+  snapshots extracted afresh): against seriate-tuto's reconstruction,
+  copy for copy, 0 differences on `by` (193,920 the same), `module`
+  (189,385) and a dependency's `pin` (186,623).
+
+  For the main module's pin, 997 are the release tag's commit, and 12
+  others the build info's own revision. 940 have none, being `(devel)`
+  without a revision. **813 differed, one defect:** a directory
+  replacement written `=> ./sdk (devel)` was read as a module `./sdk` at
+  `(devel)`, because the parser told a directory by an empty version
+  field. It is now told by its form (S1), with the real line in the
+  tests.
+
+  The same run reproduced 0508's counts on S9's search, 1,118 of 1,118
+  executables identical to `66c84526`'s.
 - **Two copies of one path's bytes with different registrants** leave
   the path with none (`store::place_items`), as two packages for one
   name do (S2): the evidence is then not exact.
