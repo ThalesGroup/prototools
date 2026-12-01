@@ -270,10 +270,9 @@ fn executable(dir: &Path, name: &str, fdp: &[u8]) -> PathBuf {
     path
 }
 
-#[test]
-fn settle_comparator_and_window() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("repo.git");
+/// A store of three snapshots, each adding a message to the last.
+fn three_snapshots(tmp: &Path) -> PathBuf {
+    let path = tmp.join("repo.git");
     let r = gix::init_bare(&path).unwrap();
     let kit = kit(&r).unwrap();
     for (i, text) in [
@@ -285,7 +284,7 @@ fn settle_comparator_and_window() {
     .enumerate()
     {
         let fdp = parse_descriptor(text, false).unwrap();
-        let file = executable(tmp.path(), &format!("x{i}"), &fdp);
+        let file = executable(tmp, &format!("x{i}"), &fdp);
         let mut warnings = Vec::new();
         extract_files(
             &r,
@@ -300,12 +299,55 @@ fn settle_comparator_and_window() {
         )
         .unwrap();
     }
+    path
+}
+
+/// The history's record's message.
+fn record(path: &Path) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["log", "-1", "--format=%B", "refs/seriate/histories/main"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Spec 0513: the element comparator unless told otherwise; the text one
+/// still selectable, and its record without a comparator line.
+#[test]
+fn the_fdp_default_is_elements_and_text_is_selectable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = three_snapshots(tmp.path());
+    let (ok, _, err) =
+        git_seriate_fdp(&path, &["settle", "--into", "main", "--dry-run", "--stats"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = git_seriate_fdp(&path, &["settle", "--into", "main"]);
+    assert!(ok, "{err}");
+    assert!(record(&path).contains("sort comparator: elements\n"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = three_snapshots(tmp.path());
+    let (ok, _, err) =
+        git_seriate_fdp(&path, &["settle", "--into", "main", "--comparator", "text"]);
+    assert!(ok, "{err}");
+    assert!(
+        !record(&path).contains("sort comparator"),
+        "{}",
+        record(&path)
+    );
+}
+
+#[test]
+fn settle_comparator_and_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = three_snapshots(tmp.path());
 
     // An unknown comparator: refused, naming the ones there are.
     let (ok, _, err) =
         git_seriate_fdp(&path, &["settle", "--into", "main", "--comparator", "nope"]);
     assert!(!ok);
-    assert!(err.contains("there are: text, elements"), "{err}");
+    assert!(err.contains("there are: elements, text"), "{err}");
     let (ok, _, err) = git_seriate_fdp(&path, &["settle", "--into", "main", "--window", "0"]);
     assert!(!ok);
     assert!(err.contains("--window 0"), "{err}");
@@ -329,13 +371,7 @@ fn settle_comparator_and_window() {
         err.contains("3 comparison(s), 3 ordered"),
         "every pair directed: {err}"
     );
-    let record = Command::new("git")
-        .arg("-C")
-        .arg(&path)
-        .args(["log", "-1", "--format=%B", "refs/seriate/histories/main"])
-        .output()
-        .unwrap();
-    let message = String::from_utf8_lossy(&record.stdout);
+    let message = record(&path);
     assert!(message.contains("sort comparator: elements\n"), "{message}");
     assert!(message.contains("sort window: none\n"), "{message}");
     assert!(!message.contains("sort phases"), "{message}");

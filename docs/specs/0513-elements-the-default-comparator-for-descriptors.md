@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0513 — the element comparator, the default for descriptors
 
-Status: draft
+Status: implemented
+Implemented in: 2026-12-01
 App: git-seriate-fdp, git-seriate
 Refs: docs/specs/0512-an-element-wise-comparator-for-descriptors.md (the
         comparator, its options, its record lines, its cost),
@@ -103,4 +104,15 @@ agreement, all scored pairs / same-line pairs):
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Implemented as S1 says:** `git_seriate_fdp::kit` gives `ByElements`
+  as the comparator, and `LinesChars` as the other.
+- **Tests:** `git-seriate-fdp/tests/elements.rs`:
+  - `the_fdp_default_is_elements_and_text_is_selectable` (tests 1 and
+    2): a settle without `--comparator` writes
+    `sort comparator: elements`, and `--comparator text` writes no
+    comparator line;
+  - 0512's command-line test lists `elements, text` (test 3).
+
+  Every other test of `git-seriate-fdp` passes unchanged, and the
+  generic `git seriate`'s too (test 4).
+- **Seriate-tuto's acceptance (S3)** is theirs to run on the new build.

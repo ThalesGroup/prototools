@@ -169,9 +169,10 @@ pub fn kit(repo: &gix::Repository) -> Result<Kit, Error> {
     Ok(Kit {
         renderer: Checked::configured(repo, Box::new(FdpRenderer::new(Schema::of(repo)?))),
         canonicalizer: Box::new(rules::Fdp::new()?),
-        comparator: Box::new(seriation::LinesChars),
-        // Selectable with --comparator elements (spec 0512).
-        comparators: vec![Box::new(elements::ByElements::new())],
+        // The element comparator by default (spec 0513); the text one
+        // selectable with --comparator text.
+        comparator: Box::new(elements::ByElements::new()),
+        comparators: vec![Box::new(seriation::LinesChars)],
         legacy: None,
         item_pattern: Some("*.pb".into()),
         verbose: false,

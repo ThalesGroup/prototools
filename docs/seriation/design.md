@@ -184,7 +184,8 @@ normalizing is the canonicalizer's job (spec 0450 S2).
 
 A front end may offer other comparators beside its default, which the
 command line selects by name (`--comparator NAME`). `git seriate-fdp`
-offers `elements` (spec 0512): it directs a pair only when one version's
+sorts descriptors with `elements` by default (specs 0512, 0513), and
+offers `text` beside it. `elements` directs a pair only when one version's
 elements (messages, fields, enums and their values, services, methods)
 are a strict subset of the other's. Everything else is incomparable, so
 it never answers `Equal`. A comparator is told when phase 3 is done with
