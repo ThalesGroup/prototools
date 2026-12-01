@@ -12,6 +12,16 @@ repository.workspace = true
 keywords    = ["seriation", "snapshots", "history", "ordering"]
 categories  = ["algorithms"]
 
+[features]
+# The exact minimum's HiGHS solver (spec 0515 S4, S5), off by default: the
+# released tools gain no C++ dependency until a spec adopts a rule over it.
+# highs-sys's `discover` links a system HiGHS found by pkg-config; its
+# bundled CMake build runs only when none is found, and the feature's Nix
+# derivations have no CMake, so there it cannot run.
+exact-highs = ["dep:highs", "dep:highs-sys"]
+
 [dependencies]
 memchr         = "2"
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
+highs          = { version = "2.4", optional = true }
+highs-sys      = { version = "1.16", optional = true, features = ["discover"] }

@@ -19,6 +19,7 @@ pub mod generate;
 mod greedy;
 mod interleaving;
 mod kendall;
+pub mod minimum;
 mod order_hints;
 mod state;
 mod text;

@@ -337,6 +337,40 @@ let
     installPhaseCommand = "touch $out";
   });
 
+  # seriation's exact minimum with its HiGHS solver (spec 0515 S5, S7): the
+  # feature off everywhere else, on here, linked to nixpkgs' HiGHS found by
+  # pkg-config. No CMake among the inputs, so highs-sys's bundled fallback
+  # cannot run: a HiGHS not found fails the build. The test binary must link
+  # nixpkgs' libhighs.
+  seriationExactHighs = crane.cargoTest (protocArgs // profileArgs // {
+    src                = workspaceSrc;
+    pname              = "seriation-exact-highs";
+    cargoArtifacts     = depsCache;
+    cargoExtraArgs     = "-p seriation --features exact-highs";
+    cargoTestExtraArgs = "--lib minimum";
+    buildInputs        = protocArgs.buildInputs ++ [ pkgs.highs ];
+    nativeBuildInputs  = protocArgs.nativeBuildInputs
+      ++ [ pkgs.pkg-config pkgs.rustPlatform.bindgenHook ];
+    preBuild = ''
+      if command -v cmake > /dev/null; then
+        echo "cmake is on PATH: highs-sys's bundled build could run" >&2
+        exit 1
+      fi
+    '';
+    # ldd is Linux's; on macOS the link is not checked.
+    postCheck = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      found=0
+      for bin in "''${CARGO_TARGET_DIR:-$PWD/target}"/${cargoProfile}/deps/seriation-*; do
+        case $bin in *.d) continue ;; esac
+        [ -x "$bin" ] || continue
+        if ldd "$bin" | grep -qF "${pkgs.highs}/lib/libhighs"; then
+          found=1
+        fi
+      done
+      [ $found = 1 ] || { echo "no test binary links ${pkgs.highs}'s libhighs" >&2; exit 1; }
+    '';
+  });
+
   # Common postInstall for both prototext variants.
   prototextPostInstall = whenRunnable ''
     # Install shell completions.
@@ -779,7 +813,7 @@ in {
     rustFmt
     rustClippy
     rustTests
-    descriptorAccessCheck hakariCheck
+    descriptorAccessCheck hakariCheck seriationExactHighs
     workspaceBuild
     prototext
     protoscan
