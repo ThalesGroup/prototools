@@ -687,10 +687,7 @@ fn hints_bind_only_the_steps_after_them() {
     );
     assert_eq!(after.phases[1].moved, free.phases[1].moved);
     assert_eq!(after.phases[2].phase, Phase::OrderHints);
-    assert!(after.phases[2].moves > 0);
-    // Not asserted: that this placing leaves every hint in order. From an
-    // order other than the dates', phase 2's packing can interleave two
-    // groups (here tau is -2); a property of phase 2, not of 0510.
+    assert_eq!(after.phases[2].tau, 0, "the placing puts every hint");
 }
 
 #[test]
@@ -732,4 +729,115 @@ fn score_edges_reports_the_edge_score() {
     let with = run(&snapshots, &mut texts, &with);
     assert!(with.phases.iter().all(|p| p.edge_score.is_some()));
     assert_eq!(with.order, without.order, "the graph only reports");
+}
+
+// Spec 0511: phase 2 keeps its promise.
+
+/// The number of adjacent pairs out of hint order among the revealed
+/// snapshots of `order`.
+fn descents(order: &[usize], snapshots: &[Snapshot], reveal_percent: u8) -> usize {
+    let shown: Vec<u64> = order
+        .iter()
+        .filter(|&&i| state::revealed(&snapshots[i].identity, reveal_percent))
+        .map(|&i| snapshots[i].order_hint.unwrap())
+        .collect();
+    shown.windows(2).filter(|w| w[0] > w[1]).count()
+}
+
+#[test]
+fn phase_2_always_sorts_the_revealed() {
+    for seed in 0..200u64 {
+        let (snapshots, mut texts) = history(1000 + seed, 40, 6, 30);
+        // After the dates, as in the legacy order.
+        let settings = Settings {
+            order_hints: true,
+            ..Settings::default()
+        };
+        let s = run(&snapshots, &mut texts, &settings);
+        assert_eq!(s.phases[2].tau, 0, "seed {seed}: after the dates");
+        assert_eq!(s.phases.last().unwrap().tau, 0, "seed {seed}: barriers");
+        // From the load order.
+        let mut blank = snapshots.clone();
+        for x in &mut blank {
+            x.build_time = 0;
+        }
+        let s = run(&blank, &mut texts, &listed(&[Step::Hints]));
+        assert_eq!(
+            descents(&s.order, &blank, 100),
+            0,
+            "seed {seed}: load order"
+        );
+        // From a random start, half the hints revealed.
+        let mut rng = Rng(seed);
+        let mut start: Vec<usize> = (0..40).collect();
+        for i in (1..40).rev() {
+            start.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        let settings = Settings {
+            start: Some(start),
+            reveal_percent: 50,
+            ..listed(&[Step::Hints])
+        };
+        let s = run(&snapshots, &mut texts, &settings);
+        assert_eq!(
+            descents(&s.order, &snapshots, 50),
+            0,
+            "seed {seed}: random start"
+        );
+    }
+}
+
+/// Each group of one revealed hint in one piece, and the snapshots without
+/// a revealed hint in their starting relative order (spec 0511 S1, S2),
+/// on 200 corpora from random starts, half the hints revealed.
+#[test]
+fn groups_end_whole_and_the_others_keep_their_order() {
+    for seed in 0..200u64 {
+        let (snapshots, mut texts) = history(2000 + seed, 40, 6, 30);
+        let mut rng = Rng(seed);
+        let mut start: Vec<usize> = (0..40).collect();
+        for i in (1..40).rev() {
+            start.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        let settings = Settings {
+            start: Some(start.clone()),
+            reveal_percent: 50,
+            ..listed(&[Step::Hints])
+        };
+        let s = run(&snapshots, &mut texts, &settings);
+        let shown = |i: usize| state::revealed(&snapshots[i].identity, 50);
+        // Whole groups: a hint never comes back after another.
+        let mut seen = std::collections::HashSet::new();
+        let mut last = None;
+        for &i in s.order.iter().filter(|&&i| shown(i)) {
+            let h = snapshots[i].order_hint.unwrap();
+            if last != Some(h) {
+                assert!(seen.insert(h), "seed {seed}: group {h} split");
+                last = Some(h);
+            }
+        }
+        let positions: Vec<usize> = s
+            .order
+            .iter()
+            .enumerate()
+            .filter(|&(_, &i)| shown(i))
+            .map(|(p, _)| p)
+            .collect();
+        for h in &seen {
+            let at: Vec<usize> = positions
+                .iter()
+                .copied()
+                .filter(|&p| snapshots[s.order[p]].order_hint == Some(*h))
+                .collect();
+            assert!(
+                at.windows(2).all(|w| w[1] == w[0] + 1),
+                "seed {seed}: group {h} not consecutive: {at:?}"
+            );
+        }
+        // The others in their starting order.
+        let others = |order: &[usize]| -> Vec<usize> {
+            order.iter().copied().filter(|&i| !shown(i)).collect()
+        };
+        assert_eq!(others(&s.order), others(&start), "seed {seed}");
+    }
 }

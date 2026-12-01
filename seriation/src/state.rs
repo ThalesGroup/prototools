@@ -284,7 +284,7 @@ impl SortState {
 /// 0451 S4): a hash of the identity, below the percentage. The hash is
 /// multiply-then-add with FNV-1a's offset basis and prime, exactly as the
 /// existing implementation computes it, so that both hide the same hints.
-fn revealed(identity: &str, percent: u8) -> bool {
+pub(crate) fn revealed(identity: &str, percent: u8) -> bool {
     match percent {
         100.. => true,
         0 => false,

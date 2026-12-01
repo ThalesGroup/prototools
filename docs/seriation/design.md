@@ -109,26 +109,35 @@ hint the sort is shown (**revealed** snapshots) are put in non-decreasing
 hint order with few moves:
 
 1. **Group** the revealed snapshots by hint value.
-2. **Pack** each group of two or more into consecutive positions from its
-   centroid (the mean of its members' positions, rounded down) less half
-   its size, keeping its members' relative order.
+2. **Pack** each group of two or more into one block, at its centroid
+   (the mean of its members' positions, rounded down) less half its
+   size, keeping its members' relative order.
 3. Take the groups' order after packing, and compute the **longest
    increasing subsequence** of their hints. The groups in it are
    **settled**: already in the right relative order.
-4. **Place** every other group, in hint order, between its nearest settled
-   neighbors: its left anchor (the last position of the nearest settled
-   group with a lower hint, or −1) and its right anchor (the first
-   position of the nearest settled group with a higher hint, or `N`),
-   centered on the position interpolated from the hints, rounded:
+4. **Place** every other group, in hint order, as one block between its
+   nearest settled neighbors: its left anchor (the last position of the
+   nearest settled group with a lower hint, or −1) and its right anchor
+   (the first position of the nearest settled group with a higher hint,
+   or `N`), centered on the position interpolated from the hints,
+   rounded:
 
    ```
    target = left + (right − left) × (hint − left_hint) / (right_hint − left_hint)
    ```
 
    With no settled group below, `target = right × hint / right_hint`; with
-   none above, the group goes right after its left anchor. The block is
-   kept between the anchors. The group is then settled, and anchors the
-   groups placed after it.
+   none above, the group goes right after its left anchor. The group is
+   then settled, and anchors the groups placed after it.
+
+**Moving a block** (spec 0511): its members are taken out of the order,
+then put back together. Positions, the anchors' included, are counted
+in the order without them, so a group always has room between its
+anchors. An insertion point inside another group's block (between two
+snapshots of one hint) moves to that block's nearer end, so no block is
+ever split. Every group is therefore in one piece from packing on: its
+leftmost member stands for it in step 3, and the result is in hint order
+by construction.
 
 Snapshots without a hint aren't moved by this phase; they shift as the
 others move.

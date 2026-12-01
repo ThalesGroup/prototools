@@ -9,12 +9,19 @@ use std::collections::BTreeMap;
 
 use crate::state::SortState;
 
-/// Place the revealed snapshots in non-decreasing hint order. Returns the
-/// number of moves.
+/// Place the revealed snapshots in non-decreasing hint order (design.md,
+/// spec 0511). Returns the number of moves: the revealed snapshots whose
+/// position changed, counted at each step that moved them.
+///
+/// Every group of one hint is moved as one block, and a block is never
+/// inserted inside another group's: so once packed, a group stays in one
+/// piece, its leftmost member stands for it when the groups are settled,
+/// and a group placed between its settled neighbors always has room. The
+/// result is in hint order by construction.
 pub(crate) fn place(state: &mut SortState) -> usize {
-    let n = state.n() as u32;
+    let n = state.n();
     let mut groups: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
-    for pos in 0..n as usize {
+    for pos in 0..n {
         let sid = state.sid_at[pos];
         if let Some(hint) = state.snaps[sid as usize].hint {
             groups.entry(hint).or_default().push(sid);
@@ -25,111 +32,131 @@ pub(crate) fn place(state: &mut SortState) -> usize {
     }
     let mut moves = 0;
 
-    // Pack each group around its centroid, rounded down.
+    // Pack each group of two or more around its centroid, rounded down.
     for sids in groups.values() {
         if sids.len() < 2 {
             continue;
         }
-        let len = sids.len() as u32;
-        let sum: u64 = sids
+        let len = sids.len();
+        let sum: usize = sids
             .iter()
-            .map(|&s| u64::from(state.pos_of[s as usize]))
+            .map(|&s| state.pos_of[s as usize] as usize)
             .sum();
-        let centroid = (sum / u64::from(len)) as u32;
-        let block_start = centroid.saturating_sub((len - 1) / 2).min(n - len);
-        let ordered = by_position(state, sids);
-        moves += move_group(state, &ordered, block_start);
+        let centroid = sum / len;
+        let at = centroid.saturating_sub((len - 1) / 2).min(n - len);
+        moves += insert_block(state, sids, |_, _| at);
     }
 
-    // The groups in their order after packing; the longest non-decreasing
-    // run of their hints is settled.
-    let mut seq: Vec<(u32, u64, Vec<u32>)> = groups
-        .into_iter()
-        .map(|(hint, sids)| {
-            let ordered = by_position(state, &sids);
-            (state.pos_of[ordered[0] as usize], hint, ordered)
-        })
+    // Every group is in one piece now: in the groups' order, the longest
+    // non-decreasing run of their hints is settled.
+    let mut seq: Vec<(u32, u64)> = groups
+        .iter()
+        .map(|(&hint, sids)| (leftmost(state, sids), hint))
         .collect();
-    seq.sort_by_key(|&(leftmost, _, _)| leftmost);
-    let hints: Vec<u64> = seq.iter().map(|&(_, h, _)| h).collect();
-    let mut settled = vec![false; seq.len()];
-    for i in longest_nondecreasing(&hints) {
-        settled[i] = true;
-    }
+    seq.sort_by_key(|&(leftmost, _)| leftmost);
+    let hints: Vec<u64> = seq.iter().map(|&(_, h)| h).collect();
+    let mut settled: Vec<u64> = longest_nondecreasing(&hints)
+        .into_iter()
+        .map(|i| hints[i])
+        .collect();
 
-    // The others, in hint order, between their settled neighbors.
-    let mut others: Vec<usize> = (0..seq.len()).filter(|&i| !settled[i]).collect();
-    others.sort_by_key(|&i| seq[i].1);
-    for gi in others {
-        let hint = seq[gi].1;
-        let left = (0..seq.len())
-            .filter(|&i| settled[i] && seq[i].1 < hint)
-            .max_by_key(|&i| seq[i].1);
-        let right = (0..seq.len())
-            .filter(|&i| settled[i] && seq[i].1 > hint)
-            .min_by_key(|&i| seq[i].1);
-        let positions = |i: usize| {
-            seq[i]
-                .2
-                .iter()
-                .map(|&s| i64::from(state.pos_of[s as usize]))
-        };
-        let left_pos = left.map_or(-1, |i| positions(i).max().unwrap());
-        let right_pos = right.map_or(i64::from(n), |i| positions(i).min().unwrap());
-
-        let target_center = match (left, right) {
-            // No settled group above: right after the one below.
-            (_, None) => left_pos + 1,
-            (None, Some(r)) => (right_pos as f64 * hint as f64 / seq[r].1 as f64).round() as i64,
-            (Some(l), Some(r)) => {
-                let (left_hint, right_hint) = (seq[l].1, seq[r].1);
-                let fraction = (hint as i64 - left_hint as i64) as f64
-                    / (right_hint as i64 - left_hint as i64) as f64;
-                (left_pos as f64 + (right_pos - left_pos) as f64 * fraction).round() as i64
-            }
-        };
-        let len = seq[gi].2.len() as i64;
-        let (lo, hi) = (left_pos + 1, right_pos - len);
-        let raw = target_center - (len - 1) / 2;
-        let leftmost = positions(gi).min().unwrap();
-        let block_start = if raw > leftmost {
-            raw.max(lo).min(hi.max(0))
-        } else {
-            raw.max(lo).min(hi.max(lo))
-        } as u32;
-        let ordered = by_position(state, &seq[gi].2);
-        moves += move_group(state, &ordered, block_start);
-        settled[gi] = true;
+    // The others, in hint order, each between its nearest settled neighbors,
+    // at the position interpolated from the hints.
+    let others: Vec<u64> = groups
+        .keys()
+        .copied()
+        .filter(|h| settled.binary_search(h).is_err())
+        .collect();
+    for hint in others {
+        let below = settled.iter().rev().find(|&&h| h < hint).copied();
+        let above = settled.iter().find(|&&h| h > hint).copied();
+        let sids = &groups[&hint];
+        let len = sids.len() as i64;
+        moves += insert_block(state, sids, |rest, state| {
+            // In `rest`, the order without the group: the last member of the
+            // settled group below, and the first of the one above.
+            let index = |h: u64, last: bool| {
+                let mut at = rest
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &s)| state.snaps[s as usize].hint == Some(h))
+                    .map(|(i, _)| i as i64);
+                if last {
+                    at.next_back().unwrap()
+                } else {
+                    at.next().unwrap()
+                }
+            };
+            let left = below.map_or(-1, |h| index(h, true));
+            let right = above.map_or(rest.len() as i64, |h| index(h, false));
+            let center = match (below, above) {
+                // No settled group above: right after the one below.
+                (_, None) => left + 1,
+                (None, Some(r)) => (right as f64 * hint as f64 / r as f64).round() as i64,
+                (Some(l), Some(r)) => {
+                    let fraction = (hint - l) as f64 / (r - l) as f64;
+                    (left as f64 + (right - left) as f64 * fraction).round() as i64
+                }
+            };
+            // Between the two, which always leaves room: the group is out.
+            (center - (len - 1) / 2).clamp(left + 1, right) as usize
+        });
+        let at = settled.partition_point(|&h| h < hint);
+        settled.insert(at, hint);
     }
     moves
 }
 
-fn by_position(state: &SortState, sids: &[u32]) -> Vec<u32> {
-    let mut ordered = sids.to_vec();
-    ordered.sort_by_key(|&s| state.pos_of[s as usize]);
-    ordered
+/// The position of the first of `sids` in the current order.
+fn leftmost(state: &SortState, sids: &[u32]) -> u32 {
+    sids.iter()
+        .map(|&s| state.pos_of[s as usize])
+        .min()
+        .unwrap()
 }
 
-/// Move `ordered` (by position) to consecutive positions from
-/// `block_start`, in their order. Returns the moves made.
-fn move_group(state: &mut SortState, ordered: &[u32], block_start: u32) -> usize {
-    let last = state.n() as u32 - 1;
-    let forward = block_start > state.pos_of[ordered[0] as usize];
-    let mut moves = 0;
-    let mut place = |i: usize| {
-        let target = (block_start + i as u32).min(last);
-        let from = state.pos_of[ordered[i] as usize];
-        if from != target {
-            state.move_snapshot(from, target);
-            moves += 1;
+/// Take `sids` out of the order and put them back as one block, in their
+/// current relative order, at the index `at` chooses in the order without
+/// them (`rest`). An index inside another group's block, between two
+/// snapshots of one hint, moves to that block's nearer end (its left end on
+/// a tie), so that no block is split. Returns how many of `sids` moved.
+fn insert_block(
+    state: &mut SortState,
+    sids: &[u32],
+    at: impl FnOnce(&[u32], &SortState) -> usize,
+) -> usize {
+    let mut members = sids.to_vec();
+    members.sort_by_key(|&s| state.pos_of[s as usize]);
+    let rest: Vec<u32> = state
+        .sid_at
+        .iter()
+        .copied()
+        .filter(|s| !members.contains(s))
+        .collect();
+    let hint = |i: usize| state.snaps[rest[i] as usize].hint;
+    let mut at = at(&rest, state).min(rest.len());
+    let inside =
+        |i: usize| i > 0 && i < rest.len() && hint(i - 1).is_some() && hint(i - 1) == hint(i);
+    if inside(at) {
+        let (mut lo, mut hi) = (at, at);
+        while inside(lo) {
+            lo -= 1;
         }
-    };
-    if forward {
-        (0..ordered.len()).rev().for_each(&mut place);
-    } else {
-        (0..ordered.len()).for_each(&mut place);
+        while inside(hi) {
+            hi += 1;
+        }
+        at = if at - lo <= hi - at { lo } else { hi };
     }
-    moves
+    let before: Vec<u32> = members.iter().map(|&s| state.pos_of[s as usize]).collect();
+    let mut order = rest[..at].to_vec();
+    order.extend_from_slice(&members);
+    order.extend_from_slice(&rest[at..]);
+    state.adopt_order(&order);
+    members
+        .iter()
+        .zip(before)
+        .filter(|&(&s, was)| state.pos_of[s as usize] != was)
+        .count()
 }
 
 /// The indices of a longest non-decreasing subsequence of `seq`.

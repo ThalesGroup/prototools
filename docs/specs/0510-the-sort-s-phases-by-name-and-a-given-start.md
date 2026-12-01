@@ -341,13 +341,9 @@ In `git-seriate/tests/`:
   holding their load index, which assumed the load order as the start.
   It now counts against the order the phase found. That is the same
   count in the legacy order, and the right one from a given start.
-- **Found on the way, not changed: phase 2 doesn't always sort.** Listed
-  after interleaving (test 8's third case), its placing left two pairs
-  of hints in the wrong order (tau −2). Packing each group around its
-  centroid can interleave two groups, and the settled groups, chosen by
-  their leftmost members, don't see it. In the legacy order phase 2 runs
-  right after the dates, where the tests have never shown it.
-  - Changing it would change the legacy order (G3, and 0451 G2's
-    acceptance order), so it is left as it is, and reported.
-  - Test 8 asserts only what this spec states: the steps before `hints`
-    run free, and the placing runs.
+- **Found on the way: phase 2 doesn't always sort.** Listed after
+  interleaving (test 8's third case), its placing left two pairs of hints
+  in the wrong order. It fails as often in the legacy order, with hints
+  on: in 173 of 200 corpora. Spec 0511 traces it and fixes it at the
+  source: a group moves as one block, never inside another's. Test 8 now
+  asserts that `hints` leaves every hint in order.
