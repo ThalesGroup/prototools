@@ -362,6 +362,26 @@ build info between its sentinels), through `extract`:
   to 0.012 s on 107 MB. On 18 inputs (Go and C++ executables, and
   archives), both searches give the same positions as before S10, every
   `pclntab` candidate and every sentinel.
+
+  Prototools' rerun at `57038ed3`, the same way (CPU time, the fastest
+  of three rounds, against `ff582c8e`):
+
+  | kind | size | `ff582c8e` | `57038ed3` | change |
+  |---|---:|---:|---:|---:|
+  | Go (5) | 0.92 GB | 3.2 s | 3.5 s | +10 % |
+  | C++ only (24) | 7.98 GB | 24.3 s | 25.6 s | +5 % |
+  | neither (9) | 1.46 GB | 7.0 s | 7.0 s | +1 % |
+
+  Each Go input's extra CPU fell from +0.25 s at `783b30f4` to +0.11 s
+  and +0.12 s on the two large ones, and +0.03 to +0.04 s on the three
+  of 71 MB. That is about 0.4 ms per MB, three memory-speed passes. What
+  remains is the Go reading's own work: one pass for the descriptor
+  variables (S9), one for a build info these builds don't have, and the
+  function table's names. It is accepted: one search for all three
+  markers would save about a pass and a half. Half of C++'s +5 % is one
+  369 MB executable whose rounds land on two levels; without it, +2.6 %.
+  That is one memory-speed pass per input, finding no function table,
+  within what that machine resolves.
 - **What it records on that corpus:** 9,888 of its Go executables'
   11,916 copies get `by`, and none gets `module` or `pin`, since none of
   the 5 has a build info. Its C++ executables get nothing (N3). Its
@@ -378,6 +398,17 @@ build info between its sentinels), through `extract`:
   `(devel)`, because the parser told a directory by an empty version
   field. It is now told by its form (S1), with the real line in the
   tests.
+
+  Rerun at `21b935ef` (seriate-tuto 0008 S28, extracted afresh, 1,386
+  snapshots): **0 differences** on `by`, `module` and a dependency's
+  `pin`, with the same counts as above. For the main module's pin:
+  - 1,648 are the release tag's commit, 9 a parent of it, and 3 outside
+    its history (the same 12 build revisions);
+  - 1,102 have none, being `(devel)` without a revision;
+  - none differs.
+
+  Vault's 813 directory-replacement copies now pin the main module: 651
+  at the tag's commit, and 162 have no pin (builds without a revision).
 
   The same run reproduced 0508's counts on S9's search, 1,118 of 1,118
   executables identical to `66c84526`'s.
