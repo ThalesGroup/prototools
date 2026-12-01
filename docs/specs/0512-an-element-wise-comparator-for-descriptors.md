@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0512 — an element-wise comparator for descriptors, selectable
 
-Status: draft
+Status: implemented
+Implemented in: 2026-12-01
 App: seriation, git-seriate, git-seriate-fdp
 Refs: docs/seriation/design.md (phase 3, the comparator, the window),
       docs/specs/0450-git-seriate-a-history-from-snapshots.md (S2: the
@@ -248,4 +249,23 @@ Once S1 is written, in `git-seriate-fdp/tests/`:
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Implemented as specified:**
+  - `git-seriate-fdp/src/elements.rs`, `ByElements`;
+  - `seriation::Comparator` gains `name`, `end_file` and `unreadable`,
+    all with defaults;
+  - `Kit::comparators` lists the selectable ones;
+  - `--comparator` and `--window` are on `settle` and `score`.
+- **Tests:** `git-seriate-fdp/tests/elements.rs`, nine tests, pass:
+  - each case of S1: additions of each kind both ways, an addition with
+    a removal, each part of a field's identity, each ignored thing
+    alone, nested messages, enums and map entries;
+  - symmetry and never `Equal`;
+  - an unreadable version counted once;
+  - each version read once per file, and again after `end_file`;
+  - the command line: an unknown comparator refused with the list, a
+    bad window refused, the record's lines, `score` with the option.
+
+  Every other test of `seriation`, `git-seriate` and `git-seriate-fdp`
+  passes unchanged: the default comparator and window are as before.
+- **Its cost on a real store:** not measured yet. A timing run on a
+  real store waits for the user's go-ahead.

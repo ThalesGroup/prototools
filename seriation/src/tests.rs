@@ -401,6 +401,7 @@ fn score_keeps_the_order_given() {
             tau: 0,
             comparisons: 2,
             signals: 2,
+            unreadable: 0,
         }
     );
     let other = [s[0].clone(), s[2].clone(), s[1].clone()];

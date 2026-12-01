@@ -21,6 +21,10 @@ use crate::{Comparator, Containment};
 pub struct LinesChars;
 
 impl Comparator for LinesChars {
+    fn name(&self) -> &str {
+        "text"
+    }
+
     fn compare(&self, a: &[u8], b: &[u8]) -> Containment {
         if a == b {
             return Containment::Equal;

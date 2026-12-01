@@ -186,16 +186,19 @@ impl SortState {
     /// Phase 3's graph (design.md): for each file, each pair of its
     /// instances within `window`, an edge each way for one version, else
     /// the comparator's verdict. Returns the pairs of different versions
-    /// compared, and how many the comparator ordered.
+    /// compared, how many the comparator ordered, and how many versions it
+    /// couldn't read. The comparator is told when each file is done (spec
+    /// 0512 S4).
     pub(crate) fn build_edges(
         &mut self,
         contents: &mut dyn Contents,
         comparator: &dyn Comparator,
         window: Duration,
-    ) -> Result<(u64, u64), Error> {
+    ) -> Result<(u64, u64, u64), Error> {
         let window = window.as_secs();
         let mut edges = Vec::new();
         let (mut comparisons, mut signals) = (0u64, 0u64);
+        let unreadable_before = comparator.unreadable();
         for (fid, file) in self.files.iter().enumerate() {
             let instances = &file.instances;
             if instances.len() < 2 {
@@ -242,9 +245,14 @@ impl SortState {
                     }
                 }
             }
+            comparator.end_file();
         }
         self.edges = Some(edges);
-        Ok((comparisons, signals))
+        Ok((
+            comparisons,
+            signals,
+            comparator.unreadable() - unreadable_before,
+        ))
     }
 
     /// The edge score: the negated number of edges whose older end is not
@@ -272,6 +280,7 @@ impl SortState {
             moves,
             comparisons: 0,
             signals: 0,
+            unreadable: 0,
             edge_score: self.edge_score(),
             interleaving_score: None,
             tau: kendall::tau(self),

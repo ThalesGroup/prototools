@@ -22,7 +22,11 @@ use crate::Error;
 pub struct Kit {
     pub renderer: Box<dyn Renderer>,
     pub canonicalizer: Box<dyn Canonicalizer>,
+    /// The default comparator.
     pub comparator: Box<dyn seriation::Comparator>,
+    /// Others `--comparator NAME` can select, by their `name()` (spec 0512
+    /// S6).
+    pub comparators: Vec<Box<dyn seriation::Comparator>>,
     pub legacy: Option<Box<dyn LegacyReader>>,
     /// The item pattern when the repository sets no `seriate.itemPattern`;
     /// every path when `None`.
@@ -40,6 +44,7 @@ impl Kit {
             renderer: Box::new(AsIs),
             canonicalizer: Box::new(NoRules),
             comparator: Box::new(seriation::LinesChars),
+            comparators: Vec::new(),
             legacy: None,
             item_pattern: None,
             verbose: false,
@@ -144,6 +149,16 @@ enum Command<E: Subcommand> {
         /// With --dry-run too.
         #[arg(long, value_name = "FILE")]
         order_out: Option<PathBuf>,
+        /// The comparator phase 3 directs pairs with: text (the default),
+        /// or another the front end offers, such as git seriate-fdp's
+        /// elements (spec 0512).
+        #[arg(long, value_name = "NAME")]
+        comparator: Option<String>,
+        /// Phase 3 compares two instances of a file only within this many
+        /// days of each other's build time; none for every pair. 30 by
+        /// default.
+        #[arg(long, value_name = "DAYS|none")]
+        window: Option<String>,
         /// The snapshots to settle; every new one by default.
         branches: Vec<String>,
     },
@@ -165,6 +180,16 @@ enum Command<E: Subcommand> {
         from: Option<PathBuf>,
         /// The snapshots' identities, oldest first.
         identities: Vec<String>,
+        /// The comparator phase 3 directs pairs with: text (the default),
+        /// or another the front end offers, such as git seriate-fdp's
+        /// elements (spec 0512).
+        #[arg(long, value_name = "NAME")]
+        comparator: Option<String>,
+        /// Phase 3 compares two instances of a file only within this many
+        /// days of each other's build time; none for every pair. 30 by
+        /// default.
+        #[arg(long, value_name = "DAYS|none")]
+        window: Option<String>,
     },
     /// Garbage-collect the history before a cutoff.
     Compact {
@@ -396,6 +421,46 @@ fn print_saved(saved: Option<&crate::backups::Saved>, dry_run: bool) {
 
 /// `settle --stats`: a line per phase of the sort, and one per move of the
 /// greedy phases, its snapshot named with its group and its neighbors.
+/// `--comparator NAME` (spec 0512 S6): the kit's default when none is
+/// named, else the one of that name; refused, listing them, when none has
+/// it.
+fn choose_comparator<'k>(
+    kit: &'k Kit,
+    name: Option<&str>,
+) -> Result<&'k dyn seriation::Comparator, Error> {
+    let Some(name) = name else {
+        return Ok(kit.comparator.as_ref());
+    };
+    let all: Vec<&dyn seriation::Comparator> = std::iter::once(kit.comparator.as_ref())
+        .chain(kit.comparators.iter().map(|c| c.as_ref()))
+        .collect();
+    all.iter()
+        .find(|c| c.name() == name)
+        .copied()
+        .ok_or_else(|| {
+            let names: Vec<&str> = all.iter().map(|c| c.name()).collect();
+            Error::Refused(format!(
+                "--comparator {name}: no such comparator here; there are: {}",
+                names.join(", ")
+            ))
+        })
+}
+
+/// `--window DAYS|none` (spec 0512 S5): phase 3's window; 30 days when not
+/// given, every pair with `none`.
+fn parse_window(arg: Option<&str>) -> Result<std::time::Duration, Error> {
+    match arg {
+        None => Ok(seriation::Settings::default().window),
+        Some("none") => Ok(std::time::Duration::from_secs(u64::MAX)),
+        Some(days) => match days.parse::<u64>() {
+            Ok(d) if d > 0 => Ok(std::time::Duration::from_secs(d * 86_400)),
+            _ => Err(Error::Refused(format!(
+                "--window {days}: a number of days, at least 1, or none"
+            ))),
+        },
+    }
+}
+
 /// An order file, as `score --from` and `settle --start` read it: the
 /// identities, oldest first, one per line, blank lines and lines beginning
 /// with `#` ignored; and the file's SHA-256, for the record (spec 0510 S7).
@@ -523,6 +588,9 @@ fn sort_stats(report: &crate::history::Report) -> String {
                 ", {} comparison(s), {} ordered",
                 p.comparisons, p.signals
             );
+            if p.unreadable > 0 {
+                let _ = write!(line, ", {} version(s) unreadable", p.unreadable);
+            }
         }
         if let Some(s) = p.edge_score {
             let _ = write!(line, "; edge score {s}");
@@ -702,7 +770,11 @@ fn dispatch<E: Subcommand>(
             lineage,
             from,
             identities,
+            comparator,
+            window,
         } => {
+            let comparator = choose_comparator(kit, comparator.as_deref())?;
+            let window = parse_window(window.as_deref())?;
             let order = match from {
                 Some(file) => read_order(&file)?.0,
                 None => identities,
@@ -717,10 +789,14 @@ fn dispatch<E: Subcommand>(
                 renderer: kit.renderer.as_ref(),
                 canonicalizer: kit.canonicalizer.as_ref(),
                 item_paths: &item_paths,
-                comparator: kit.comparator.as_ref(),
+                comparator,
                 legacy: kit.legacy.as_deref(),
             };
-            let scored = history::score(&repo, &what, &seriation::Settings::default(), &plugins)?;
+            let settings = seriation::Settings {
+                window,
+                ..seriation::Settings::default()
+            };
+            let scored = history::score(&repo, &what, &settings, &plugins)?;
             for s in &scored {
                 for w in &s.warnings {
                     eprintln!("warning: {w}");
@@ -737,6 +813,13 @@ fn dispatch<E: Subcommand>(
                     c.comparisons,
                     c.signals
                 );
+                if c.unreadable > 0 {
+                    eprintln!(
+                        "{prefix}{} version(s) the {} comparator couldn't read: incomparable",
+                        c.unreadable,
+                        comparator.name()
+                    );
+                }
             }
         }
         Command::Settle {
@@ -750,8 +833,12 @@ fn dispatch<E: Subcommand>(
             phases,
             start,
             order_out,
+            comparator,
+            window,
             branches,
         } => {
+            let comparator = choose_comparator(kit, comparator.as_deref())?;
+            let window = parse_window(window.as_deref())?;
             let cutoff = match (cutoff, no_cutoff) {
                 (_, true) => Cutoff::Off,
                 (Some(date), _) => Cutoff::At(parse_date(&date)?),
@@ -783,13 +870,14 @@ fn dispatch<E: Subcommand>(
                     // The graph built for the reports --stats prints
                     // (spec 0510 S6).
                     score_edges: stats,
+                    window,
                     ..seriation::Settings::default()
                 },
                 plugins: Plugins {
                     renderer: kit.renderer.as_ref(),
                     canonicalizer: kit.canonicalizer.as_ref(),
                     item_paths: &item_paths,
-                    comparator: kit.comparator.as_ref(),
+                    comparator,
                     legacy: kit.legacy.as_deref(),
                 },
                 verify_canon,

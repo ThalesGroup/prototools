@@ -182,6 +182,16 @@ cursor backtracking; different bytes contained both ways count as equal.
 A comparator for a file format replaces it. It sees canonical forms only:
 normalizing is the canonicalizer's job (spec 0450 S2).
 
+A front end may offer other comparators beside its default, which the
+command line selects by name (`--comparator NAME`). `git seriate-fdp`
+offers `elements` (spec 0512): it directs a pair only when one version's
+elements (messages, fields, enums and their values, services, methods)
+are a strict subset of the other's. Everything else is incomparable, so
+it never answers `Equal`. A comparator is told when phase 3 is done with
+a file (`end_file`), so it can drop what it kept for that file's
+versions, and it counts the versions it couldn't read (`unreadable`).
+`--window DAYS|none` sets the window for either comparator.
+
 ## Settings
 
 One struct per run, passed in:

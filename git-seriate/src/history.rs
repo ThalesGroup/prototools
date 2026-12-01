@@ -75,11 +75,22 @@ pub struct Start {
     pub sha256: String,
 }
 
-/// The record's lines saying how a non-default sort sorted (spec 0510 S7);
-/// none for the legacy sort.
-fn sort_marks(sort: &seriation::Settings, start: Option<&Start>) -> Vec<String> {
+/// The record's lines saying how a non-default sort sorted: its phases and
+/// start (spec 0510 S7), its comparator and window (spec 0512 S6). None for
+/// the legacy sort, with the text comparator and the default window.
+fn sort_marks(sort: &seriation::Settings, start: Option<&Start>, comparator: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    if comparator != "text" {
+        lines.push(format!("sort comparator: {comparator}"));
+    }
+    if sort.window != seriation::Settings::default().window {
+        lines.push(match sort.window.as_secs() {
+            u64::MAX => "sort window: none".to_string(),
+            secs => format!("sort window: {} days", secs / 86_400),
+        });
+    }
     if sort.phases.is_none() && start.is_none() {
-        return Vec::new();
+        return lines;
     }
     let phases = match &sort.phases {
         None => "legacy".to_string(),
@@ -94,10 +105,9 @@ fn sort_marks(sort: &seriation::Settings, start: Option<&Start>) -> Vec<String> 
         None => "load".to_string(),
         Some(s) => format!("given, sha256 {}", s.sha256),
     };
-    vec![
-        format!("sort phases: {phases}"),
-        format!("sort start: {start}"),
-    ]
+    lines.push(format!("sort phases: {phases}"));
+    lines.push(format!("sort start: {start}"));
+    lines
 }
 
 /// A step's name on the command line (spec 0510 S6).
@@ -1166,7 +1176,11 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
         "settle",
         &backups_line(out.saved.as_ref())
             .into_iter()
-            .chain(sort_marks(&options.sort, options.start.as_ref()))
+            .chain(sort_marks(
+                &options.sort,
+                options.start.as_ref(),
+                options.plugins.comparator.name(),
+            ))
             .collect::<Vec<_>>(),
     )?;
     Ok(out)

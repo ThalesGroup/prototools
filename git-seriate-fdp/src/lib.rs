@@ -7,6 +7,7 @@
 //! the stored form, and the rule set `fdp` as the canonicalizer.
 
 pub mod advise;
+pub mod elements;
 pub mod extract;
 pub mod gobuild;
 pub mod hints;
@@ -143,9 +144,7 @@ impl Renderer for FdpRenderer {
     }
 
     fn parse(&self, _path: &str, stored: &[u8]) -> Result<Vec<u8>, String> {
-        prototext_core::render_as_bytes(stored, RenderOpts::default())
-            .map(|b| b.into_owned())
-            .map_err(|e| e.to_string())
+        wire_of_stored(stored)
     }
 
     /// `prototext`, raised with prototext's annotated text
@@ -156,12 +155,23 @@ impl Renderer for FdpRenderer {
     }
 }
 
+/// A descriptor's wire bytes, from the text the history stores: what
+/// `FdpRenderer::parse` returns, and what the element comparator reads
+/// (spec 0512 S3).
+pub fn wire_of_stored(stored: &[u8]) -> Result<Vec<u8>, String> {
+    prototext_core::render_as_bytes(stored, RenderOpts::default())
+        .map(|b| b.into_owned())
+        .map_err(|e| e.to_string())
+}
+
 /// The plugins for a repository of descriptors.
 pub fn kit(repo: &gix::Repository) -> Result<Kit, Error> {
     Ok(Kit {
         renderer: Checked::configured(repo, Box::new(FdpRenderer::new(Schema::of(repo)?))),
         canonicalizer: Box::new(rules::Fdp::new()?),
         comparator: Box::new(seriation::LinesChars),
+        // Selectable with --comparator elements (spec 0512).
+        comparators: vec![Box::new(elements::ByElements::new())],
         legacy: None,
         item_pattern: Some("*.pb".into()),
         verbose: false,

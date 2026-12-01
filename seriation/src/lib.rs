@@ -63,6 +63,19 @@ pub trait Contents {
 /// Which of two versions of a file contains the other.
 pub trait Comparator {
     fn compare(&self, a: &[u8], b: &[u8]) -> Containment;
+    /// Its name, as the command line selects it and the history's record
+    /// names it (spec 0512 S6).
+    fn name(&self) -> &str {
+        "custom"
+    }
+    /// Phase 3 is done with a file: what the comparator kept for its
+    /// versions can go (spec 0512 S4).
+    fn end_file(&self) {}
+    /// The versions it couldn't read so far, each answered `Incomparable`
+    /// (spec 0512 S3).
+    fn unreadable(&self) -> u64 {
+        0
+    }
 }
 
 /// A comparator's answer. Containment means age: the contained version is
@@ -178,6 +191,8 @@ pub struct PhaseReport {
     /// about, and how many of them it ordered.
     pub comparisons: u64,
     pub signals: u64,
+    /// Phase 3 only: versions the comparator couldn't read (spec 0512 S3).
+    pub unreadable: u64,
     /// The edge score, once phase 3 has built its graph.
     pub edge_score: Option<i64>,
     /// The interleaving score, once phase 3 or 4 has run.
@@ -406,20 +421,21 @@ fn sort_listed(
 }
 
 /// Phase 3's search, from the current order; `counts`, the graph's
-/// comparisons and signals, reported when given.
+/// comparisons, signals and unreadable versions, reported when given.
 fn containment(
     state: &mut state::SortState,
     settings: &Settings,
-    counts: Option<(u64, u64)>,
+    counts: Option<(u64, u64, u64)>,
 ) -> PhaseReport {
     let start = state.order();
     let steps = greedy::search(&mut state::EdgeSearch::new(state), settings);
     let moved = named(start, steps);
     let mut report = state.report(Phase::Containment, false, moved.len());
     report.moved = moved;
-    if let Some((comparisons, signals)) = counts {
+    if let Some((comparisons, signals, unreadable)) = counts {
         report.comparisons = comparisons;
         report.signals = signals;
+        report.unreadable = unreadable;
     }
     report.interleaving_score = Some(interleaving::Untangle::new(state).score());
     report
@@ -495,6 +511,8 @@ pub struct Scores {
     /// the comparator ordered.
     pub comparisons: u64,
     pub signals: u64,
+    /// Versions the comparator couldn't read (spec 0512 S3).
+    pub unreadable: u64,
 }
 
 /// Score `snapshots` in the order passed, with the code [`sort`] searches
@@ -515,7 +533,8 @@ pub fn score(
     let mut state = state::SortState::load(snapshots, settings.reveal_percent)?;
     // Loaded in identity order: put each snapshot where it was passed.
     adopt_given(&mut state, &(0..snapshots.len()).collect::<Vec<_>>());
-    let (comparisons, signals) = state.build_edges(contents, comparator, settings.window)?;
+    let (comparisons, signals, unreadable) =
+        state.build_edges(contents, comparator, settings.window)?;
     Ok(Scores {
         snapshots: snapshots.len(),
         edge_score: state.edge_score().unwrap_or(0),
@@ -523,6 +542,7 @@ pub fn score(
         tau: kendall::tau(&state),
         comparisons,
         signals,
+        unreadable,
     })
 }
 
