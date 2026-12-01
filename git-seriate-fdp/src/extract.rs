@@ -31,6 +31,9 @@ impl Extractor for FdpExtractor<'_> {
         // What the input's bytes say of its Go copies (spec 0509).
         let go = crate::gobuild::Go::read(bytes);
         let go = go.as_ref();
+        // The input's build, recorded (spec 0514): a Go input's build info,
+        // or `none`; nothing for an input that isn't Go.
+        out.build = go.map(crate::gobuild::Go::record);
         let Some(limits) = &self.inflate else {
             let explained = match &self.schema.graph {
                 Some((graph, root)) => {
@@ -309,6 +312,9 @@ struct Parts {
     record: Vec<(String, String)>,
     /// Each set, in the order found.
     sets: Vec<Set>,
+    /// Each input's build record, by origin (spec 0514 S3): the empty
+    /// origin for the input itself, its label in a group.
+    builds: std::collections::BTreeMap<String, serde_yaml::Value>,
 }
 
 /// A framed set of an input (spec 0495 S2), a snapshot of its own.
@@ -330,6 +336,11 @@ impl Parts {
     fn of(kit: &Kit, found: Extracted, split: bool) -> Parts {
         let mut parts = Parts {
             rejected: found.rejected,
+            builds: found
+                .build
+                .into_iter()
+                .map(|b| (String::new(), b))
+                .collect(),
             ..Parts::default()
         };
         let labels = found.sets.into_iter().chain(std::iter::repeat(None));
@@ -420,6 +431,13 @@ impl Parts {
         for r in &mut self.rejected {
             r.name = format!("{input}: {}", r.name);
         }
+        self.builds = std::mem::take(&mut self.builds)
+            .into_iter()
+            .map(|(origin, b)| match origin.is_empty() {
+                true => (input.to_string(), b),
+                false => (format!("{input}!{origin}"), b),
+            })
+            .collect();
         self
     }
 
@@ -428,6 +446,7 @@ impl Parts {
         self.rejected.extend(other.rejected);
         self.record.extend(other.record);
         self.sets.extend(other.sets);
+        self.builds.extend(other.builds);
     }
 
     /// Each part written as a snapshot: the rest under `identity`, as an
@@ -477,6 +496,7 @@ impl Parts {
                     items: self.rest,
                     rejected: self.rejected,
                     record,
+                    builds: self.builds.clone(),
                 },
                 meeter,
             )?,
@@ -489,6 +509,13 @@ impl Parts {
         {
             let component: Vec<String> = label.split('/').map(ref_component).collect();
             let set_identity = format!("{identity}!{}", component.join("/"));
+            // Its own input's build (spec 0514 S3).
+            let builds = self
+                .builds
+                .iter()
+                .filter(|(origin, _)| origin.is_empty() || label.starts_with(&format!("{origin}!")))
+                .map(|(o, b)| (o.clone(), b.clone()))
+                .collect();
             outcomes.push(Outcome {
                 input: input.to_string(),
                 identity: set_identity.clone(),
@@ -500,6 +527,7 @@ impl Parts {
                         items,
                         rejected: Vec::new(),
                         record,
+                        builds,
                     },
                     meeter,
                 )?,

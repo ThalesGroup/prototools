@@ -24,6 +24,9 @@ pub struct Extracted {
     /// its own; `None` for the rest, which keeps the input's identity.
     /// Empty when the extractor tells no set apart.
     pub sets: Vec<Option<String>>,
+    /// What the extractor records of the input's build (spec 0514): opaque
+    /// to the engine, written in the block under the input's origin.
+    pub build: Option<serde_yaml::Value>,
 }
 
 /// How an item is stored in the tree, and back.

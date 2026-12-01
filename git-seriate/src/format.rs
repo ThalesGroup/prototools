@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 /// written in the lowest format that holds it: format 1 unless it has
 /// format 2's evidence, format 3 only with a registrant, so a block without
 /// stays byte for byte as before.
-pub const FORMAT: u64 = 3;
+pub const FORMAT: u64 = 4;
 
 /// The code that registers a copy, where the bytes say (spec 0509 S4): its
 /// package, the module that package belongs to, and the distribution and
@@ -63,6 +63,10 @@ pub struct Block {
     /// Format 3 (spec 0509 S4): each path's registrant, written with its
     /// origin as the leaf's tagged map. Only paths of `contents`.
     pub pins: BTreeMap<String, Registrant>,
+    /// Format 4 (spec 0514 S4): what the extractor recorded of each input's
+    /// build, by origin, as an opaque value it alone interprets.
+    /// Round-tripped exactly.
+    pub builds: BTreeMap<String, serde_yaml::Value>,
     pub rejected: Vec<Rejection>,
     /// The extractor's, shown, never interpreted.
     pub record: Vec<(String, String)>,
@@ -154,6 +158,12 @@ impl Block {
                 }
             }
         }
+        if !self.builds.is_empty() {
+            m.push_str("builds:\n");
+            for (origin, value) in &self.builds {
+                write_value(&mut m, &quote(origin), value);
+            }
+        }
         if !self.rejected.is_empty() {
             m.push_str("rejected:\n");
             for r in &self.rejected {
@@ -191,7 +201,9 @@ impl Block {
 
     /// The format this block is written in: the lowest that holds it.
     pub fn format(&self) -> u64 {
-        if !self.pins.is_empty() {
+        if !self.builds.is_empty() {
+            4
+        } else if !self.pins.is_empty() {
             3
         } else if !self.evidence.is_empty() {
             2
@@ -323,17 +335,42 @@ impl Block {
         };
         let canon_rules = versions("canon_rules")?;
         let renderer = versions("renderer")?;
+        let builds = match map.get("builds") {
+            None => BTreeMap::new(),
+            Some(v) => v
+                .as_mapping()
+                .ok_or_else(|| bad("builds"))?
+                .iter()
+                .map(|(k, v)| Ok((text(k, "builds")?, v.clone())))
+                .collect::<Result<_, ReadError>>()?,
+        };
         Ok(Some(Block {
             source,
             contents,
             evidence,
             pins,
+            builds,
             rejected,
             record: pairs(map.get("record"), "record")?,
             canon_rules,
             renderer,
             reduced: map.get("reduced").and_then(serde_yaml::Value::as_bool) == Some(true),
         }))
+    }
+}
+
+/// `  key: value` under `builds:`: a scalar on the key's line, a map or a
+/// list below it, indented four spaces, as `serde_yaml` writes it.
+fn write_value(m: &mut String, key: &str, value: &serde_yaml::Value) {
+    let text = serde_yaml::to_string(value).expect("a YAML value serializes");
+    match value {
+        serde_yaml::Value::Mapping(_) | serde_yaml::Value::Sequence(_) => {
+            writeln!(m, "  {key}:").unwrap();
+            for line in text.lines() {
+                writeln!(m, "    {line}").unwrap();
+            }
+        }
+        _ => writeln!(m, "  {key}: {}", text.trim_end()).unwrap(),
     }
 }
 
@@ -476,6 +513,7 @@ mod tests {
             ]),
             evidence: BTreeMap::new(),
             pins: BTreeMap::new(),
+            builds: BTreeMap::new(),
             rejected: vec![Rejection {
                 name: "../x".into(),
                 reason: "dotdot".into(),
@@ -568,8 +606,8 @@ mod tests {
             Ok(None),
             "an older format"
         );
-        let newer = block().message().replace("format: 1", "format: 4");
-        assert_eq!(Block::read(&newer), Err(ReadError::Newer(4)));
+        let newer = block().message().replace("format: 1", "format: 5");
+        assert_eq!(Block::read(&newer), Err(ReadError::Newer(5)));
     }
 
     /// Spec 0509 S4, S5 (test 9): a registrant makes a format-3 block, its

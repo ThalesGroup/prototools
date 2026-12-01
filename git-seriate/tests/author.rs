@@ -48,6 +48,7 @@ fn add(repo: &gix::Repository, id: &str, day: i64, hint: u64, text: &str) {
             }],
             rejected: Vec::new(),
             record: Vec::new(),
+            builds: Default::default(),
         },
     )
     .unwrap();

@@ -230,6 +230,7 @@ fn an_identity_clashing_with_another_as_a_ref_is_refused_naming_both() {
         }],
         rejected: Vec::new(),
         record: Vec::new(),
+        builds: Default::default(),
     };
     for (first, second) in [("tree.runfiles", "tree.runfiles/bin/x"), ("t/x", "t")] {
         let tmp = tempfile::tempdir().unwrap();
@@ -278,6 +279,7 @@ fn drop_and_record_only_branches() {
                 }],
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             },
         )
         .unwrap();
@@ -290,6 +292,7 @@ fn drop_and_record_only_branches() {
             items: Vec::new(),
             rejected: Vec::new(),
             record: vec![("storage".into(), "zip".into())],
+            builds: Default::default(),
         },
     )
     .unwrap();

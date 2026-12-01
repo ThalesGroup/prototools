@@ -174,6 +174,10 @@ pub struct Report {
     pub sorted: Vec<(String, Option<String>)>,
     /// The order the sort returned: indices into `sorted`, oldest first.
     pub order: Vec<usize>,
+    /// Of the snapshots sorted, those whose block records a build (spec
+    /// 0514 S6), and those with a Go copy (a `go:` registrant) but none.
+    pub builds_recorded: usize,
+    pub builds_lacking: usize,
 }
 
 // ── The walk ──────────────────────────────────────────────────────────────────
@@ -399,6 +403,14 @@ fn settle_with(
     .map_err(|e| Error::Refused(format!("sorting: {e}")))?;
     report.phases = sorted.phases.clone();
     report.order = sorted.order.clone();
+    for input in &inputs {
+        let b = &input.block;
+        if !b.builds.is_empty() {
+            report.builds_recorded += 1;
+        } else if b.pins.values().any(|r| r.by.starts_with("go:")) {
+            report.builds_lacking += 1;
+        }
+    }
     report.sorted = inputs
         .iter()
         .map(|i| {
@@ -1283,6 +1295,7 @@ fn write_back(
             items: snapshot_items,
             rejected: block.rejected,
             record: block.record,
+            builds: Default::default(),
         },
     )?;
     Ok(())
@@ -2628,6 +2641,7 @@ mod tests {
                     .collect(),
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             };
             store::add(&repo, snapshot).unwrap();
             let commit = repo

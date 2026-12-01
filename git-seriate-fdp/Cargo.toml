@@ -28,6 +28,8 @@ serde_json      = "1"
 memchr          = "2"
 # The old Go generators name a file's variable by its name's SHA-256 (spec 0509).
 sha2            = "0.10"
+# Spec 0514: the build record, a YAML value the engine carries.
+serde_yaml      = "0.9"
 seriation       = { workspace = true }
 workspace-hack  = { version = "0.1", path = "../workspace-hack" }
 
@@ -35,5 +37,4 @@ workspace-hack  = { version = "0.1", path = "../workspace-hack" }
 # Zip and gzip members built for the tests (spec 0480).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 serde_json = "1"
-serde_yaml = "0.9"
 tempfile = "3"

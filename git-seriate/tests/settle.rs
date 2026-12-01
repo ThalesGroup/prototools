@@ -105,6 +105,7 @@ fn add_corpus(repo: &Path, name: &str, filter: impl Fn(usize) -> bool) {
                     .collect(),
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             },
         )
         .unwrap();
@@ -205,6 +206,7 @@ fn small(repo: &Path) {
                 }],
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             },
         )
         .unwrap();
@@ -802,6 +804,7 @@ fn the_checked_out_note_names_a_command_that_works() {
             }],
             rejected: Vec::new(),
             record: Vec::new(),
+            builds: Default::default(),
         },
     )
     .unwrap();
@@ -852,6 +855,7 @@ fn stats_name_each_move_of_the_sort() {
                 }],
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             },
         )
         .unwrap();

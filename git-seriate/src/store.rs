@@ -49,6 +49,9 @@ pub struct NewSnapshot {
     pub rejected: Vec<Rejection>,
     /// The extractor's record, shown, never interpreted.
     pub record: Vec<(String, String)>,
+    /// What the extractor recorded of each input's build, by origin
+    /// (spec 0514 S4): opaque to the engine.
+    pub builds: std::collections::BTreeMap<String, serde_yaml::Value>,
 }
 
 /// What [`add`] did.
@@ -189,6 +192,7 @@ pub fn add_to(
         contents: (!placed.is_empty()).then(|| placed.iter().map(|(p, _)| p.clone()).collect()),
         evidence,
         pins,
+        builds: snapshot.builds,
         rejected: rejected.clone(),
         record,
         canon_rules: Vec::new(),

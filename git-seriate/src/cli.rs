@@ -550,6 +550,16 @@ fn sort_stats(report: &crate::history::Report) -> String {
         return out;
     }
     let _ = writeln!(out, "sort: {} snapshot(s)", report.sorted.len());
+    // Counts only, never a recorded value (spec 0514 S6).
+    if report.builds_recorded + report.builds_lacking > 0 {
+        let _ = writeln!(
+            out,
+            "build info: recorded by {} snapshot(s); {} with Go copies record none \
+             (extracted before spec 0514, or met: extract again to record it; a lower \
+             bound; a member of an archive records none by design)",
+            report.builds_recorded, report.builds_lacking
+        );
+    }
     for p in &report.phases {
         let phase = match p.phase {
             // The starting order, when the run isn't the legacy one: a
@@ -731,6 +741,7 @@ fn dispatch<E: Subcommand>(
                 items,
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             };
             let mut archive = crate::archive::Archive::new();
             let meeter = meeter(&repo, kit)?;
@@ -1294,7 +1305,11 @@ pub fn met(meeter: &crate::meet::Meeter, kit: &Kit) -> Result<(), Error> {
     for line in meeter.labels_report(kit.verbose) {
         eprintln!("{line}");
     }
-    for line in meeter.pins_report(kit.verbose) {
+    for line in meeter
+        .pins_report(kit.verbose)
+        .into_iter()
+        .chain(meeter.builds_report(kit.verbose))
+    {
         eprintln!("{line}");
     }
     match meeter.refusal() {

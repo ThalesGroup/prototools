@@ -84,6 +84,7 @@ fn add(repo: &Path, ids: &[&str]) {
                 }],
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             },
         )
         .unwrap();
@@ -324,6 +325,7 @@ fn the_record_says_how_it_was_sorted() {
             }],
             rejected: Vec::new(),
             record: Vec::new(),
+            builds: Default::default(),
         },
     )
     .unwrap();

@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0514 — each Go input's build info, recorded in its snapshot (format 4)
 
-Status: draft
+Status: implemented
+Implemented in: 2026-12-01
 App: git-seriate, git-seriate-fdp
 Refs: docs/specs/0509-pins-in-snapshots.md (S1: the build info read;
         S3: the rule a reader may apply; S4: format 3; S8: what a meeting
@@ -195,4 +196,30 @@ input, in its snapshot commit's message. On seriate-tuto's bench of
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Implemented as specified:**
+  - `git-seriate`: `Block::builds`, format 4, written and read back
+    exactly; `NewSnapshot::builds` and `Extracted::build`; the
+    meeting's `builds_report`; `settle --stats`'s count.
+  - `git-seriate-fdp`: `gobuild` keeps the `path` line, every `build`
+    line, each replacement as written, and the Go release from an
+    inline header; `Go::record` makes the entry; `extract` keys it by
+    origin, and gives each framed set its own input's entry.
+- **Field names** are as S4's sketch: `path`, `main {path, version}`,
+  `go`, `build` (a list of `[key, value]`), `deps` (each `{path,
+  version}`, and `replace {path, version}` as written).
+- **Tests:** `git-seriate-fdp/tests/pins.rs`, the plan's tests:
+  - 1: the entry as written, read back and written again byte for byte;
+  - 1a: an inline and a pointer header;
+  - 2: `none` for a stripped build info;
+  - 3: no entry, and the same format, for a non-Go input;
+  - 4: an empty `deps` list, not `none`;
+  - 5: `--as-one`, each input's entry under its label;
+  - 7: the meeting's line;
+  - 8: `settle`'s counts.
+
+  Test 6 is `format.rs`'s: a newer format refused, and the round trip
+  of test 1. Two of 0509's tests now expect format 4, since their Go
+  inputs record build info. Everything else passes unchanged.
+- **Not measured here:** the size on a real store. About 10 KB per Go
+  input was the estimate; seriate-tuto will see it on its next
+  extraction.

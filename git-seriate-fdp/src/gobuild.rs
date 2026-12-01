@@ -24,14 +24,26 @@ const INFO_END: [u8; 16] = [
     0xf9, 0x32, 0x43, 0x31, 0x86, 0x18, 0x20, 0x72, 0x00, 0x82, 0x42, 0x10, 0x41, 0x16, 0xd8, 0xf2,
 ];
 
+/// The build info's header (Go's `debug/buildinfo`): this magic, then the
+/// pointer size and a flags byte; with the inline flag (Go 1.18 on), the
+/// Go release and the module information follow at offset 32, each a
+/// uvarint length and its bytes (spec 0514 S1).
+const HEADER_MAGIC: &[u8] = b"\xff Go buildinf:";
+const HEADER_INLINE: u8 = 0x2;
+
 /// A Go build's module information (spec 0509 S1).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BuildInfo {
+    /// The `path` line: the main package's import path.
+    pub path: Option<String>,
     /// The `mod` line: the main module's path and version.
     pub main: Option<(String, String)>,
     pub deps: Vec<Dep>,
     /// `build vcs.revision=…`.
     pub revision: Option<String>,
+    /// Every `build` line, its key and value as written, in order (spec
+    /// 0514 S1).
+    pub settings: Vec<(String, String)>,
 }
 
 /// A `dep` line, with the `=>` line after it.
@@ -40,6 +52,9 @@ pub struct Dep {
     pub path: String,
     pub version: String,
     pub replace: Option<Replace>,
+    /// The `=>` line's two fields as written, before 0509 S1's reading
+    /// (spec 0514 S1).
+    pub written: Option<(String, String)>,
 }
 
 /// A replacement's right-hand side.
@@ -59,6 +74,32 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack, needle)
 }
 
+/// The Go release from the build info's header, when its strings are
+/// inline (Go 1.18 on); `None` for a pointer header (N5) or none.
+pub fn go_release(bytes: &[u8]) -> Option<String> {
+    let at = memchr::memmem::find(bytes, HEADER_MAGIC)?;
+    let header = bytes.get(at..at + 32)?;
+    if header[15] & HEADER_INLINE == 0 {
+        return None;
+    }
+    let (len, n) = uvarint(bytes.get(at + 32..)?)?;
+    let start = at + 32 + n;
+    let text = bytes.get(start..start.checked_add(usize::try_from(len).ok()?)?)?;
+    std::str::from_utf8(text).ok().map(str::to_string)
+}
+
+/// A uvarint, and how many bytes it took.
+fn uvarint(b: &[u8]) -> Option<(u64, usize)> {
+    let mut value = 0u64;
+    for (i, &byte) in b.iter().enumerate().take(10) {
+        value |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some((value, i + 1));
+        }
+    }
+    None
+}
+
 /// The module information between the first start sentinel and the end
 /// sentinel after it, or `None`: a byte search, no section table read.
 pub fn build_info(bytes: &[u8]) -> Option<BuildInfo> {
@@ -70,10 +111,12 @@ pub fn build_info(bytes: &[u8]) -> Option<BuildInfo> {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields.as_slice() {
             ["mod", path, version, ..] => info.main = Some((path.to_string(), version.to_string())),
+            ["path", path, ..] => info.path = Some(path.to_string()),
             ["dep", path, version, ..] => info.deps.push(Dep {
                 path: path.to_string(),
                 version: version.to_string(),
                 replace: None,
+                written: None,
             }),
             ["=>", path, rest @ ..] => {
                 let version = rest.first().copied().unwrap_or("");
@@ -89,12 +132,15 @@ pub fn build_info(bytes: &[u8]) -> Option<BuildInfo> {
                 };
                 if let Some(dep) = info.deps.last_mut() {
                     dep.replace = Some(replace);
+                    dep.written = Some((path.to_string(), version.to_string()));
                 }
             }
             ["build", setting] => {
-                if let Some(r) = setting.strip_prefix("vcs.revision=") {
-                    info.revision = Some(r.to_string());
+                let (key, value) = setting.split_once('=').unwrap_or((setting, ""));
+                if key == "vcs.revision" {
+                    info.revision = Some(value.to_string());
                 }
+                info.settings.push((key.to_string(), value.to_string()));
             }
             _ => {}
         }
@@ -144,6 +190,8 @@ pub struct Go {
     /// `_<16 hex>` suffix → the packages whose variable has it.
     vars: HashMap<String, BTreeSet<String>>,
     info: Option<BuildInfo>,
+    /// The Go release, from an inline header (spec 0514 S1).
+    release: Option<String>,
 }
 
 impl Go {
@@ -171,7 +219,55 @@ impl Go {
             inits,
             vars,
             info: build_info(bytes),
+            release: go_release(bytes),
         })
+    }
+
+    /// What the snapshot records of this input's build (spec 0514 S1, S2):
+    /// its build info as written, or `none` when it has none.
+    pub fn record(&self) -> serde_yaml::Value {
+        use serde_yaml::{Mapping, Value};
+        let Some(info) = &self.info else {
+            return Value::String("none".into());
+        };
+        let s = |t: &str| Value::String(t.to_string());
+        let pair = |a: &str, b: &str| {
+            let mut m = Mapping::new();
+            m.insert(s("path"), s(a));
+            m.insert(s("version"), s(b));
+            Value::Mapping(m)
+        };
+        let mut m = Mapping::new();
+        if let Some(path) = &info.path {
+            m.insert(s("path"), s(path));
+        }
+        if let Some((path, version)) = &info.main {
+            m.insert(s("main"), pair(path, version));
+        }
+        if let Some(release) = &self.release {
+            m.insert(s("go"), s(release));
+        }
+        let build: Vec<Value> = info
+            .settings
+            .iter()
+            .map(|(k, v)| Value::Sequence(vec![s(k), s(v)]))
+            .collect();
+        m.insert(s("build"), Value::Sequence(build));
+        let deps: Vec<Value> = info
+            .deps
+            .iter()
+            .map(|d| {
+                let Value::Mapping(mut dep) = pair(&d.path, &d.version) else {
+                    unreachable!()
+                };
+                if let Some((path, version)) = &d.written {
+                    dep.insert(s("replace"), pair(path, version));
+                }
+                Value::Mapping(dep)
+            })
+            .collect();
+        m.insert(s("deps"), Value::Sequence(deps));
+        Value::Mapping(m)
     }
 
     /// The registrant of the copy named `name`, clear or gzip (S2): the one
@@ -411,11 +507,13 @@ mod tests {
             main: Some((main.0.into(), main.1.into())),
             deps,
             revision: revision.map(str::to_string),
+            ..BuildInfo::default()
         };
         let dep = |path: &str, version: &str, replace: Option<Replace>| Dep {
             path: path.into(),
             version: version.into(),
             replace,
+            written: None,
         };
         let i = info(
             ("m", "(devel)"),

@@ -114,6 +114,32 @@ pub struct Meeter<'a> {
     /// hold, with their pins' count (spec 0509 S8): left as they were, the
     /// pins not recorded.
     pub unrecorded_pins: RefCell<Vec<(String, usize)>>,
+    /// Likewise the snapshots whose build info wasn't recorded, with how
+    /// many inputs' (spec 0514 S5).
+    pub unrecorded_builds: RefCell<Vec<(String, usize)>>,
+}
+
+/// What a meeting left unrecorded (pins, build info): one line, and each
+/// snapshot's with `verbose`. `what`: the thing, its spec, its unit.
+fn unrecorded_report(
+    unrecorded: &[(String, usize)],
+    (thing, spec, unit): (&str, &str, &str),
+    verbose: bool,
+) -> Vec<String> {
+    if unrecorded.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "{thing} on {} snapshot(s), not recorded: each was met as the same as its history's \
+         ({spec}); forget it and extract it again to record them",
+        unrecorded.len()
+    )];
+    if verbose {
+        for (identity, n) in unrecorded {
+            out.push(format!("  {identity}: {n} {unit}"));
+        }
+    }
+    out
 }
 
 impl<'a> Meeter<'a> {
@@ -136,6 +162,7 @@ impl<'a> Meeter<'a> {
             refused: RefCell::new(Vec::new()),
             labels: RefCell::new(Vec::new()),
             unrecorded_pins: RefCell::new(Vec::new()),
+            unrecorded_builds: RefCell::new(Vec::new()),
         })
     }
 
@@ -213,6 +240,11 @@ impl<'a> Meeter<'a> {
                     self.unrecorded_pins
                         .borrow_mut()
                         .push((identity.clone(), block.pins.len()));
+                }
+                if !block.builds.is_empty() && block.builds != held[0].block.builds {
+                    self.unrecorded_builds
+                        .borrow_mut()
+                        .push((identity.clone(), block.builds.len()));
                 }
                 let labels =
                     Labels::between(&held[0].block.source.metadata, &block.source.metadata);
@@ -348,21 +380,20 @@ impl<'a> Meeter<'a> {
     /// The pins not recorded (spec 0509 S8): one line, and each snapshot's
     /// with `verbose`.
     pub fn pins_report(&self, verbose: bool) -> Vec<String> {
-        let unrecorded = self.unrecorded_pins.borrow();
-        if unrecorded.is_empty() {
-            return Vec::new();
-        }
-        let mut out = vec![format!(
-            "pins on {} snapshot(s), not recorded: each was met as the same as its history's \
-             (spec 0509 S8); forget it and extract it again to record them",
-            unrecorded.len()
-        )];
-        if verbose {
-            for (identity, n) in unrecorded.iter() {
-                out.push(format!("  {identity}: {n} pin(s)"));
-            }
-        }
-        out
+        unrecorded_report(
+            &self.unrecorded_pins.borrow(),
+            ("pins", "spec 0509 S8", "pin(s)"),
+            verbose,
+        )
+    }
+
+    /// The build info not recorded (spec 0514 S5), as the pins are.
+    pub fn builds_report(&self, verbose: bool) -> Vec<String> {
+        unrecorded_report(
+            &self.unrecorded_builds.borrow(),
+            ("build info", "spec 0514 S5", "input(s)"),
+            verbose,
+        )
     }
 
     /// The labels that differed, one line per key (S1a), and each

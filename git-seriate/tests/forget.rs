@@ -85,6 +85,7 @@ fn add(repo: &Path, identity: &str, build_time: i64, files: &[(&str, &str)]) {
                 .collect(),
             rejected: Vec::new(),
             record: Vec::new(),
+            builds: Default::default(),
         },
     )
     .unwrap();

@@ -36,6 +36,7 @@ impl LegacyReader for Old {
             contents: Some(field("paths")?.split(',').map(str::to_string).collect()),
             evidence: Default::default(),
             pins: Default::default(),
+            builds: Default::default(),
             rejected: Vec::new(),
             record: Vec::new(),
             canon_rules: Vec::new(),
@@ -152,6 +153,7 @@ fn an_old_history_is_settled_and_converted() {
             }],
             rejected: Vec::new(),
             record: Vec::new(),
+            builds: Default::default(),
         },
     )
     .unwrap();

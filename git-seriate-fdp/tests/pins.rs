@@ -82,6 +82,19 @@ impl Exe {
         self.parts.push(v);
         self
     }
+    /// The build info's header (spec 0514 S1): the magic, an 8-byte pointer
+    /// size, the flags (inline or not), then, inline, the Go release as a
+    /// uvarint length and its bytes.
+    fn header(mut self, release: &str, inline: bool) -> Exe {
+        let mut v = b"\xff Go buildinf:".to_vec();
+        v.push(8);
+        v.push(if inline { 0x2 } else { 0x0 });
+        v.resize(32, 0);
+        v.push(release.len() as u8);
+        v.extend_from_slice(release.as_bytes());
+        self.parts.push(v);
+        self
+    }
     fn symbols(mut self, strings: &[String]) -> Exe {
         let mut v = vec![0u8];
         for s in strings {
@@ -196,7 +209,8 @@ fn copies_get_their_registrant_module_and_pin() {
             Some("example.com/m@abc123")
         ))
     );
-    assert_eq!(block.format(), 3);
+    // Format 4: the input's build info is recorded too (spec 0514).
+    assert_eq!(block.format(), 4);
     assert_eq!(
         block.pins.get("x/a.pb"),
         Some(&registrant(
@@ -257,7 +271,8 @@ fn two_packages_give_no_registrant() {
         .write(tmp.path(), "exe");
     let block = extracted(tmp.path(), &file, "exe");
     assert!(block.pins.is_empty(), "{:?}", block.pins);
-    assert_eq!(block.format(), 2);
+    // No pin, but the Go input's build info recorded: format 4 (spec 0514).
+    assert_eq!(block.format(), 4);
 }
 
 /// Test 8: an input with no Go (no `pclntab`) is extracted as before:
@@ -348,7 +363,11 @@ fn settle_ignores_pins() {
             },
         )
         .unwrap();
-        settled.lineages[0].written.clone()
+        // What records build info, counted (spec 0514 S6, test 8).
+        let report = &settled.lineages[0];
+        assert_eq!(report.builds_recorded, if go { 3 } else { 0 });
+        assert_eq!(report.builds_lacking, 0);
+        report.written.clone()
     };
     let pinned = order(true);
     assert_eq!(pinned, ["s1", "s2", "s3"]);
@@ -404,6 +423,164 @@ fn unrecorded_pins_are_said() {
     run(&["settle", "--into", "main"]);
     let err = extract(&go);
     assert!(err.contains("pins on 1 snapshot(s), not recorded"), "{err}");
+    // Its build info neither (spec 0514 S5, test 7).
+    assert!(
+        err.contains("build info on 1 snapshot(s), not recorded"),
+        "{err}"
+    );
     // The plain one again: nothing to say.
-    assert!(!extract(&plain).contains("pins on"));
+    let err = extract(&plain);
+    assert!(
+        !err.contains("pins on") && !err.contains("build info on"),
+        "{err}"
+    );
+}
+
+// ── Spec 0514: each Go input's build info ─────────────────────────────────
+
+/// The value recorded for the snapshot's single input.
+fn build_of(block: &Block) -> &serde_yaml::Value {
+    block.builds.get("").expect("an entry for the input")
+}
+
+fn yaml(text: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(text).unwrap()
+}
+
+/// Test 1: the entry as written, `dep` order kept, a replacement kept as
+/// written; format 4; read back and written again the same.
+#[test]
+fn a_go_input_records_its_build_info() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .header("go1.21.4", true)
+        .modinfo(&format!(
+            "{MODINFO}build\tvcs.time=2026-01-01T00:00:00Z\nbuild\t-ldflags=-X a=b\n"
+        ))
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert_eq!(block.format(), 4);
+    assert_eq!(
+        build_of(&block),
+        &yaml(
+            r#"
+path: example.com/m/cmd
+main: {path: example.com/m, version: (devel)}
+go: go1.21.4
+build:
+  - [vcs.revision, abc123]
+  - [vcs.time, "2026-01-01T00:00:00Z"]
+  - [-ldflags, -X a=b]
+deps:
+  - {path: example.com/old, version: v1.3.0}
+  - {path: cloud.google.com/go/iam, version: v1.1.0}
+  - {path: google.golang.org/genproto, version: v0.0.0-20230101000000-abcdefabcdef}
+  - {path: example.com/m/sdk, version: v0.0.0-00010101000000-000000000000,
+     replace: {path: ./sdk, version: (devel)}}
+"#
+        )
+    );
+    let message = block.message();
+    let again = Block::read(&message).unwrap().unwrap();
+    assert_eq!(again, block, "read back the same");
+    assert_eq!(again.message(), message, "written again byte for byte");
+}
+
+/// Test 1a: a header without the inline flag gives no `go`, the rest
+/// unchanged.
+#[test]
+fn the_go_release_is_read_from_an_inline_header() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .header("go1.17", false)
+        .modinfo(MODINFO)
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    let entry = build_of(&block).as_mapping().unwrap();
+    assert!(!entry.contains_key("go"), "{entry:?}");
+    assert!(entry.contains_key("deps"));
+}
+
+/// Test 2: a `pclntab` without sentinels gives `none`.
+#[test]
+fn a_stripped_go_input_records_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert_eq!(build_of(&block), &yaml("none"));
+    assert_eq!(block.format(), 4);
+}
+
+/// Test 3: an input that isn't Go records nothing, and its block keeps
+/// its format.
+#[test]
+fn a_non_go_input_is_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    assert!(block.builds.is_empty());
+    assert!(block.format() < 4);
+    assert!(!block.message().contains("builds:"));
+}
+
+/// Test 4: a build with no dependency has an empty `deps`, not `none`.
+#[test]
+fn an_empty_deps_list_is_not_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .modinfo("path\texample.com/m/cmd\nmod\texample.com/m\tv1.0.0\t\n")
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "exe");
+    let block = extracted(tmp.path(), &file, "exe");
+    let entry = build_of(&block);
+    assert_eq!(entry["deps"], yaml("[]"));
+    assert_ne!(entry, &yaml("none"));
+}
+
+/// Test 5: two inputs as one snapshot (`--as-one`, a group): each entry
+/// under its input's label, the Go one only.
+#[test]
+fn a_group_keys_each_input_by_its_label() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go = Exe::new()
+        .go(&["example.com/m/gen.file_x_a_proto_init"])
+        .modinfo(MODINFO)
+        .part(descriptor("x/a.proto", "A", None))
+        .write(tmp.path(), "go-exe");
+    let plain = Exe::new()
+        .part(descriptor("y/b.proto", "B", None))
+        .write(tmp.path(), "plain-exe");
+    let r = repo(tmp.path());
+    let kit = kit(&r).unwrap();
+    let go_label = go.to_str().unwrap().to_string();
+    extract_files(
+        &r,
+        &kit,
+        &[go, plain],
+        &ExtractOptions {
+            as_one: Some("both".into()),
+            build_time: Some(1_700_000_000),
+            ..ExtractOptions::default()
+        },
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let blocks = git_seriate::store::list_with(&r, None).unwrap();
+    let keys: Vec<Vec<String>> = blocks
+        .iter()
+        .map(|l| l.block.builds.keys().cloned().collect())
+        .collect();
+    // A file's label is its path (`extract_files`), escaped as an origin's
+    // prefix; this one needs no escaping.
+    assert_eq!(keys, [vec![go_label]], "{keys:?}");
 }

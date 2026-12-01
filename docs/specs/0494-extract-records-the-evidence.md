@@ -94,7 +94,9 @@ the block already lists in `contents`.
 - **S5. Formats per block:** these keys make a block of format 2. A
   reader takes format 1 and 2 blocks alike, a history may hold both, and
   a writing command refuses only a block of a format above the ones it
-  knows (amending spec 0452 S4, which refused the repository).
+  knows (amending spec 0452 S4, which refused the repository). Later
+  formats: 3, a leaf with a registrant (spec 0509 S4); 4, a block with
+  `builds`, each input's build (spec 0514 S4).
 - **S6. Extracting again** an input already stored: its snapshots are
   forgotten first (`git seriate forget`, spec 0497), then extracted as new
   ones. The store's rule stays: one identity, one commit, another refused

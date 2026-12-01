@@ -84,6 +84,7 @@ fn history(root: &Path, snapshots: &[&[(&str, &str)]]) -> PathBuf {
                     .collect(),
                 rejected: Vec::new(),
                 record: Vec::new(),
+                builds: Default::default(),
             },
         )
         .unwrap();

@@ -53,6 +53,7 @@ fn add(repo: &gix::Repository, kit: &Kit, id: &str, day: i64, files: &[(&str, &s
             items,
             rejected: Vec::new(),
             record: Vec::new(),
+            builds: Default::default(),
         },
     )
     .unwrap();
