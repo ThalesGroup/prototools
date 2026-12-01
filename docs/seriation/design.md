@@ -84,7 +84,15 @@ for nothing. So:
 Only phase 3's graph reads contents. It is built before phase 1, since
 it doesn't depend on the order, so that every phase's order is scored
 (spec 0507 S3); skipping phase 3 skips the graph. Each phase can be
-skipped; phase 0 cannot. `score` takes an order as given and reports its
+skipped; phase 0 cannot.
+
+That is the legacy order, the default. `Settings::phases` lists the
+phases instead: run in the order listed, each as often as listed, none
+when empty (spec 0510). `Settings::start` starts from an order given in
+place of the load order. Phase 1, a stable sort, then lets the start
+break ties; left out, the start stands as it is. Phase 2's barriers bind
+only the phases listed after it. The window still reads the build times,
+whatever the list. `score` takes an order as given and reports its
 scores with the same code, with no phase 1, no phase 2 and no search
 (spec 0507 S1).
 
@@ -176,6 +184,9 @@ One struct per run, passed in:
 | `order_hints` | off | phase 2, and its barriers in phases 3 and 4 |
 | `skip` | none | phases 1, 3 or 4 to skip, for experiments |
 | `reveal_percent` | 100 | the self-test's share of hints shown |
+| `phases` | none (legacy order) | the phases to run, in order (spec 0510) |
+| `start` | none (load order) | the order to start from |
+| `score_edges` | off | build phase 3's graph for the reports alone |
 
 ## Self-test
 

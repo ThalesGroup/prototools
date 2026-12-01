@@ -91,6 +91,7 @@ fn settle(r: &gix::Repository, kit: &Kit) -> Result<history::Settled, git_seriat
                 legacy: None,
             },
             verify_canon: false,
+            start: None,
             verbose: false,
         },
     )

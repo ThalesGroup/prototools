@@ -92,13 +92,40 @@ pub struct Settings {
     /// It tries at most this many before declaring convergence. 20.
     pub max_tries: usize,
     /// Phase 2: place the snapshots that have an order hint in hint order,
-    /// and keep them so in phases 3 and 4. Off.
+    /// and keep them so in phases 3 and 4. Off. Not read when
+    /// [`Settings::phases`] is given: listing [`Step::Hints`] is the switch.
     pub order_hints: bool,
-    /// Phases to skip, for experiments.
+    /// Phases to skip, for experiments. Must be the default when
+    /// [`Settings::phases`] is given.
     pub skip: Skip,
     /// The share, in percent, of the snapshots whose order hint the sort is
     /// shown (the self-test, spec 0451 S4). 100.
     pub reveal_percent: u8,
+    /// The phases to run, in order, each as often as listed; an empty list
+    /// runs none (spec 0510 S1, S4). `None`: the legacy order, from `skip`
+    /// and `order_hints` (S2).
+    pub phases: Option<Vec<Step>>,
+    /// The order to start from instead of the load order: the indices of
+    /// the snapshots passed, each once (spec 0510 S3).
+    pub start: Option<Vec<usize>>,
+    /// Build phase 3's graph even when no phase uses it, so that every
+    /// report carries the edge score (spec 0510 S5). Off.
+    pub score_edges: bool,
+}
+
+/// A phase that can be listed in [`Settings::phases`]. Loading isn't one:
+/// it always happens, first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Phase 1: a stable sort by build time.
+    BuildTime,
+    /// Phase 2: the revealed snapshots placed in hint order. Its barriers
+    /// bind the steps listed after it.
+    Hints,
+    /// Phase 3: the greedy search on the edge score.
+    Containment,
+    /// Phase 4: the greedy search on the straddle count.
+    Interleaving,
 }
 
 impl Default for Settings {
@@ -110,13 +137,16 @@ impl Default for Settings {
             order_hints: false,
             skip: Skip::default(),
             reveal_percent: 100,
+            phases: None,
+            start: None,
+            score_edges: false,
         }
     }
 }
 
 /// Phases to skip. Loading is never skipped; phase 2 runs only with
 /// [`Settings::order_hints`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Skip {
     pub build_time: bool,
     pub containment: bool,
@@ -138,6 +168,9 @@ pub enum Phase {
 pub struct PhaseReport {
     pub phase: Phase,
     pub skipped: bool,
+    /// `Phase::Load` only: the starting order was given
+    /// ([`Settings::start`]), not the load order.
+    pub given_start: bool,
     /// Snapshots moved: positions changed for phase 1, moves made for the
     /// others.
     pub moves: usize,
@@ -239,12 +272,32 @@ pub fn sort(
     settings: &Settings,
 ) -> Result<Sorted, Error> {
     check_settings(settings)?;
+    check_sort_only(settings, snapshots.len())?;
     let mut state = state::SortState::load(snapshots, settings.reveal_percent)?;
-    let mut phases = vec![state.report(Phase::Load, false, 0)];
+    if let Some(start) = &settings.start {
+        adopt_given(&mut state, start);
+    }
+    match &settings.phases {
+        None => sort_legacy(state, contents, comparator, settings),
+        Some(steps) => sort_listed(state, steps, contents, comparator, settings),
+    }
+}
+
+/// The legacy order of phases, from `skip` and `order_hints` (spec 0510
+/// S2): every phase reported, a skipped one as skipped.
+fn sort_legacy(
+    mut state: state::SortState,
+    contents: &mut dyn Contents,
+    comparator: &dyn Comparator,
+    settings: &Settings,
+) -> Result<Sorted, Error> {
+    let mut load = state.report(Phase::Load, false, 0);
+    load.given_start = settings.start.is_some();
+    let mut phases = vec![load];
 
     // Phase 3's graph, built first: it doesn't depend on the order, so
     // phases 1 and 2 are scored too (spec 0507 S3).
-    let graph = if settings.skip.containment {
+    let graph = if settings.skip.containment && !settings.score_edges {
         None
     } else {
         Some(state.build_edges(contents, comparator, settings.window)?)
@@ -278,33 +331,71 @@ pub fn sort(
     }
 
     // Phase 3.
-    if let Some((comparisons, signals)) = graph {
-        let start = state.order();
-        let steps = greedy::search(&mut state::EdgeSearch::new(&mut state), settings);
-        let moved = named(start, steps);
-        let mut report = state.report(Phase::Containment, false, moved.len());
-        report.moved = moved;
-        report.comparisons = comparisons;
-        report.signals = signals;
-        report.interleaving_score = Some(interleaving::Untangle::new(&state).score());
-        phases.push(report);
-    } else {
-        phases.push(state.report(Phase::Containment, true, 0));
+    match graph {
+        Some(counts) if !settings.skip.containment => {
+            phases.push(containment(&mut state, settings, Some(counts)));
+        }
+        _ => phases.push(scored(&state, state.report(Phase::Containment, true, 0))),
     }
 
     // Phase 4.
     if settings.skip.interleaving {
         phases.push(state.report(Phase::Interleaving, true, 0));
     } else {
-        let start = state.order();
-        let mut untangle = interleaving::Untangle::new(&state);
-        let steps = greedy::search(&mut untangle, settings);
-        let score = untangle.score();
-        state.adopt_order(untangle.order());
-        let moved = named(start, steps);
-        let mut report = state.report(Phase::Interleaving, false, moved.len());
-        report.moved = moved;
-        report.interleaving_score = Some(score);
+        phases.push(interleaving(&mut state, settings));
+    }
+
+    Ok(Sorted {
+        order: state.order(),
+        phases,
+    })
+}
+
+/// The phases listed, in order, each as often as listed (spec 0510 S4,
+/// S5): the starting order reported first, then each step run, each with
+/// both scores of the order it leaves (the edge score when the graph is
+/// built).
+fn sort_listed(
+    mut state: state::SortState,
+    steps: &[Step],
+    contents: &mut dyn Contents,
+    comparator: &dyn Comparator,
+    settings: &Settings,
+) -> Result<Sorted, Error> {
+    let mut graph = if steps.contains(&Step::Containment) || settings.score_edges {
+        Some(state.build_edges(contents, comparator, settings.window)?)
+    } else {
+        None
+    };
+    let mut load = state.report(Phase::Load, false, 0);
+    load.given_start = settings.start.is_some();
+    load.interleaving_score = Some(interleaving::Untangle::new(&state).score());
+    let mut phases = vec![load];
+
+    // Barriers only once `Hints` has run, for the steps after it.
+    let mut search = Settings {
+        order_hints: false,
+        ..settings.clone()
+    };
+    for step in steps {
+        let mut report = match step {
+            Step::BuildTime => {
+                let moved = state.sort_by_build_time();
+                state.report(Phase::BuildTime, false, moved)
+            }
+            Step::Hints => {
+                let moves = order_hints::place(&mut state);
+                search.order_hints = true;
+                state.report(Phase::OrderHints, false, moves)
+            }
+            // The graph is built once; its counts go with the first step
+            // that uses it.
+            Step::Containment => containment(&mut state, &search, graph.take()),
+            Step::Interleaving => interleaving(&mut state, &search),
+        };
+        if report.interleaving_score.is_none() {
+            report.interleaving_score = Some(interleaving::Untangle::new(&state).score());
+        }
         phases.push(report);
     }
 
@@ -312,6 +403,81 @@ pub fn sort(
         order: state.order(),
         phases,
     })
+}
+
+/// Phase 3's search, from the current order; `counts`, the graph's
+/// comparisons and signals, reported when given.
+fn containment(
+    state: &mut state::SortState,
+    settings: &Settings,
+    counts: Option<(u64, u64)>,
+) -> PhaseReport {
+    let start = state.order();
+    let steps = greedy::search(&mut state::EdgeSearch::new(state), settings);
+    let moved = named(start, steps);
+    let mut report = state.report(Phase::Containment, false, moved.len());
+    report.moved = moved;
+    if let Some((comparisons, signals)) = counts {
+        report.comparisons = comparisons;
+        report.signals = signals;
+    }
+    report.interleaving_score = Some(interleaving::Untangle::new(state).score());
+    report
+}
+
+/// Phase 4's search, from the current order.
+fn interleaving(state: &mut state::SortState, settings: &Settings) -> PhaseReport {
+    let start = state.order();
+    let mut untangle = interleaving::Untangle::new(state);
+    let steps = greedy::search(&mut untangle, settings);
+    let score = untangle.score();
+    let order = untangle.order().to_vec();
+    state.adopt_order(&order);
+    let moved = named(start, steps);
+    let mut report = state.report(Phase::Interleaving, false, moved.len());
+    report.moved = moved;
+    report.interleaving_score = Some(score);
+    report
+}
+
+/// Put each snapshot at its place in `start`, indices of the snapshots as
+/// passed (spec 0510 S3), as `score` adopts the order passed (0507 S1).
+fn adopt_given(state: &mut state::SortState, start: &[usize]) {
+    let mut sid_of = vec![0u32; start.len()];
+    for (sid, snap) in state.snaps.iter().enumerate() {
+        sid_of[snap.index] = sid as u32;
+    }
+    let sid_at: Vec<u32> = start.iter().map(|&i| sid_of[i]).collect();
+    state.adopt_order(&sid_at);
+}
+
+/// What only [`sort`] reads (spec 0510 S1): a list of phases with the
+/// default `skip`, and a `start` that is a permutation of the snapshots'
+/// indices.
+fn check_sort_only(settings: &Settings, n: usize) -> Result<(), Error> {
+    if settings.phases.is_some() && settings.skip != Skip::default() {
+        return Err(Error::Settings(
+            "skip must be the default when phases are listed: the list says which run".into(),
+        ));
+    }
+    let Some(start) = &settings.start else {
+        return Ok(());
+    };
+    let mut seen = vec![false; n];
+    for &i in start {
+        if i >= n || std::mem::replace(&mut seen[i], true) {
+            return Err(Error::Settings(format!(
+                "start must list each of the {n} snapshots once: {i} is out of range or repeated"
+            )));
+        }
+    }
+    if start.len() != n {
+        return Err(Error::Settings(format!(
+            "start lists {} snapshot(s), not {n}",
+            start.len()
+        )));
+    }
+    Ok(())
 }
 
 /// The scores of one order (spec 0507 S1).
@@ -336,8 +502,9 @@ pub struct Scores {
 /// no phase 1, no phase 2, no search. The graph depends on the build times
 /// only through the window, so an undated set (one build time for all)
 /// compares every pair of each file's instances; and nothing depends on
-/// the identities but their being distinct. `settings.skip` and
-/// `settings.order_hints` are not read.
+/// the identities but their being distinct. `settings.skip`,
+/// `settings.order_hints`, `settings.phases`, `settings.start` and
+/// `settings.score_edges` are not read.
 pub fn score(
     snapshots: &[Snapshot],
     contents: &mut dyn Contents,
@@ -347,11 +514,7 @@ pub fn score(
     check_settings(settings)?;
     let mut state = state::SortState::load(snapshots, settings.reveal_percent)?;
     // Loaded in identity order: put each snapshot where it was passed.
-    let mut sid_at = vec![0u32; snapshots.len()];
-    for (sid, snap) in state.snaps.iter().enumerate() {
-        sid_at[snap.index] = sid as u32;
-    }
-    state.adopt_order(&sid_at);
+    adopt_given(&mut state, &(0..snapshots.len()).collect::<Vec<_>>());
     let (comparisons, signals) = state.build_edges(contents, comparator, settings.window)?;
     Ok(Scores {
         snapshots: snapshots.len(),

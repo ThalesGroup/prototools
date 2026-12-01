@@ -118,6 +118,7 @@ fn options<'a>(item_paths: &'a Pattern, legacy: &'a Old) -> Options<'a> {
             legacy: Some(legacy),
         },
         verify_canon: false,
+        start: None,
         verbose: false,
     }
 }

@@ -135,13 +135,12 @@ fn score_is_deterministic() {
 fn last_stats(err: &str) -> (String, String) {
     let line = err
         .lines()
-        .filter(|l| l.starts_with("phase 4 interleaving:"))
-        .next_back()
+        .rfind(|l| l.starts_with("phase 4 interleaving:"))
         .unwrap_or_else(|| panic!("no phase 4 line: {err}"));
     let after = |key: &str| {
         let at = line.find(key).unwrap_or_else(|| panic!("{key}: {line}")) + key.len();
         line[at..]
-            .split(|c: char| c == ';' || c == ',')
+            .split([';', ','])
             .next()
             .unwrap()
             .trim()

@@ -28,6 +28,8 @@ rpassword      = "7.5"
 flate2         = { version = "1", default-features = false, features = ["zlib-rs"] }
 tar            = { version = "0.4", default-features = false }
 tempfile       = "3"
+# Spec 0510 S7: the starting order's digest, in the record.
+sha2           = "0.10"
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

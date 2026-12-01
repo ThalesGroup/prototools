@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0510 — the sort's phases by name, and a given starting order
 
-Status: draft
+Status: implemented
+Implemented in: 2026-12-01
 App: seriation, git-seriate, git-seriate-fdp
 Refs: docs/specs/0451-seriation-the-sort-as-a-library.md (the sort, its
         phases, `Settings`, `PhaseReport`; G2, its order the acceptance
@@ -201,9 +202,17 @@ command line with the protobuf plugins:
   for a report that isn't printed.
 
 `--stats` names the steps as it does today, "phase 1 build time" to
-"phase 4 interleaving", one line per step run, in the order run. The
-first line is the starting order: "start: load order" or "start: given
-order", with its scores.
+"phase 4 interleaving", one line per step run, in the order run. In a
+run with `--phase` or `--start`, the first line is the starting order,
+"start: load order" or "start: given order", with its scores. A legacy
+run prints what it printed before.
+
+A start that doesn't name a snapshot of one lineage is refused before
+any lineage is written. `settle` settles lineages one after another,
+each writing its branch. So, when a start is given and the run writes,
+it first makes a dry run with no phase: which snapshots each lineage
+sorts is decided before its sort, so that pass refuses exactly as the
+run would, at the cost of no comparison.
 
 - **`--order-out FILE`** writes the order the sort returned: the
   identities, oldest first, one per line, in `--start`'s format, each
@@ -316,4 +325,29 @@ In `git-seriate/tests/`:
 
 ## Measured outcome
 
-Filled in at implementation.
+- **Tests:**
+  - `seriation`: 37 tests pass, the 11 of this spec's plan among them
+    (tests 2 to 10, with 6a and 6b), and the 26 that were there before,
+    unchanged: the legacy path's order and reports are as they were
+    (G3).
+  - `git-seriate/tests/phases.rs`: tests 11, 11a and 11b pass, and every
+    other `git-seriate` test passes unchanged (test 12).
+  - `scripts/check` passes.
+- **The tie leak is closed:** test 6a holds on a corpus of 20 snapshots
+  and their 20 twins. Two starts differing only by exchanging twins give
+  the same order with the twins exchanged, so among ties the result
+  follows the start, not the identities.
+- **Phase 1's count:** "positions changed" counted the positions not
+  holding their load index, which assumed the load order as the start.
+  It now counts against the order the phase found. That is the same
+  count in the legacy order, and the right one from a given start.
+- **Found on the way, not changed: phase 2 doesn't always sort.** Listed
+  after interleaving (test 8's third case), its placing left two pairs
+  of hints in the wrong order (tau −2). Packing each group around its
+  centroid can interleave two groups, and the settled groups, chosen by
+  their leftmost members, don't see it. In the legacy order phase 2 runs
+  right after the dates, where the tests have never shown it.
+  - Changing it would change the legacy order (G3, and 0451 G2's
+    acceptance order), so it is left as it is, and reported.
+  - Test 8 asserts only what this spec states: the steps before `hints`
+    run free, and the placing runs.

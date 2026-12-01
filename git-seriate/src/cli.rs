@@ -6,6 +6,7 @@
 //! S1): `git-seriate`'s binary runs it with the generic plugins, a front
 //! end with its own and its own extra commands.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -122,6 +123,27 @@ enum Command<E: Subcommand> {
         /// where (positions among the snapshots sorted, 0 the oldest).
         #[arg(long)]
         stats: bool,
+        /// Run this phase of the sort; repeat it to list the phases, in
+        /// the order they run, each as often as listed: build-time, hints,
+        /// containment, interleaving, or none alone for none. The legacy
+        /// order (build-time, containment, interleaving) by default.
+        #[arg(
+            long = "phase",
+            value_name = "NAME",
+            value_parser = ["build-time", "hints", "containment", "interleaving", "none"]
+        )]
+        phases: Vec<String>,
+        /// Start the sort from this order instead of the identities' byte
+        /// order: the identities, oldest first, one per line; blank lines
+        /// and lines beginning with # ignored. It must name every snapshot
+        /// being sorted.
+        #[arg(long, value_name = "FILE")]
+        start: Option<PathBuf>,
+        /// Write the order the sort returned, in --start's format, each
+        /// lineage's under a line "# lineage NAME"; - for standard output.
+        /// With --dry-run too.
+        #[arg(long, value_name = "FILE")]
+        order_out: Option<PathBuf>,
         /// The snapshots to settle; every new one by default.
         branches: Vec<String>,
     },
@@ -374,6 +396,79 @@ fn print_saved(saved: Option<&crate::backups::Saved>, dry_run: bool) {
 
 /// `settle --stats`: a line per phase of the sort, and one per move of the
 /// greedy phases, its snapshot named with its group and its neighbors.
+/// An order file, as `score --from` and `settle --start` read it: the
+/// identities, oldest first, one per line, blank lines and lines beginning
+/// with `#` ignored; and the file's SHA-256, for the record (spec 0510 S7).
+fn read_order(file: &Path) -> Result<(Vec<String>, String), Error> {
+    use sha2::{Digest, Sha256};
+    let bytes =
+        std::fs::read(file).map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
+    let text = String::from_utf8(bytes.clone())
+        .map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
+    let identities = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let sha256 = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((identities, sha256))
+}
+
+/// `settle --phase`'s list (spec 0510 S6): `None` when none is given, the
+/// legacy order; `none`, alone, the empty list.
+fn parse_phases(names: &[String]) -> Result<Option<Vec<seriation::Step>>, Error> {
+    if names.is_empty() {
+        return Ok(None);
+    }
+    if names.iter().any(|n| n == "none") {
+        if names.len() > 1 {
+            return Err(Error::Refused(
+                "--phase none runs no phase: it can't be listed with another".into(),
+            ));
+        }
+        return Ok(Some(Vec::new()));
+    }
+    names
+        .iter()
+        .map(|n| match n.as_str() {
+            "build-time" => Ok(seriation::Step::BuildTime),
+            "hints" => Ok(seriation::Step::Hints),
+            "containment" => Ok(seriation::Step::Containment),
+            "interleaving" => Ok(seriation::Step::Interleaving),
+            other => Err(Error::Refused(format!("{other}: no such phase"))),
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+/// `settle --order-out` (spec 0510 S6): each lineage's order, under a line
+/// `# lineage NAME`, in `--start`'s format; `-` for standard output.
+fn write_order(file: &Path, settled: &history::Settled) -> Result<(), Error> {
+    let prefix = format!("{}/", settled.history);
+    let mut text = String::new();
+    for report in &settled.lineages {
+        let lineage = report
+            .branch
+            .strip_prefix(&prefix)
+            .unwrap_or(&report.branch);
+        text.push_str(&format!("# lineage {lineage}\n"));
+        for &i in &report.order {
+            text.push_str(&report.sorted[i].0);
+            text.push('\n');
+        }
+    }
+    if file == Path::new("-") {
+        print!("{text}");
+        Ok(())
+    } else {
+        std::fs::write(file, text).map_err(|e| Error::Refused(format!("{}: {e}", file.display())))
+    }
+}
+
 fn sort_stats(report: &crate::history::Report) -> String {
     use seriation::Phase;
     use std::fmt::Write as _;
@@ -392,6 +487,21 @@ fn sort_stats(report: &crate::history::Report) -> String {
     let _ = writeln!(out, "sort: {} snapshot(s)", report.sorted.len());
     for p in &report.phases {
         let phase = match p.phase {
+            // The starting order, when the run isn't the legacy one: a
+            // given start, or a list of phases, whose start report carries
+            // its scores (spec 0510 S5, S6).
+            Phase::Load if p.given_start || p.interleaving_score.is_some() => {
+                let from = if p.given_start { "given" } else { "load" };
+                let mut line = format!("start: {from} order");
+                if let Some(s) = p.edge_score {
+                    let _ = write!(line, "; edge score {s}");
+                }
+                if let Some(s) = p.interleaving_score {
+                    let _ = write!(line, "; interleaving score {s}");
+                }
+                let _ = writeln!(out, "{line}");
+                continue;
+            }
             Phase::Load => continue,
             Phase::BuildTime => "1 build time",
             Phase::OrderHints => "2 order hints",
@@ -594,15 +704,7 @@ fn dispatch<E: Subcommand>(
             identities,
         } => {
             let order = match from {
-                Some(file) => {
-                    let text = std::fs::read_to_string(&file)
-                        .map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
-                    text.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                        .map(str::to_string)
-                        .collect()
-                }
+                Some(file) => read_order(&file)?.0,
                 None => identities,
             };
             let what = if order.is_empty() {
@@ -645,12 +747,29 @@ fn dispatch<E: Subcommand>(
             dry_run,
             verify_canon,
             stats,
+            phases,
+            start,
+            order_out,
             branches,
         } => {
             let cutoff = match (cutoff, no_cutoff) {
                 (_, true) => Cutoff::Off,
                 (Some(date), _) => Cutoff::At(parse_date(&date)?),
                 (None, false) => Cutoff::Auto,
+            };
+            let start = match start {
+                Some(file) => {
+                    let (identities, sha256) = read_order(&file)?;
+                    let mut seen = HashSet::new();
+                    if let Some(twice) = identities.iter().find(|id| !seen.insert(id.as_str())) {
+                        return Err(Error::Refused(format!(
+                            "{}: {twice} is named twice",
+                            file.display()
+                        )));
+                    }
+                    Some(history::Start { identities, sha256 })
+                }
+                None => None,
             };
             let item_paths = item_paths(&repo, kit);
             let options = Options {
@@ -659,7 +778,13 @@ fn dispatch<E: Subcommand>(
                 settling_days,
                 dry_run,
                 branches,
-                sort: seriation::Settings::default(),
+                sort: seriation::Settings {
+                    phases: parse_phases(&phases)?,
+                    // The graph built for the reports --stats prints
+                    // (spec 0510 S6).
+                    score_edges: stats,
+                    ..seriation::Settings::default()
+                },
                 plugins: Plugins {
                     renderer: kit.renderer.as_ref(),
                     canonicalizer: kit.canonicalizer.as_ref(),
@@ -669,10 +794,31 @@ fn dispatch<E: Subcommand>(
                 },
                 verify_canon,
                 verbose: kit.verbose,
+                start,
             };
             let settled = history::settle(&repo, &options)?;
             for n in &settled.notes {
                 eprintln!("{n}");
+            }
+            if let Some(start) = &options.start {
+                let sorted: HashSet<&str> = settled
+                    .lineages
+                    .iter()
+                    .flat_map(|r| r.sorted.iter().map(|(id, _)| id.as_str()))
+                    .collect();
+                let ignored = start
+                    .identities
+                    .iter()
+                    .filter(|id| !sorted.contains(id.as_str()))
+                    .count();
+                if ignored > 0 {
+                    eprintln!(
+                        "{ignored} identit(ies) of the starting order not being sorted: ignored"
+                    );
+                }
+            }
+            if let Some(file) = &order_out {
+                write_order(file, &settled)?;
             }
             let verb = if dry_run { "would move" } else { "moved" };
             for (identity, from, to) in &settled.moved {

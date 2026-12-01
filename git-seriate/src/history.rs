@@ -61,6 +61,80 @@ pub struct Options<'a> {
     /// List each snapshot whose labels differ, not only each key (spec
     /// 0500 S1a).
     pub verbose: bool,
+    /// The order the sort starts from, instead of the load order (spec
+    /// 0510 S6): each lineage starts from its snapshots' subsequence.
+    pub start: Option<Start>,
+}
+
+/// A starting order, as `--start` gives it (spec 0510 S6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The identities, oldest first, each once.
+    pub identities: Vec<String>,
+    /// The SHA-256 of the file they were read from, for the record (S7).
+    pub sha256: String,
+}
+
+/// The record's lines saying how a non-default sort sorted (spec 0510 S7);
+/// none for the legacy sort.
+fn sort_marks(sort: &seriation::Settings, start: Option<&Start>) -> Vec<String> {
+    if sort.phases.is_none() && start.is_none() {
+        return Vec::new();
+    }
+    let phases = match &sort.phases {
+        None => "legacy".to_string(),
+        Some(steps) if steps.is_empty() => "none".to_string(),
+        Some(steps) => steps
+            .iter()
+            .map(|s| step_name(*s))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let start = match start {
+        None => "load".to_string(),
+        Some(s) => format!("given, sha256 {}", s.sha256),
+    };
+    vec![
+        format!("sort phases: {phases}"),
+        format!("sort start: {start}"),
+    ]
+}
+
+/// A step's name on the command line (spec 0510 S6).
+pub fn step_name(step: seriation::Step) -> &'static str {
+    match step {
+        seriation::Step::BuildTime => "build-time",
+        seriation::Step::Hints => "hints",
+        seriation::Step::Containment => "containment",
+        seriation::Step::Interleaving => "interleaving",
+    }
+}
+
+/// The sort's starting order for `identities`, the snapshots it is given,
+/// from `start`: their indices, in the order `start` names them. Refused
+/// when it doesn't name one of them (spec 0510 S6).
+fn start_indices(start: &Start, identities: &[&str]) -> Result<Vec<usize>, Error> {
+    let rank: HashMap<&str, usize> = start
+        .identities
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let missing: Vec<&str> = identities
+        .iter()
+        .copied()
+        .filter(|id| !rank.contains_key(id))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Error::Refused(format!(
+            "the starting order doesn't name {} snapshot(s) being sorted: {}",
+            missing.len(),
+            missing.join(", ")
+        )));
+    }
+    let mut indices: Vec<usize> = (0..identities.len()).collect();
+    indices.sort_by_key(|&i| rank[identities[i]]);
+    Ok(indices)
 }
 
 /// What `settle` did, or would do with `dry_run`.
@@ -88,6 +162,8 @@ pub struct Report {
     pub phases: Vec<seriation::PhaseReport>,
     /// The snapshots the sort was given: identity and group.
     pub sorted: Vec<(String, Option<String>)>,
+    /// The order the sort returned: indices into `sorted`, oldest first.
+    pub order: Vec<usize>,
 }
 
 // ── The walk ──────────────────────────────────────────────────────────────────
@@ -296,14 +372,23 @@ fn settle_with(
             }
         }
     }
+    let mut settings = options.sort.clone();
+    if let Some(start) = &options.start {
+        let identities: Vec<&str> = inputs
+            .iter()
+            .map(|i| i.block.source.identity.as_str())
+            .collect();
+        settings.start = Some(start_indices(start, &identities)?);
+    }
     let sorted = seriation::sort(
         &snapshots,
         &mut versions,
         options.plugins.comparator,
-        &options.sort,
+        &settings,
     )
     .map_err(|e| Error::Refused(format!("sorting: {e}")))?;
     report.phases = sorted.phases.clone();
+    report.order = sorted.order.clone();
     report.sorted = inputs
         .iter()
         .map(|i| {
@@ -570,7 +655,7 @@ fn write_history_record(
     tips: &BTreeMap<String, ObjectId>,
     statements: Option<ObjectId>,
     what: &str,
-    saved: Option<&Saved>,
+    info: &[String],
 ) -> Result<Option<ObjectId>, Error> {
     if previous.record.is_some() && previous.recorded == *tips && previous.statements == statements
     {
@@ -617,10 +702,11 @@ fn write_history_record(
         .iter()
         .map(|(l, id)| format!("{}: {}\n", lineage_branch(&previous.name, l), id))
         .collect();
-    // Information, not a reference: the set, by default, isn't pushed
-    // (spec 0505 S7).
-    if let Some(saved) = saved {
-        body.push_str(&format!("backups: {}\n", saved.set));
+    // Information lines: the backup set (`backups_line`), how a
+    // non-default sort sorted (spec 0510 S7).
+    for line in info {
+        body.push_str(line);
+        body.push('\n');
     }
     let message = format!(
         "History {}: {what}, {} lineage(s)\n\n{body}",
@@ -652,7 +738,14 @@ pub(crate) fn record_history(
         }
     }
     let statements = crate::lineage::read(repo)?.record;
-    write_history_record(repo, signer, history, &tips, statements, what, saved)
+    let info: Vec<String> = backups_line(saved).into_iter().collect();
+    write_history_record(repo, signer, history, &tips, statements, what, &info)
+}
+
+/// The record's line naming the operation's backup set. Information, not
+/// a reference: the set, by default, isn't pushed (spec 0505 S7).
+fn backups_line(saved: Option<&Saved>) -> Option<String> {
+    saved.map(|saved| format!("backups: {}", saved.set))
 }
 
 /// The snapshot commits of the history from `tip`, along first parents,
@@ -835,6 +928,32 @@ pub fn score(
 /// rewritten without it as `forget` rewrites, its new one sorting it in;
 /// the history's record then written.
 pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Error> {
+    // A starting order that doesn't name a snapshot of one lineage is
+    // refused before any lineage is written (spec 0510 S6). Which snapshots
+    // each lineage sorts is decided before its sort, so a dry run running
+    // no phase finds them, and refuses as this run would.
+    if options.start.is_some() && !options.dry_run {
+        settle(
+            repo,
+            &Options {
+                into: options.into.clone(),
+                cutoff: options.cutoff,
+                settling_days: options.settling_days,
+                dry_run: true,
+                branches: options.branches.clone(),
+                sort: seriation::Settings {
+                    phases: Some(Vec::new()),
+                    skip: seriation::Skip::default(),
+                    score_edges: false,
+                    ..options.sort.clone()
+                },
+                plugins: copy_plugins(&options.plugins),
+                verify_canon: false,
+                verbose: false,
+                start: options.start.clone(),
+            },
+        )?;
+    }
     let legacy = options.plugins.legacy;
     let name = resolve_history(repo, options.into.as_deref())?;
     let history = read_history(repo, &name)?;
@@ -979,6 +1098,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
                 sort: options.sort.clone(),
                 plugins: copy_plugins(&options.plugins),
                 verify_canon: false,
+                start: None,
                 verbose: false,
             },
             &[],
@@ -1044,7 +1164,10 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
         &now_tips,
         statements.record,
         "settle",
-        out.saved.as_ref(),
+        &backups_line(out.saved.as_ref())
+            .into_iter()
+            .chain(sort_marks(&options.sort, options.start.as_ref()))
+            .collect::<Vec<_>>(),
     )?;
     Ok(out)
 }
@@ -1261,6 +1384,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
                 sort: options.sort.clone(),
                 plugins: copy_plugins(&options.plugins),
                 verify_canon: false,
+                start: None,
                 verbose: false,
             },
             &[],
@@ -1414,7 +1538,7 @@ pub fn migrate_history(
         &tips,
         statements,
         &format!("migrate {from}"),
-        None,
+        &[],
     )?;
     Ok(out)
 }

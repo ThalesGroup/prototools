@@ -167,8 +167,10 @@ impl SortState {
     }
 
     /// Phase 1: a stable sort by build time. Returns the positions that
-    /// changed.
+    /// changed, against the order it found (the load order, in the legacy
+    /// order of phases).
     pub(crate) fn sort_by_build_time(&mut self) -> usize {
+        let before = self.sid_at.clone();
         let snaps = &self.snaps;
         self.sid_at
             .sort_by_key(|&sid| snaps[sid as usize].build_time);
@@ -176,8 +178,8 @@ impl SortState {
         self.adopt_order(&order);
         self.sid_at
             .iter()
-            .enumerate()
-            .filter(|&(pos, &sid)| pos as u32 != sid)
+            .zip(&before)
+            .filter(|(now, was)| now != was)
             .count()
     }
 
@@ -266,6 +268,7 @@ impl SortState {
         PhaseReport {
             phase,
             skipped,
+            given_start: false,
             moves,
             comparisons: 0,
             signals: 0,

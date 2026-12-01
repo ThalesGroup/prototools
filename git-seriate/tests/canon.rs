@@ -121,6 +121,7 @@ fn settle(repo: &gix::Repository, renderer: &Counting, dry_run: bool, verify: bo
                 legacy: None,
             },
             verify_canon: verify,
+            start: None,
             verbose: false,
         },
     )

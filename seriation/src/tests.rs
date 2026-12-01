@@ -453,3 +453,283 @@ fn every_phase_is_scored() {
         assert!(p.interleaving_score.is_some(), "{:?}", p.phase);
     }
 }
+
+// Spec 0510: the phases by name, and a given start.
+
+fn listed(steps: &[Step]) -> Settings {
+    Settings {
+        phases: Some(steps.to_vec()),
+        ..Settings::default()
+    }
+}
+
+fn run(snapshots: &[Snapshot], texts: &mut Texts, settings: &Settings) -> Sorted {
+    sort(snapshots, texts, &LinesChars, settings).unwrap()
+}
+
+#[test]
+fn the_legacy_list_is_the_legacy_order() {
+    let (snapshots, mut texts) = history(21, 40, 6, 30);
+    let legacy = run(&snapshots, &mut texts, &Settings::default());
+    let list = run(
+        &snapshots,
+        &mut texts,
+        &listed(&[Step::BuildTime, Step::Containment, Step::Interleaving]),
+    );
+    assert_eq!(list.order, legacy.order);
+    let (l, s) = (legacy.phases.last().unwrap(), list.phases.last().unwrap());
+    assert_eq!(
+        (s.edge_score, s.interleaving_score),
+        (l.edge_score, l.interleaving_score)
+    );
+    // The legacy shape: load, then the four phases, one skipped.
+    assert_eq!(legacy.phases.len(), 5);
+    assert_eq!(list.phases.len(), 4, "the start, then one report per step");
+}
+
+#[test]
+fn a_list_without_containment_is_the_skip() {
+    let (snapshots, mut texts) = history(22, 40, 6, 30);
+    let skip = Settings {
+        skip: Skip {
+            containment: true,
+            ..Skip::default()
+        },
+        ..Settings::default()
+    };
+    let skipped = run(&snapshots, &mut texts, &skip);
+    let list = run(
+        &snapshots,
+        &mut texts,
+        &listed(&[Step::BuildTime, Step::Interleaving]),
+    );
+    assert_eq!(list.order, skipped.order);
+}
+
+#[test]
+fn interleaving_then_containment() {
+    let (snapshots, mut texts) = history(23, 40, 6, 30);
+    let sorted = run(
+        &snapshots,
+        &mut texts,
+        &listed(&[Step::BuildTime, Step::Interleaving, Step::Containment]),
+    );
+    let phases: Vec<Phase> = sorted.phases.iter().map(|p| p.phase).collect();
+    assert_eq!(
+        phases,
+        [
+            Phase::Load,
+            Phase::BuildTime,
+            Phase::Interleaving,
+            Phase::Containment
+        ]
+    );
+    for p in &sorted.phases {
+        assert!(!p.skipped);
+        assert!(
+            p.edge_score.is_some() && p.interleaving_score.is_some(),
+            "{p:?}"
+        );
+    }
+    // Each score is the one of the order its step left.
+    let last = sorted.phases.last().unwrap();
+    let scores = score_order(&snapshots, &mut texts, &sorted.order);
+    assert_eq!(last.edge_score, Some(scores.edge_score));
+    assert_eq!(last.interleaving_score, Some(scores.interleaving_score));
+}
+
+/// `score` of `order`, the snapshots passed in that order.
+fn score_order(snapshots: &[Snapshot], texts: &mut Texts, order: &[usize]) -> Scores {
+    let in_order: Vec<Snapshot> = order.iter().map(|&i| snapshots[i].clone()).collect();
+    score(&in_order, texts, &LinesChars, &Settings::default()).unwrap()
+}
+
+#[test]
+fn a_repeated_step_runs_again() {
+    let (snapshots, mut texts) = history(24, 40, 6, 30);
+    let sorted = run(
+        &snapshots,
+        &mut texts,
+        &listed(&[Step::Containment, Step::Interleaving, Step::Containment]),
+    );
+    assert_eq!(sorted.phases.len(), 4);
+    let (first, again) = (&sorted.phases[1], &sorted.phases[3]);
+    assert_eq!(
+        (first.phase, again.phase),
+        (Phase::Containment, Phase::Containment)
+    );
+    assert!(first.comparisons > 0);
+    assert_eq!(again.comparisons, 0, "the graph is built once");
+}
+
+/// `n` snapshots holding one file at one version: no move improves either
+/// score, and nothing but its identity separates a snapshot.
+fn alike(n: usize) -> (Vec<Snapshot>, Texts) {
+    let snapshots = (0..n)
+        .map(|i| Snapshot {
+            identity: format!("s{i:02}"),
+            build_time: 0,
+            order_hint: None,
+            items: vec![(0, 0)],
+        })
+        .collect();
+    (snapshots, Texts(HashMap::from([((0, 0), b"x\n".to_vec())])))
+}
+
+#[test]
+fn a_given_start_is_kept_without_build_time() {
+    let (snapshots, mut texts) = alike(8);
+    let start = vec![3, 7, 0, 5, 1, 6, 2, 4];
+    let settings = Settings {
+        start: Some(start.clone()),
+        ..listed(&[Step::Interleaving, Step::Containment])
+    };
+    let sorted = run(&snapshots, &mut texts, &settings);
+    assert_eq!(sorted.order, start);
+    assert!(sorted.phases[0].given_start);
+}
+
+#[test]
+fn an_empty_list_returns_the_start() {
+    let (snapshots, mut texts) = history(25, 20, 4, 20);
+    let start: Vec<usize> = (0..20).rev().collect();
+    let settings = Settings {
+        start: Some(start.clone()),
+        ..listed(&[])
+    };
+    let sorted = run(&snapshots, &mut texts, &settings);
+    assert_eq!(sorted.order, start);
+    assert_eq!(sorted.phases.len(), 1, "the starting order's report alone");
+    assert!(sorted.phases[0].given_start);
+}
+
+#[test]
+fn two_starts_two_tie_orders() {
+    // A corpus, and a twin of each snapshot: the same build time and
+    // items, another identity. Snapshot i's twin is i + n.
+    let (mut snapshots, mut texts) = history(26, 20, 5, 20);
+    let n = snapshots.len();
+    let twins: Vec<Snapshot> = snapshots
+        .iter()
+        .map(|s| Snapshot {
+            identity: format!("twin-{}", s.identity),
+            ..s.clone()
+        })
+        .collect();
+    snapshots.extend(twins);
+    let twin = |i: usize| if i < n { i + n } else { i - n };
+    let mut rng = Rng(27);
+    let mut start: Vec<usize> = (0..2 * n).collect();
+    for i in (1..start.len()).rev() {
+        start.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    let exchanged: Vec<usize> = start.iter().map(|&i| twin(i)).collect();
+    let steps = [Step::BuildTime, Step::Containment, Step::Interleaving];
+    let from = |start: &[usize], texts: &mut Texts| {
+        let settings = Settings {
+            start: Some(start.to_vec()),
+            ..listed(&steps)
+        };
+        run(&snapshots, texts, &settings).order
+    };
+    let a = from(&start, &mut texts);
+    let b = from(&exchanged, &mut texts);
+    assert_ne!(a, b, "the ties follow the start");
+    assert_eq!(b, a.iter().map(|&i| twin(i)).collect::<Vec<_>>());
+}
+
+#[test]
+fn build_time_breaks_ties_by_the_start() {
+    let (snapshots, mut texts) = alike(8);
+    let start = vec![6, 2, 7, 0, 4, 1, 5, 3];
+    let settings = Settings {
+        start: Some(start.clone()),
+        ..listed(&[Step::BuildTime])
+    };
+    let sorted = run(&snapshots, &mut texts, &settings);
+    assert_eq!(sorted.order, start);
+    assert_eq!(sorted.phases[1].moves, 0, "counted against the start");
+}
+
+#[test]
+fn hints_bind_only_the_steps_after_them() {
+    let (mut snapshots, mut texts) = history(10, 40, 6, 30);
+    for s in &mut snapshots {
+        s.build_time = 0;
+    }
+    let hints_of = |order: &[usize]| -> Vec<u64> {
+        order
+            .iter()
+            .map(|&i| snapshots[i].order_hint.unwrap())
+            .collect()
+    };
+    // Hints first: their barriers hold through the searches.
+    let bound = run(
+        &snapshots,
+        &mut texts,
+        &listed(&[Step::Hints, Step::Containment, Step::Interleaving]),
+    );
+    let h = hints_of(&bound.order);
+    assert!(h.windows(2).all(|w| w[0] <= w[1]), "{h:?}");
+    assert_eq!(bound.phases.last().unwrap().tau, 0);
+    // Not listed: no barriers, whatever `order_hints` says.
+    let free = run(&snapshots, &mut texts, &listed(&[Step::Interleaving]));
+    let ignored = Settings {
+        order_hints: true,
+        ..listed(&[Step::Interleaving])
+    };
+    assert_eq!(run(&snapshots, &mut texts, &ignored).order, free.order);
+    // Listed after a search: that search ran free, then the placing.
+    let after = run(
+        &snapshots,
+        &mut texts,
+        &listed(&[Step::Interleaving, Step::Hints]),
+    );
+    assert_eq!(after.phases[1].moved, free.phases[1].moved);
+    assert_eq!(after.phases[2].phase, Phase::OrderHints);
+    assert!(after.phases[2].moves > 0);
+    // Not asserted: that this placing leaves every hint in order. From an
+    // order other than the dates', phase 2's packing can interleave two
+    // groups (here tau is -2); a property of phase 2, not of 0510.
+}
+
+#[test]
+fn bad_settings_are_refused() {
+    let (snapshots, mut texts) = alike(4);
+    let refused = |settings: Settings, texts: &mut Texts| {
+        matches!(
+            sort(&snapshots, texts, &LinesChars, &settings),
+            Err(Error::Settings(_))
+        )
+    };
+    for start in [vec![0, 1, 2], vec![0, 1, 2, 2], vec![0, 1, 2, 4]] {
+        let settings = Settings {
+            start: Some(start.clone()),
+            ..Settings::default()
+        };
+        assert!(refused(settings, &mut texts), "{start:?}");
+    }
+    let both = Settings {
+        skip: Skip {
+            interleaving: true,
+            ..Skip::default()
+        },
+        ..listed(&[Step::BuildTime])
+    };
+    assert!(refused(both, &mut texts));
+}
+
+#[test]
+fn score_edges_reports_the_edge_score() {
+    let (snapshots, mut texts) = history(28, 30, 5, 20);
+    let steps = [Step::BuildTime, Step::Interleaving];
+    let without = run(&snapshots, &mut texts, &listed(&steps));
+    assert!(without.phases.iter().all(|p| p.edge_score.is_none()));
+    let with = Settings {
+        score_edges: true,
+        ..listed(&steps)
+    };
+    let with = run(&snapshots, &mut texts, &with);
+    assert!(with.phases.iter().all(|p| p.edge_score.is_some()));
+    assert_eq!(with.order, without.order, "the graph only reports");
+}
