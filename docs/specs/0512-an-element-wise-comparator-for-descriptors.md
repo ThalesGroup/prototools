@@ -267,19 +267,21 @@ Once S1 is written, in `git-seriate-fdp/tests/`:
 
   Every other test of `seriation`, `git-seriate` and `git-seriate-fdp`
   passes unchanged: the default comparator and window are as before.
-- **Its cost on a real store** (seriate-tuto's pilot for R16, seed 0,
-  `settle --dry-run`, phase 3 alone after the dates, wall time):
+- **Its cost on a real store** (seriate-tuto's R16, ten seeds,
+  `settle --dry-run`, phase 3 alone after the dates, mean wall time per
+  run):
 
   | comparator, window | half 1 (489 snapshots) | half 2 (897) |
   |---|---:|---:|
-  | text, 30 days | 2.7 s | 28.6 s |
-  | elements, 30 days | 2.7 s | 29.0 s |
-  | elements, none | 39.5 s | 266.5 s |
-  | text, none | 43.3 s | 300.7 s |
+  | text, 30 days | 4.2 s | 31.4 s |
+  | elements, 30 days | 3.7 s | 31.7 s |
+  | elements, none | 41 s | 376 s |
+  | text, none | 49 s | 416 s |
 
   The parse costs nothing measurable: one read per version per file is
-  cheap next to the sort. Without the window the element comparator is
-  about 10 % faster than the text one. The window is the cost: every
-  pair of a file's instances compared, about ten times the time. No
-  version was unreadable. With neither option, the sort reproduces
-  `a830e6d1`'s order (seriate-tuto's acceptance).
+  cheap next to the sort. With the window, the two comparators take the
+  same time. Without it, the element comparator is about 10 % faster.
+  Dropping the window is the cost: every pair of a file's instances is
+  compared, about ten times the time. No version was unreadable. With
+  neither option, the sort reproduces `a830e6d1`'s order
+  (seriate-tuto's acceptance).
