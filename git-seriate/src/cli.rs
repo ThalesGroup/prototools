@@ -149,9 +149,9 @@ enum Command<E: Subcommand> {
         /// With --dry-run too.
         #[arg(long, value_name = "FILE")]
         order_out: Option<PathBuf>,
-        /// The comparator phase 3 directs pairs with: text (the default),
-        /// or another the front end offers, such as git seriate-fdp's
-        /// elements (spec 0512).
+        /// The comparator phase 3 directs pairs with, by name: the front
+        /// end's default (text for git seriate; elements for git
+        /// seriate-fdp, spec 0513), or another it offers (text).
         #[arg(long, value_name = "NAME")]
         comparator: Option<String>,
         /// Phase 3 compares two instances of a file only within this many
@@ -180,9 +180,9 @@ enum Command<E: Subcommand> {
         from: Option<PathBuf>,
         /// The snapshots' identities, oldest first.
         identities: Vec<String>,
-        /// The comparator phase 3 directs pairs with: text (the default),
-        /// or another the front end offers, such as git seriate-fdp's
-        /// elements (spec 0512).
+        /// The comparator phase 3 directs pairs with, by name: the front
+        /// end's default (text for git seriate; elements for git
+        /// seriate-fdp, spec 0513), or another it offers (text).
         #[arg(long, value_name = "NAME")]
         comparator: Option<String>,
         /// Phase 3 compares two instances of a file only within this many
