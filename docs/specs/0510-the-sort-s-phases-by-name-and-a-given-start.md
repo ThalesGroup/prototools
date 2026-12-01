@@ -299,6 +299,12 @@ In `seriation/src/tests.rs`, on the generator's corpora:
     result follows the start.
 6b. `an_empty_list_returns_the_start`: `phases: Some(vec![])` with a
     `start` returns `start`, with the starting order's report alone.
+6c. `a_given_start_is_the_same_run_as_salted_identities`: on five
+    undated corpora, the identities salted and sorted from their load
+    order, and the original identities started from that same order,
+    give the same order, snapshot for snapshot. Past loading, nothing
+    reads the load index (added after seriate-tuto's comparison of the
+    two, 0008 S49; checked first on 50 corpora).
 7. `build_time_breaks_ties_by_the_start`: equal build times keep the
    given order.
 8. `hints_bind_only_the_steps_after_them`: barriers hold after `Hints`,

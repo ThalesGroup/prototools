@@ -638,6 +638,44 @@ fn two_starts_two_tie_orders() {
     assert_eq!(b, a.iter().map(|&i| twin(i)).collect::<Vec<_>>());
 }
 
+/// Given the same starting order, salted identities and `start` give the
+/// same order, snapshot for snapshot: past loading, the sort reads no load
+/// index (spec 0510 test 6c). Five undated corpora: the property isn't
+/// statistical, and each run makes dozens of moves.
+#[test]
+fn a_given_start_is_the_same_run_as_salted_identities() {
+    for seed in 0..5u64 {
+        let (mut snapshots, mut texts) = history(3000 + seed, 40, 6, 30);
+        for s in &mut snapshots {
+            s.build_time = 0;
+        }
+        let mut rng = Rng(seed);
+        let salted: Vec<Snapshot> = snapshots
+            .iter()
+            .map(|s| Snapshot {
+                identity: format!("{:016x}-{}", rng.next(), s.identity),
+                ..s.clone()
+            })
+            .collect();
+        let steps = [Step::Containment, Step::Interleaving];
+        // From the load order of the salted identities.
+        let salted_run = run(&salted, &mut texts, &listed(&steps));
+        // That order, given as the start of the original identities.
+        let mut start: Vec<usize> = (0..salted.len()).collect();
+        start.sort_by(|&i, &j| salted[i].identity.cmp(&salted[j].identity));
+        let settings = Settings {
+            start: Some(start),
+            ..listed(&steps)
+        };
+        let started = run(&snapshots, &mut texts, &settings);
+        assert!(
+            salted_run.phases.iter().skip(1).any(|p| p.moves > 0),
+            "seed {seed}: the search must move something"
+        );
+        assert_eq!(started.order, salted_run.order, "seed {seed}");
+    }
+}
+
 #[test]
 fn build_time_breaks_ties_by_the_start() {
     let (snapshots, mut texts) = alike(8);
