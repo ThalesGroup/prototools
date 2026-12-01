@@ -115,4 +115,10 @@ agreement, all scored pairs / same-line pairs):
 
   Every other test of `git-seriate-fdp` passes unchanged, and the
   generic `git seriate`'s too (test 4).
-- **Seriate-tuto's acceptance (S3)** is theirs to run on the new build.
+- **Seriate-tuto's acceptance (S3) passes** at `a9ea2b94`, on S49's
+  seed 0, both halves (489 and 897 snapshots), the legacy phases:
+  - the new default reproduces the order kept for `--comparator
+    elements` at `1cfb0705`;
+  - `--comparator text` reproduces S49's order at `a830e6d1`.
+
+  Each reference was checked to come from its own build's binary.
