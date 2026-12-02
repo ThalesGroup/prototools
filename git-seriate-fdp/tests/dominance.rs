@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+//! The highs phase's dominance sources, end to end (spec 0517 test plan
+//! 7): snapshots holding build records, settled by `git seriate-fdp`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use git_seriate::format::Source;
+use git_seriate::store::{self, Item, NewSnapshot};
+
+/// The stock descriptor set's first file: one descriptor every snapshot
+/// holds, the same in each, so that containment says nothing.
+fn one_descriptor() -> Vec<u8> {
+    let set = prototext::EMBEDDED_DESCRIPTOR;
+    assert_eq!(set[0], 0x0a);
+    let (mut len, mut shift, mut pos) = (0usize, 0, 1);
+    loop {
+        let b = set[pos];
+        pos += 1;
+        len |= usize::from(b & 0x7f) << shift;
+        shift += 7;
+        if b < 0x80 {
+            break;
+        }
+    }
+    set[pos..pos + len].to_vec()
+}
+
+fn isolated(command: &mut Command, repo: &Path) {
+    let home = repo.parent().unwrap();
+    command
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("SSH_AUTH_SOCK");
+}
+
+fn run(binary: &str, repo: &Path, args: &[&str]) -> (bool, String) {
+    let mut command = Command::new(binary);
+    isolated(&mut command, repo);
+    let out = command.arg("-C").arg(repo).args(args).output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    isolated(&mut command, repo);
+    let out = command.arg("-C").arg(repo).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Snapshots `ids`, each a Go build whose `dep` lines are `deps`, a day
+/// apart in that order, holding the same descriptor.
+fn add(repo: &Path, snapshots: &[(&str, &[(&str, &str)])]) {
+    let r = gix::open(repo).unwrap();
+    for (i, (id, deps)) in snapshots.iter().enumerate() {
+        let deps: String = deps
+            .iter()
+            .map(|(p, v)| format!("- {{path: {p}, version: {v}}}\n"))
+            .collect();
+        let record: serde_yaml::Value =
+            serde_yaml::from_str(&format!("path: example.com/app\ndeps:\n{deps}")).unwrap();
+        store::add(
+            &r,
+            NewSnapshot {
+                source: Source {
+                    identity: id.to_string(),
+                    build_time: 1_700_000_000 + i as i64 * 86_400,
+                    order_hint: None,
+                    group: None,
+                    metadata: Vec::new(),
+                },
+                items: vec![Item {
+                    path: "a.pb".into(),
+                    bytes: one_descriptor(),
+                    record: Vec::new(),
+                    origin: None,
+                    registrant: None,
+                }],
+                rejected: Vec::new(),
+                record: Vec::new(),
+                builds: [("bin/app".to_string(), record)].into_iter().collect(),
+            },
+        )
+        .unwrap();
+    }
+}
+
+fn order(repo: &Path) -> Vec<String> {
+    git(repo, &["log", "--reverse", "--format=%s", "main/default"])
+        .lines()
+        .map(|s| s.trim_start_matches("Snapshot ").to_string())
+        .collect()
+}
+
+fn new_repo(root: &Path) -> PathBuf {
+    let repo = root.join("repo.git");
+    gix::init_bare(&repo).unwrap();
+    repo
+}
+
+#[test]
+fn settle_by_dep_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = new_repo(tmp.path());
+    add(
+        &repo,
+        &[
+            (
+                "r1",
+                &[("example.com/a", "v1.0.0"), ("example.com/b", "v1.0.0")],
+            ),
+            (
+                "r2",
+                &[("example.com/a", "v1.1.0"), ("example.com/b", "v1.0.0")],
+            ),
+            (
+                "r3",
+                &[
+                    ("example.com/a", "v1.1.0"),
+                    ("example.com/b", "v2.0.0-rc.1"),
+                ],
+            ),
+        ],
+    );
+    let start = tmp.path().join("start.txt");
+    std::fs::write(&start, "r3\nr2\nr1\n").unwrap();
+    let fdp = env!("CARGO_BIN_EXE_git-seriate-fdp");
+    let (ok, err) = run(
+        fdp,
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--phase",
+            "highs",
+            "--highs-sources",
+            "deps",
+            "--start",
+            start.to_str().unwrap(),
+            "--stats",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(order(&repo), ["r1", "r2", "r3"]);
+    // r1-r2 and r2-r3 one module each; r1-r3 two.
+    assert!(
+        err.contains("  dominance: arrows 3 (support 1: 2, 2 to 4: 1, 5 and more: 0)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("dominance states: 0 module(s) left out"),
+        "{err}"
+    );
+    let message = git(
+        &repo,
+        &["log", "-1", "--format=%B", "refs/seriate/histories/main"],
+    );
+    assert!(message.contains(", sources deps\n"), "{message}");
+}
+
+#[test]
+fn inputs_disagreeing_on_a_module_are_left_out() {
+    use git_seriate::format::{Block, Registrant};
+    use git_seriate::plugins::Dominance;
+    let record = |deps: &str| -> serde_yaml::Value {
+        serde_yaml::from_str(&format!("path: example.com/app\ndeps:\n{deps}")).unwrap()
+    };
+    let block = Block {
+        source: Source {
+            identity: "x".into(),
+            build_time: 0,
+            order_hint: None,
+            group: None,
+            metadata: Vec::new(),
+        },
+        contents: None,
+        evidence: Default::default(),
+        // Two copies pinning one module at two versions; one more.
+        pins: [
+            ("a.pb", "example.com/p@v1.0.0"),
+            ("b.pb", "example.com/p@v1.1.0"),
+            ("c.pb", "example.com/q@v0.3.0"),
+        ]
+        .into_iter()
+        .map(|(path, pin)| {
+            (
+                path.to_string(),
+                Registrant {
+                    by: "go:example.com/x".into(),
+                    module: None,
+                    pin: Some(pin.into()),
+                },
+            )
+        })
+        .collect(),
+        // Two inputs: module a at two versions, module b at one.
+        builds: [
+            (
+                "bin/one".to_string(),
+                record("- {path: example.com/a, version: v1.0.0}\n- {path: example.com/b, version: v2.0.0}\n"),
+            ),
+            ("bin/two".to_string(), record("- {path: example.com/a, version: v1.2.0}\n")),
+        ]
+        .into_iter()
+        .collect(),
+        rejected: Vec::new(),
+        record: Vec::new(),
+        canon_rules: Vec::new(),
+        renderer: Vec::new(),
+        reduced: false,
+    };
+    let states = git_seriate_fdp::GoDominance.states(&block);
+    assert_eq!(
+        states.deps.into_iter().collect::<Vec<_>>(),
+        [("example.com/b".to_string(), "v2.0.0".to_string())]
+    );
+    assert_eq!(
+        states.pins.into_iter().collect::<Vec<_>>(),
+        [("example.com/q".to_string(), "v0.3.0".to_string())]
+    );
+    assert_eq!(states.left_out, 2);
+}

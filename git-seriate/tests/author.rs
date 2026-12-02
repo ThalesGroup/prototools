@@ -72,6 +72,7 @@ fn settle(repo: &gix::Repository) {
                 item_paths: &pattern,
                 comparator: &seriation::LinesChars,
                 legacy: None,
+                dominance: None,
             },
             verify_canon: false,
             start: None,

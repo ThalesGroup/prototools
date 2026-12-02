@@ -65,6 +65,29 @@ pub trait LegacyReader {
     fn read(&self, message: &str) -> Option<crate::format::Block>;
 }
 
+/// A front end's dominance states (spec 0517 S13): what a snapshot's block
+/// says of the versions of the modules it was built with, and their order.
+/// git-seriate ranks the versions; `seriation` only compares the ranks.
+pub trait Dominance {
+    /// The block's states, per source: module -> version, each module once.
+    fn states(&self, block: &crate::format::Block) -> BlockStates;
+    /// Two versions of one module, in order; `None` when either isn't a
+    /// version this order knows.
+    fn compare(&self, a: &str, b: &str) -> Option<std::cmp::Ordering>;
+}
+
+/// A block's dominance states, per source (spec 0517 S1, S8).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockStates {
+    /// From its inputs' `dep` lines.
+    pub deps: std::collections::BTreeMap<String, String>,
+    /// From its copies' pins.
+    pub pins: std::collections::BTreeMap<String, String>,
+    /// Modules left out because two of the block's inputs, or two of its
+    /// copies, give them different versions.
+    pub left_out: usize,
+}
+
 /// Stores items as they are.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AsIs;

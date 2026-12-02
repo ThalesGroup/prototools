@@ -156,7 +156,7 @@ fn settle_highs_records_and_reports() {
     );
     assert!(message.contains("sort phases: highs\n"), "{message}");
     assert!(
-        message.contains("sort highs: limit 10 s, cap 8, producers off\n"),
+        message.contains("sort highs: limit 10 s, cap 8, producers off, sources containment\n"),
         "{message}"
     );
     // The order file: a comment line before each snapshot, and it reads
@@ -285,4 +285,39 @@ fn producer_definitions() {
     let mut none = BTreeMap::new();
     none.insert("x".to_string(), serde_yaml::Value::String("none".into()));
     assert!(Producer::Main.of(&none).is_empty());
+}
+
+#[test]
+fn git_seriate_refuses_dominance_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = new_repo(tmp.path());
+    add(&repo, &["s0", "s1"]);
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--phase",
+            "highs",
+            "--highs-sources",
+            "containment,deps",
+        ],
+    );
+    assert!(!ok);
+    assert!(err.contains("reads no build info or pins"), "{err}");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--phase",
+            "highs",
+            "--highs-sources",
+            "deps,deps",
+        ],
+    );
+    assert!(!ok);
+    assert!(err.contains("deps twice"), "{err}");
 }

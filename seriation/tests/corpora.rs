@@ -50,6 +50,7 @@ fn input(corpus: &Corpus) -> (Vec<Snapshot>, Texts) {
                 order_hint: s.order_hint,
                 items,
                 producers: Vec::new(),
+                states: Default::default(),
             }
         })
         .collect();

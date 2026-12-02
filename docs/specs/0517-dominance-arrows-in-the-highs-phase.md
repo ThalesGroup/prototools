@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0517 — dominance arrows in the highs phase: the `dep` lines, and 0509's pins
 
-Status: draft
+Status: implemented
+Implemented in: 2026-12-02
 App: seriation, git-seriate, git-seriate-fdp
 Refs: docs/specs/0516-the-exact-phase-and-highs-linked-always.md (the
         phase this adds sources to: its arrows, units, UI, order, report),
@@ -266,4 +267,27 @@ defined and measured it, and 0509's pins as an option.
 
 ## Measured outcome
 
-Filled in at implementation.
+2026-12-02, on the development VM (shared host).
+
+- **Tests 1 to 8 pass:**
+  - `seriation/src/tests.rs`: `dominance_verdicts`,
+    `dominance_wins_a_contradiction` (also 3b: the contradiction's
+    support class and the files it overruled),
+    `a_dominance_cycle_is_broken_in_stage_1`,
+    `hint_order_overrules_dominance`, `sources_select`,
+    `producers_cut_containment_only`, and
+    `pins_and_deps_disagreeing_on_a_module_are_left_out`;
+  - `gobuild::tests::dep_states_from_a_record` (test 5, the record);
+  - git-seriate-fdp's `tests/dominance.rs` (test 5, two inputs and two
+    copies disagreeing; test 7, `settle --highs-sources deps` end to
+    end);
+  - git-seriate's `git_seriate_refuses_dominance_sources`;
+  - `scripts/check`, `--nix` and `--release` (test 8).
+- **As built:**
+  - the merged dominance arrows of `deps` and `pins` are one source in
+    the report. Arrows aren't counted per dominance source, since the
+    two maps merge per snapshot before any verdict (S8);
+  - the modules a snapshot's own inputs or copies disagree on (S1, S8)
+    are counted by git-seriate, in `--stats`' line "dominance states";
+  - those between the two sources, by `seriation`.
+- **Test 9** waits for seriate-tuto.

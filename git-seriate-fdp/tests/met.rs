@@ -89,6 +89,7 @@ fn settle(r: &gix::Repository, kit: &Kit) -> Result<history::Settled, git_seriat
                 item_paths: &pattern,
                 comparator: kit.comparator.as_ref(),
                 legacy: None,
+                dominance: None,
             },
             verify_canon: false,
             start: None,

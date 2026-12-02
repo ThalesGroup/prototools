@@ -120,6 +120,7 @@ fn settle(repo: &gix::Repository, renderer: &Counting, dry_run: bool, verify: bo
                 item_paths: &pattern,
                 comparator: &seriation::LinesChars,
                 legacy: None,
+                dominance: None,
             },
             verify_canon: verify,
             start: None,

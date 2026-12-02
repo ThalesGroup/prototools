@@ -29,6 +29,8 @@ pub(crate) struct Snap {
     pub(crate) hint: Option<u64>,
     /// Its producers (spec 0516 S6).
     pub(crate) producers: Vec<String>,
+    /// Its dominance states (spec 0517 S12).
+    pub(crate) states: crate::States,
 }
 
 pub(crate) struct File {
@@ -121,6 +123,7 @@ impl SortState {
                     .order_hint
                     .filter(|_| revealed(&snapshot.identity, reveal_percent)),
                 producers: snapshot.producers.clone(),
+                states: snapshot.states.clone(),
             });
         }
         let n = snaps.len() as u32;

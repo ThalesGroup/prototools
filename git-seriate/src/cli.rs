@@ -28,6 +28,9 @@ pub struct Kit {
     /// S6).
     pub comparators: Vec<Box<dyn seriation::Comparator>>,
     pub legacy: Option<Box<dyn LegacyReader>>,
+    /// The highs phase's dominance sources (spec 0517 S13); `None` when the
+    /// front end has none.
+    pub dominance: Option<Box<dyn crate::plugins::Dominance>>,
     /// The item pattern when the repository sets no `seriate.itemPattern`;
     /// every path when `None`.
     pub item_pattern: Option<String>,
@@ -46,6 +49,7 @@ impl Kit {
             comparator: Box::new(seriation::LinesChars),
             comparators: Vec::new(),
             legacy: None,
+            dominance: None,
             item_pattern: None,
             verbose: false,
         }
@@ -161,6 +165,13 @@ enum Command<E: Subcommand> {
         /// default.
         #[arg(long, value_name = "DEFINITION", value_parser = ["main", "main-major", "path"])]
         separate_producers: Option<String>,
+        /// The highs phase's sources of arrows, a comma list (spec 0517):
+        /// containment (the files), deps (dominance over the dep lines of
+        /// the build info), pins (dominance over the copies' pins). deps and
+        /// pins need a front end that reads them (git seriate-fdp).
+        /// containment by default.
+        #[arg(long, value_name = "LIST")]
+        highs_sources: Option<String>,
         /// Start the sort from this order instead of the identities' byte
         /// order: the identities, oldest first, one per line; blank lines
         /// and lines beginning with # ignored. It must name every snapshot
@@ -484,6 +495,35 @@ fn parse_window(arg: Option<&str>) -> Result<std::time::Duration, Error> {
     }
 }
 
+/// `--highs-sources`'s list (spec 0517 S10): each of containment, deps and
+/// pins at most once, at least one.
+fn parse_sources(list: &str) -> Result<seriation::Sources, Error> {
+    let mut s = seriation::Sources {
+        containment: false,
+        deps: false,
+        pins: false,
+    };
+    for name in list.split(',').map(str::trim) {
+        let slot = match name {
+            "containment" => &mut s.containment,
+            "deps" => &mut s.deps,
+            "pins" => &mut s.pins,
+            other => {
+                return Err(Error::Refused(format!(
+                    "--highs-sources {list}: {other:?} is none of containment, deps, pins"
+                )))
+            }
+        };
+        if *slot {
+            return Err(Error::Refused(format!(
+                "--highs-sources {list}: {name} twice"
+            )));
+        }
+        *slot = true;
+    }
+    Ok(s)
+}
+
 /// `add --builds`'s file (spec 0516 S11): a YAML map from each origin to
 /// its build record, as a block's `builds` key holds it, checked as a block
 /// read back is: a map, keyed by text.
@@ -617,6 +657,18 @@ fn sort_stats(report: &crate::history::Report) -> String {
             report.builds_recorded, report.builds_lacking
         );
     }
+    if report
+        .phases
+        .iter()
+        .any(|p| p.exact.as_ref().is_some_and(|x| x.dominance.is_some()))
+    {
+        let _ = writeln!(
+            out,
+            "dominance states: {} module(s) left out where a snapshot's inputs or copies \
+             disagree (spec 0517 S1, S8)",
+            report.states_left_out
+        );
+    }
     for p in &report.phases {
         let phase = match p.phase {
             // The starting order, when the run isn't the legacy one: a
@@ -720,6 +772,49 @@ fn exact_stats(out: &mut String, x: &seriation::ExactReport) {
         x.unit_pairs_both_ways,
         x.block_verdicts_against
     );
+    if x.exact_time_by_stage[0] > std::time::Duration::ZERO || x.dominance.is_some() {
+        let _ = writeln!(
+            out,
+            "  exact search by stage: {:.1} s dominance, {:.1} s with containment",
+            x.exact_time_by_stage[0].as_secs_f64(),
+            x.exact_time_by_stage[1].as_secs_f64()
+        );
+    }
+    if let Some(d) = &x.dominance {
+        let _ = writeln!(
+            out,
+            "  dominance: arrows {} (support 1: {}, 2 to 4: {}, 5 and more: {}), dropped {} ({} against \
+             the hint order); pairs both ways: {} of snapshots, {} of units",
+            d.built,
+            d.by_support[0],
+            d.by_support[1],
+            d.by_support[2],
+            d.dropped,
+            d.dropped_against_hints,
+            d.pairs_both_ways,
+            d.unit_pairs_both_ways
+        );
+        let _ = writeln!(
+            out,
+            "  dominance and containment: {} agree, {} contradict, {} dominance alone; \
+             contradictions by support: 1: {} ({} files overruled), 2 to 4: {} ({}), 5 and more: {} ({})",
+            d.agree,
+            d.contradict,
+            d.only_dominance,
+            d.contradictions_by_support[0],
+            d.files_overruled_by_support[0],
+            d.contradictions_by_support[1],
+            d.files_overruled_by_support[1],
+            d.contradictions_by_support[2],
+            d.files_overruled_by_support[2]
+        );
+        let _ = writeln!(
+            out,
+            "  dominance: {} snapshot pair(s) between different producers; {} snapshot(s) with no \
+             module; {} module(s) left out where deps and pins disagree",
+            d.between_producers, d.snapshots_without_modules, d.left_out_between_sources
+        );
+    }
     if let Some(p) = &x.producers {
         let _ = writeln!(
             out,
@@ -731,7 +826,8 @@ fn exact_stats(out: &mut String, x: &seriation::ExactReport) {
     for (i, c) in x.components.iter().enumerate() {
         let _ = writeln!(
             out,
-            "  component {i}: {} snapshot(s), {} unit(s), {} arrow(s), {:?}, rule {:?}, {} dropped, {:.1} s",
+            "  component {i}, stage {}: {} snapshot(s), {} unit(s), {} arrow(s), {:?}, rule {:?}, {} dropped, {:.1} s",
+            c.stage,
             c.snapshots,
             c.units,
             c.arrows,
@@ -921,6 +1017,7 @@ fn dispatch<E: Subcommand>(
                 item_paths: &item_paths,
                 comparator,
                 legacy: kit.legacy.as_deref(),
+                dominance: kit.dominance.as_deref(),
             };
             let settings = seriation::Settings {
                 window,
@@ -964,6 +1061,7 @@ fn dispatch<E: Subcommand>(
             highs_limit,
             highs_cap,
             separate_producers,
+            highs_sources,
             start,
             order_out,
             comparator,
@@ -983,6 +1081,17 @@ fn dispatch<E: Subcommand>(
                 None => defaults.exact_limit,
             };
             let producer = separate_producers.as_deref().map(history::Producer::parse);
+            let sources = match highs_sources.as_deref() {
+                None => defaults.sources,
+                Some(list) => parse_sources(list)?,
+            };
+            if (sources.deps || sources.pins) && kit.dominance.is_none() {
+                return Err(Error::Refused(
+                    "--highs-sources deps or pins: this front end reads no build info or pins; \
+                     git seriate-fdp does (spec 0517 S13)"
+                        .into(),
+                ));
+            }
             let cutoff = match (cutoff, no_cutoff) {
                 (_, true) => Cutoff::Off,
                 (Some(date), _) => Cutoff::At(parse_date(&date)?),
@@ -1018,6 +1127,7 @@ fn dispatch<E: Subcommand>(
                     exact_limit,
                     exact_cap: highs_cap.unwrap_or(defaults.exact_cap),
                     separate_producers: producer.is_some(),
+                    sources,
                     ..seriation::Settings::default()
                 },
                 producer,
@@ -1027,6 +1137,7 @@ fn dispatch<E: Subcommand>(
                     item_paths: &item_paths,
                     comparator,
                     legacy: kit.legacy.as_deref(),
+                    dominance: kit.dominance.as_deref(),
                 },
                 verify_canon,
                 verbose: kit.verbose,
@@ -1128,6 +1239,7 @@ fn dispatch<E: Subcommand>(
                         item_paths: &item_paths,
                         comparator: kit.comparator.as_ref(),
                         legacy: kit.legacy.as_deref(),
+                        dominance: kit.dominance.as_deref(),
                     },
                 },
             )?;

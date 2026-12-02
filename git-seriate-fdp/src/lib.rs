@@ -164,6 +164,59 @@ pub fn wire_of_stored(stored: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The highs phase's dominance states for Go (spec 0517 S13): the `dep`
+/// lines of each input's build record, and the copies' pins, compared in
+/// Go's order (0509 S6).
+pub struct GoDominance;
+
+impl git_seriate::plugins::Dominance for GoDominance {
+    fn states(&self, block: &git_seriate::format::Block) -> git_seriate::plugins::BlockStates {
+        let mut out = git_seriate::plugins::BlockStates::default();
+        // A module two inputs, or two copies, give at different versions is
+        // left out (S1, S8).
+        let merge = |pairs: Vec<(String, String)>, left_out: &mut usize| {
+            let mut map: std::collections::BTreeMap<String, Option<String>> = Default::default();
+            for (module, version) in pairs {
+                match map.get(&module) {
+                    None => {
+                        map.insert(module, Some(version));
+                    }
+                    Some(Some(v))
+                        if gobuild::compare_versions(v, &version)
+                            != Some(std::cmp::Ordering::Equal) =>
+                    {
+                        *left_out += 1;
+                        map.insert(module, None);
+                    }
+                    Some(_) => {}
+                }
+            }
+            map.into_iter().filter_map(|(m, v)| Some((m, v?))).collect()
+        };
+        let deps = block
+            .builds
+            .values()
+            .flat_map(gobuild::dep_states)
+            .collect();
+        out.deps = merge(deps, &mut out.left_out);
+        let pins = block
+            .pins
+            .values()
+            .filter_map(|r| {
+                let (module, version) = r.pin.as_deref()?.rsplit_once('@')?;
+                gobuild::compare_versions(version, version)?;
+                Some((module.to_string(), version.to_string()))
+            })
+            .collect();
+        out.pins = merge(pins, &mut out.left_out);
+        out
+    }
+
+    fn compare(&self, a: &str, b: &str) -> Option<std::cmp::Ordering> {
+        gobuild::compare_versions(a, b)
+    }
+}
+
 /// The plugins for a repository of descriptors.
 pub fn kit(repo: &gix::Repository) -> Result<Kit, Error> {
     Ok(Kit {
@@ -174,6 +227,7 @@ pub fn kit(repo: &gix::Repository) -> Result<Kit, Error> {
         comparator: Box::new(elements::ByElements::new()),
         comparators: vec![Box::new(seriation::LinesChars)],
         legacy: None,
+        dominance: Some(Box::new(GoDominance)),
         item_pattern: Some("*.pb".into()),
         verbose: false,
     })

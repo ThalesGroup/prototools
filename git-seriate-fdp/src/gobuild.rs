@@ -345,6 +345,30 @@ fn main_pin(info: &BuildInfo) -> Option<String> {
     }
 }
 
+/// A build record's `dep` states (spec 0517 S1), as `record` writes it:
+/// each `deps` entry keyed by its distribution, the replacement's
+/// right-hand side when there is one; a directory replacement, and a
+/// version Go's order doesn't know (`(devel)`), left out. `none` and
+/// anything unexpected give none.
+pub fn dep_states(record: &serde_yaml::Value) -> Vec<(String, String)> {
+    let text = |v: &serde_yaml::Value, key: &str| v.get(key)?.as_str().map(str::to_string);
+    let Some(deps) = record.get("deps").and_then(serde_yaml::Value::as_sequence) else {
+        return Vec::new();
+    };
+    deps.iter()
+        .filter_map(|dep| {
+            let (path, version) = match dep.get("replace") {
+                Some(r) => (text(r, "path")?, text(r, "version").unwrap_or_default()),
+                None => (text(dep, "path")?, text(dep, "version")?),
+            };
+            if is_directory(&path) || compare_versions(&version, &version).is_none() {
+                return None;
+            }
+            Some((path, version))
+        })
+        .collect()
+}
+
 /// Two versions of one Go distribution in Go's order (spec 0509 S6):
 /// semver precedence, a pseudo-version being the pre-release it is, build
 /// metadata (`+incompatible`) ignored. `None` when either isn't a version
@@ -597,5 +621,27 @@ mod tests {
         // A revision is no version.
         assert_eq!(compare_versions("0123abcd", "v1.0.0"), None);
         assert_eq!(compare_versions("v1.2", "v1.2.0"), None);
+    }
+
+    /// Spec 0517 S1: a record's `dep` states.
+    #[test]
+    fn dep_states_from_a_record() {
+        let record: serde_yaml::Value = serde_yaml::from_str(
+            "path: example.com/app\n\
+             deps:\n\
+             - {path: example.com/a, version: v1.2.0}\n\
+             - {path: example.com/b, version: v0.1.0, replace: {path: example.com/fork, version: v0.2.0}}\n\
+             - {path: example.com/c, version: v1.0.0, replace: {path: ../local, version: ''}}\n\
+             - {path: example.com/d, version: (devel)}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            dep_states(&record),
+            [
+                ("example.com/a".to_string(), "v1.2.0".to_string()),
+                ("example.com/fork".to_string(), "v0.2.0".to_string()),
+            ]
+        );
+        assert!(dep_states(&serde_yaml::Value::String("none".into())).is_empty());
     }
 }

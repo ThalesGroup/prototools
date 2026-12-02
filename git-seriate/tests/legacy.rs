@@ -117,6 +117,7 @@ fn options<'a>(item_paths: &'a Pattern, legacy: &'a Old) -> Options<'a> {
             item_paths,
             comparator: &seriation::LinesChars,
             legacy: Some(legacy),
+            dominance: None,
         },
         verify_canon: false,
         start: None,

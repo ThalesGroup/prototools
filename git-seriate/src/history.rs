@@ -41,6 +41,8 @@ pub struct Plugins<'a> {
     pub comparator: &'a dyn seriation::Comparator,
     /// Reads older blocks; `None` for none.
     pub legacy: Option<&'a dyn crate::plugins::LegacyReader>,
+    /// The highs phase's dominance states (spec 0517 S13); `None` for none.
+    pub dominance: Option<&'a dyn crate::plugins::Dominance>,
 }
 
 /// What to settle, and how.
@@ -195,11 +197,21 @@ fn sort_marks(
         .as_ref()
         .is_some_and(|steps| steps.contains(&seriation::Step::Exact))
     {
+        let s = sort.sources;
+        let sources: Vec<&str> = [
+            (s.containment, "containment"),
+            (s.deps, "deps"),
+            (s.pins, "pins"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
         lines.push(format!(
-            "sort highs: limit {} s, cap {}, producers {}",
+            "sort highs: limit {} s, cap {}, producers {}, sources {}",
             sort.exact_limit.as_secs_f64(),
             sort.exact_cap,
-            producer.map_or("off", Producer::name)
+            producer.map_or("off", Producer::name),
+            sources.join(",")
         ));
     }
     lines
@@ -274,6 +286,63 @@ pub struct Report {
     /// 0514 S6), and those with a Go copy (a `go:` registrant) but none.
     pub builds_recorded: usize,
     pub builds_lacking: usize,
+    /// The highs phase's dominance sources: modules left out of a snapshot
+    /// because two of its inputs or copies give them different versions
+    /// (spec 0517 S1, S8).
+    pub states_left_out: usize,
+}
+
+/// Each snapshot's dominance states (spec 0517 S12, S13), from its block:
+/// the modules numbered across all the snapshots, each module's versions
+/// ranked in the front end's order, equal versions one rank, and a version
+/// the order doesn't know left out. Returns the modules the front end left
+/// out.
+fn attach_states(
+    snapshots: &mut [seriation::Snapshot],
+    inputs: &[SortInput],
+    dominance: &dyn crate::plugins::Dominance,
+) -> usize {
+    let states: Vec<crate::plugins::BlockStates> =
+        inputs.iter().map(|i| dominance.states(&i.block)).collect();
+    let mut versions: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for s in &states {
+        for (module, version) in s.deps.iter().chain(&s.pins) {
+            versions.entry(module).or_default().push(version);
+        }
+    }
+    let mut ids: HashMap<&str, u32> = HashMap::new();
+    let mut ranks: HashMap<(&str, &str), u32> = HashMap::new();
+    for (id, (module, mut vs)) in versions.into_iter().enumerate() {
+        ids.insert(module, id as u32);
+        vs.sort_unstable();
+        vs.dedup();
+        vs.retain(|v| dominance.compare(v, v).is_some());
+        vs.sort_by(|a, b| dominance.compare(a, b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut rank = 0u32;
+        for (i, v) in vs.iter().enumerate() {
+            if i > 0 && dominance.compare(vs[i - 1], v) != Some(std::cmp::Ordering::Equal) {
+                rank += 1;
+            }
+            ranks.insert((module, v), rank);
+        }
+    }
+    let ranked = |map: &BTreeMap<String, String>| -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = map
+            .iter()
+            .filter_map(|(m, v)| Some((ids[m.as_str()], *ranks.get(&(m.as_str(), v.as_str()))?)))
+            .collect();
+        out.sort_unstable();
+        out
+    };
+    let mut left_out = 0;
+    for (snapshot, s) in snapshots.iter_mut().zip(&states) {
+        snapshot.states = seriation::States {
+            deps: ranked(&s.deps),
+            pins: ranked(&s.pins),
+        };
+        left_out += s.left_out;
+    }
+    left_out
 }
 
 // ── The walk ──────────────────────────────────────────────────────────────────
@@ -463,10 +532,21 @@ fn settle_with(
         inputs.push(sort_input_from_branch(repo, l)?);
     }
     let mut versions = Versions::new(&target, &options.plugins);
-    let snapshots: Vec<seriation::Snapshot> = inputs
+    let mut snapshots: Vec<seriation::Snapshot> = inputs
         .iter()
         .map(|input| versions.snapshot(input, options.producer))
         .collect::<Result<_, _>>()?;
+    let sources = options.sort.sources;
+    if sources.deps || sources.pins {
+        let dominance = options.plugins.dominance.ok_or_else(|| {
+            Error::Refused(
+                "--highs-sources deps or pins: this front end reads no build info or pins \
+                 (spec 0517 S13)"
+                    .into(),
+            )
+        })?;
+        report.states_left_out = attach_states(&mut snapshots, &inputs, dominance);
+    }
     if options.verify_canon {
         for input in &inputs {
             for (path, claimed) in &input.claimed {
@@ -1340,6 +1420,7 @@ fn copy_plugins<'a>(p: &Plugins<'a>) -> Plugins<'a> {
         item_paths: p.item_paths,
         comparator: p.comparator,
         legacy: p.legacy,
+        dominance: p.dominance,
     }
 }
 
@@ -2152,6 +2233,7 @@ impl<'a, 'r> Versions<'a, 'r> {
             order_hint: s.order_hint,
             items,
             producers: producer.map_or_else(Vec::new, |p| p.of(&input.block.builds)),
+            states: Default::default(),
         })
     }
 

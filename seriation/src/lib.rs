@@ -56,6 +56,39 @@ pub struct Snapshot {
     /// compared: two snapshots have different producers when both sets are
     /// non-empty and disjoint.
     pub producers: Vec<String>,
+    /// Its dominance states (spec 0517 S12), compared only, never parsed.
+    pub states: States,
+}
+
+/// A snapshot's dominance states (spec 0517 S12): per source, `(module,
+/// rank)` pairs, sorted by module, each module once. The caller numbers
+/// the modules, one numbering for both sources, and ranks each module's
+/// versions in its order, equal versions one rank.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct States {
+    /// From its `dep` lines.
+    pub deps: Vec<(u32, u32)>,
+    /// From its copies' pins.
+    pub pins: Vec<(u32, u32)>,
+}
+
+/// The exact phase's sources of arrows (spec 0517 S10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sources {
+    pub containment: bool,
+    pub deps: bool,
+    pub pins: bool,
+}
+
+impl Default for Sources {
+    /// Containment alone, 0516's phase, until 0517's acceptance is read.
+    fn default() -> Self {
+        Sources {
+            containment: true,
+            deps: false,
+            pins: false,
+        }
+    }
 }
 
 /// Where the sort gets a version's bytes, to compare two versions of a file.
@@ -137,6 +170,8 @@ pub struct Settings {
     /// The exact phase builds no arrow between snapshots of different
     /// producers (P). Off.
     pub separate_producers: bool,
+    /// The exact phase's sources of arrows (spec 0517 S10). Containment.
+    pub sources: Sources,
 }
 
 /// A phase that can be listed in [`Settings::phases`]. Loading isn't one:
@@ -173,6 +208,7 @@ impl Default for Settings {
             exact_limit: Duration::from_secs(120),
             exact_cap: 64,
             separate_producers: false,
+            sources: Sources::default(),
         }
     }
 }
@@ -255,8 +291,12 @@ pub struct ExactReport {
     pub block_verdicts_against: u64,
     /// With `separate_producers` only: what separating producers did.
     pub producers: Option<ProducerCounts>,
-    /// The time spent in the exact search, all components.
+    /// With a dominance source only (spec 0517 S9).
+    pub dominance: Option<DominanceCounts>,
+    /// The time spent in the exact search, all components, and per stage
+    /// (1: dominance, 2: with containment).
     pub exact_time: Duration,
+    pub exact_time_by_stage: [Duration; 2],
     pub components: Vec<ComponentReport>,
 }
 
@@ -270,9 +310,44 @@ pub struct ProducerCounts {
     pub snapshots_without: usize,
 }
 
-/// One component with a cycle: sizes, outcome, rule, and time.
+/// What the dominance sources did (spec 0517 S9). Counts of unit arrows
+/// unless said otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DominanceCounts {
+    /// The dominance arrows built, and dropped in stage 1; of those, the
+    /// ones against the hint order.
+    pub built: usize,
+    pub dropped: usize,
+    pub dropped_against_hints: usize,
+    /// Pairs of snapshots whose modules disagree, and of units.
+    pub pairs_both_ways: u64,
+    pub unit_pairs_both_ways: u64,
+    /// After stage 1: containment arrows agreeing with a surviving
+    /// dominance arrow, contradicting one, and dominance arrows with no
+    /// containment arrow beside.
+    pub agree: usize,
+    pub contradict: usize,
+    pub only_dominance: usize,
+    /// The weak fixed arrows: dominance arrows by support (1, 2 to 4, 5
+    /// and more); contradictions likewise, with the containment files they
+    /// overruled.
+    pub by_support: [usize; 3],
+    pub contradictions_by_support: [usize; 3],
+    pub files_overruled_by_support: [u64; 3],
+    /// Snapshot pairs with a dominance verdict between different producers
+    /// (when known): a count, never cut.
+    pub between_producers: u64,
+    /// Snapshots with no module; modules left out of a snapshot because
+    /// its two sources give them at different versions.
+    pub snapshots_without_modules: usize,
+    pub left_out_between_sources: usize,
+}
+
+/// One component with a cycle: its stage, sizes, outcome, rule, and time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentReport {
+    /// 1: the dominance arrows alone; 2: with containment (spec 0517 S6).
+    pub stage: u8,
     pub snapshots: usize,
     pub units: usize,
     /// The droppable arrows inside it.

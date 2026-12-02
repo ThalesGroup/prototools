@@ -74,6 +74,7 @@ fn history(seed: u64, n: usize, files: u32, revisions: u64) -> (Vec<Snapshot>, T
                 order_hint: Some(r),
                 items,
                 producers: Vec::new(),
+                states: Default::default(),
             }
         })
         .collect();
@@ -259,6 +260,7 @@ fn bad_inputs_are_refused() {
         order_hint: None,
         items,
         producers: Vec::new(),
+        states: Default::default(),
     };
     let mut none = Texts(HashMap::new());
     let refused = |snapshots: &[Snapshot], settings: &Settings, none: &mut Texts| {
@@ -325,6 +327,7 @@ fn versions_out_of_the_window_are_not_fetched() {
         order_hint: None,
         items,
         producers: Vec::new(),
+        states: Default::default(),
     };
     let snapshots = [
         snapshot("a", 0, vec![(0, 0)]),
@@ -377,6 +380,7 @@ fn xyz(ids: [&str; 3]) -> (Vec<Snapshot>, Texts) {
         order_hint: None,
         items: vec![(0, version)],
         producers: Vec::new(),
+        states: Default::default(),
     };
     let snapshots = vec![
         snapshot(ids[0], 0),
@@ -577,6 +581,7 @@ fn alike(n: usize) -> (Vec<Snapshot>, Texts) {
             order_hint: None,
             items: vec![(0, 0)],
             producers: Vec::new(),
+            states: Default::default(),
         })
         .collect();
     (snapshots, Texts(HashMap::from([((0, 0), b"x\n".to_vec())])))
@@ -897,6 +902,7 @@ fn exact_snap(id: &str, items: &[(FileId, VersionId)], producers: &[&str]) -> Sn
         order_hint: None,
         items: items.to_vec(),
         producers: producers.iter().map(|p| p.to_string()).collect(),
+        states: Default::default(),
     }
 }
 
@@ -1124,4 +1130,177 @@ fn exact_put_back_rule() {
     ];
     assert_eq!(crate::exact::put_back_rule(&arrows, &[0, 1, 2]), vec![1]);
     assert_eq!(crate::exact::put_back_rule(&arrows, &[0, 2, 1]), vec![2]);
+}
+
+// Spec 0517: dominance arrows in the exact phase.
+
+fn dom_snap(id: &str, items: &[(FileId, VersionId)], deps: &[(u32, u32)]) -> Snapshot {
+    Snapshot {
+        states: States {
+            deps: deps.to_vec(),
+            pins: Vec::new(),
+        },
+        ..exact_snap(id, items, &[])
+    }
+}
+
+fn with_sources(start: Vec<usize>, containment: bool, deps: bool) -> Settings {
+    Settings {
+        sources: Sources {
+            containment,
+            deps,
+            pins: false,
+        },
+        ..exact_settings(start)
+    }
+}
+
+#[test]
+fn dominance_verdicts() {
+    // a -> b on one module of two; a and c equal; d and e disagree.
+    let snapshots = [
+        dom_snap("a", &[], &[(0, 0), (1, 0)]),
+        dom_snap("b", &[], &[(0, 1), (1, 0)]),
+        dom_snap("c", &[], &[(0, 0)]),
+        dom_snap("d", &[], &[(2, 2), (3, 0)]),
+        dom_snap("e", &[], &[(2, 1), (3, 1)]),
+    ];
+    let mut texts = growing(&[], 0);
+    let (order, report) = exact_run(
+        &snapshots,
+        &mut texts,
+        with_sources(vec![1, 0, 2, 3, 4], false, true),
+    );
+    let d = report.dominance.unwrap();
+    // a-b, and c-b (c's module 0 older than b's): two arrows of support 1.
+    assert_eq!((d.built, d.by_support), (2, [2, 0, 0]));
+    assert_eq!(d.pairs_both_ways, 1);
+    let pos = |id: &str| order.iter().position(|o| o == id).unwrap();
+    assert!(pos("a") < pos("b") && pos("c") < pos("b"), "{order:?}");
+    // d and e: no arrow, so the incoming order stands.
+    assert!(pos("d") < pos("e"), "{order:?}");
+}
+
+#[test]
+fn dominance_wins_a_contradiction() {
+    // Containment, three files: b before a. Dominance, one module: a
+    // before b. Dominance is fixed; containment's arrow drops.
+    let snapshots = [
+        dom_snap("a", &[(0, 1), (1, 1), (2, 1)], &[(0, 0)]),
+        dom_snap("b", &[(0, 0), (1, 0), (2, 0)], &[(0, 1)]),
+    ];
+    let mut texts = growing(&[0, 1, 2], 2);
+    let (order, report) = exact_run(&snapshots, &mut texts, with_sources(vec![1, 0], true, true));
+    assert_eq!(order, ["a", "b"]);
+    let d = report.dominance.unwrap();
+    assert_eq!((d.contradict, d.agree), (1, 0));
+    assert_eq!(d.contradictions_by_support, [1, 0, 0]);
+    assert_eq!(d.files_overruled_by_support, [3, 0, 0]);
+    assert_eq!(report.dropped, 1);
+    assert_eq!(report.components[0].stage, 2);
+}
+
+#[test]
+fn a_dominance_cycle_is_broken_in_stage_1() {
+    // a -> b (2 modules), b -> c (2), c -> a (1): the unique minimum drops
+    // c -> a, in stage 1.
+    let snapshots = [
+        dom_snap("a", &[], &[(0, 0), (2, 1), (3, 0)]),
+        dom_snap("b", &[], &[(0, 1), (1, 0), (3, 1), (4, 0)]),
+        dom_snap("c", &[], &[(1, 1), (2, 0), (4, 1)]),
+    ];
+    let mut texts = growing(&[], 0);
+    let (order, report) = exact_run(
+        &snapshots,
+        &mut texts,
+        with_sources(vec![2, 1, 0], false, true),
+    );
+    assert_eq!(order, ["a", "b", "c"]);
+    let d = report.dominance.unwrap();
+    assert_eq!(d.dropped, 1);
+    assert_eq!(report.components[0].stage, 1);
+    assert_eq!(report.components[0].rule, Rule::U);
+}
+
+#[test]
+fn hint_order_overrules_dominance() {
+    // The hints say a (1) before b (2); dominance says b before a.
+    let mut snapshots = [dom_snap("a", &[], &[(0, 1)]), dom_snap("b", &[], &[(0, 0)])];
+    snapshots[0].order_hint = Some(1);
+    snapshots[1].order_hint = Some(2);
+    let mut texts = growing(&[], 0);
+    let settings = Settings {
+        start: Some(vec![1, 0]),
+        sources: Sources {
+            containment: false,
+            deps: true,
+            pins: false,
+        },
+        ..listed(&[Step::Hints, Step::Exact])
+    };
+    let (order, report) = exact_run(&snapshots, &mut texts, settings);
+    assert_eq!(order, ["a", "b"]);
+    let d = report.dominance.unwrap();
+    assert_eq!((d.dropped, d.dropped_against_hints), (1, 1));
+}
+
+#[test]
+fn sources_select() {
+    // Containment: a before b. Dominance: b before a.
+    let snapshots = [
+        dom_snap("a", &[(0, 0)], &[(0, 1)]),
+        dom_snap("b", &[(0, 1)], &[(0, 0)]),
+    ];
+    let run_with = |containment, deps| {
+        let mut texts = growing(&[0], 2);
+        exact_run(
+            &snapshots,
+            &mut texts,
+            with_sources(vec![0, 1], containment, deps),
+        )
+        .0
+    };
+    assert_eq!(run_with(true, false), ["a", "b"]);
+    assert_eq!(run_with(false, true), ["b", "a"]);
+    assert_eq!(run_with(true, true), ["b", "a"]);
+}
+
+#[test]
+fn producers_cut_containment_only() {
+    // Containment and dominance both say a before b; the producers differ.
+    let mut snapshots = [
+        dom_snap("a", &[(0, 0)], &[(0, 0)]),
+        dom_snap("b", &[(0, 1)], &[(0, 1)]),
+    ];
+    snapshots[0].producers = vec!["p".into()];
+    snapshots[1].producers = vec!["q".into()];
+    let mut texts = growing(&[0], 2);
+    let settings = Settings {
+        separate_producers: true,
+        ..with_sources(vec![1, 0], true, true)
+    };
+    let (order, report) = exact_run(&snapshots, &mut texts, settings);
+    assert_eq!(order, ["a", "b"]);
+    assert_eq!(report.arrows, 0, "containment cut");
+    let d = report.dominance.unwrap();
+    assert_eq!((d.built, d.between_producers), (1, 1));
+}
+
+#[test]
+fn pins_and_deps_disagreeing_on_a_module_are_left_out() {
+    let mut snapshots = [dom_snap("a", &[], &[(0, 0)]), dom_snap("b", &[], &[(0, 1)])];
+    snapshots[0].states.pins = vec![(0, 2)];
+    let mut texts = growing(&[], 0);
+    let settings = Settings {
+        sources: Sources {
+            containment: false,
+            deps: true,
+            pins: true,
+        },
+        ..exact_settings(vec![1, 0])
+    };
+    let (order, report) = exact_run(&snapshots, &mut texts, settings);
+    let d = report.dominance.unwrap();
+    assert_eq!((d.left_out_between_sources, d.built), (1, 0));
+    assert_eq!(order, ["b", "a"]);
 }
