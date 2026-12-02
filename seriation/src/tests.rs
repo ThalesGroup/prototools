@@ -1304,3 +1304,38 @@ fn pins_and_deps_disagreeing_on_a_module_are_left_out() {
     assert_eq!((d.left_out_between_sources, d.built), (1, 0));
     assert_eq!(order, ["b", "a"]);
 }
+
+#[test]
+fn the_arrow_list_records_each_fate() {
+    let snapshots = [
+        dom_snap("a", &[(0, 1), (1, 1), (2, 1)], &[(0, 0)]),
+        dom_snap("b", &[(0, 0), (1, 0), (2, 0)], &[(0, 1)]),
+    ];
+    let mut texts = growing(&[0, 1, 2], 2);
+    let settings = Settings {
+        exact_arrows: true,
+        ..with_sources(vec![1, 0], true, true)
+    };
+    let (_, report) = exact_run(&snapshots, &mut texts, settings);
+    assert_eq!(
+        report.arrow_list,
+        [
+            ArrowRecord {
+                from: vec![0],
+                to: vec![1],
+                source: ArrowSource::Dominance,
+                support: 1,
+                status: ArrowStatus::Kept,
+                contradicted: true,
+            },
+            ArrowRecord {
+                from: vec![1],
+                to: vec![0],
+                source: ArrowSource::Containment,
+                support: 3,
+                status: ArrowStatus::Dropped(2),
+                contradicted: true,
+            },
+        ]
+    );
+}

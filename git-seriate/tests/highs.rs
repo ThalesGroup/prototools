@@ -321,3 +321,42 @@ fn git_seriate_refuses_dominance_sources() {
     assert!(!ok);
     assert!(err.contains("deps twice"), "{err}");
 }
+
+#[test]
+fn highs_arrows_out_lists_every_arrow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = new_repo(tmp.path());
+    add(&repo, &["s0", "s1", "s2"]);
+    let out = tmp.path().join("arrows.tsv");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--dry-run",
+            "--phase",
+            "highs",
+            "--highs-arrows-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        "# from\tto\tsource\tsupport\tstatus\tcontradicted"
+    );
+    assert_eq!(lines[1], "# lineage default");
+    lines.drain(..2);
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "s0\ts1\tcontainment\t1\tkept\t-",
+            "s0\ts2\tcontainment\t1\tkept\t-",
+            "s1\ts2\tcontainment\t1\tkept\t-",
+        ]
+    );
+}

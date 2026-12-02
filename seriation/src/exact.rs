@@ -15,8 +15,9 @@ use std::time::Instant;
 use crate::minimum::{scc, Arrow, ExactMinima, Highs, LoopMinima, Minima};
 use crate::state::SortState;
 use crate::{
-    Comparator, ComponentReport, Containment, Contents, DominanceCounts, Error, ExactReport,
-    Outcome, Phase, PhaseReport, ProducerCounts, Rule, Settings, Sources, VersionId,
+    ArrowRecord, ArrowSource, ArrowStatus, Comparator, ComponentReport, Containment, Contents,
+    DominanceCounts, Error, ExactReport, Outcome, Phase, PhaseReport, ProducerCounts, Rule,
+    Settings, Sources, VersionId,
 };
 
 /// Run the phase from the current order. `hints`: Hints ran earlier in the
@@ -171,6 +172,18 @@ pub(crate) fn run(
     }
     let kept2 = break_cycles(m, &stage2, &rank, &units, settings, 2, &mut report);
     report.dropped = (first_contain..stage2.len()).filter(|&k| !kept2[k]).count();
+    if settings.exact_arrows {
+        let fates = Fates {
+            dom: &dom_arrows,
+            kept1: &kept1,
+            hints: &hint_arrows,
+            contain: &contain_arrows,
+            fixed: &fixed_pairs,
+            staged: &stage2[first_contain..],
+            kept2: &kept2[first_contain..],
+        };
+        report.arrow_list = arrow_list(state, &units, &fates);
+    }
 
     // The order (0516 S5): a topological order of the units over the kept
     // arrows, the earliest-ranked ready unit first; each unit's members in
@@ -227,6 +240,92 @@ pub(crate) fn run(
     phase.unreadable = unreadable;
     phase.exact = Some(report);
     Ok(phase)
+}
+
+/// The arrows the phase built, and what each stage did with them.
+struct Fates<'a> {
+    /// The dominance arrows, and which stage 1 kept.
+    dom: &'a [Arrow],
+    kept1: &'a [bool],
+    /// Hint order's fixed arrows.
+    hints: &'a [Arrow],
+    /// The containment arrows; the surviving dominance arrows' pairs.
+    contain: &'a [Arrow],
+    fixed: &'a HashMap<(usize, usize), u64>,
+    /// The containment arrows that entered stage 2, in order, and which it
+    /// kept.
+    staged: &'a [Arrow],
+    kept2: &'a [bool],
+}
+
+/// Every arrow as built, with its fate (spec 0517 S14).
+fn arrow_list(state: &SortState, units: &[Vec<u32>], f: &Fates) -> Vec<ArrowRecord> {
+    let Fates {
+        dom,
+        kept1,
+        hints,
+        contain,
+        fixed,
+        staged,
+        kept2,
+    } = *f;
+    let members = |u: usize| -> Vec<usize> {
+        units[u]
+            .iter()
+            .map(|&sid| state.snaps[sid as usize].index)
+            .collect()
+    };
+    let dom_pairs: HashMap<(usize, usize), ()> = dom.iter().map(|a| ((a.from, a.to), ())).collect();
+    let contain_pairs: HashMap<(usize, usize), ()> =
+        contain.iter().map(|a| ((a.from, a.to), ())).collect();
+    let survived: HashMap<(usize, usize), bool> = staged
+        .iter()
+        .zip(kept2)
+        .map(|(a, &k)| ((a.from, a.to), k))
+        .collect();
+    let mut out = Vec::new();
+    for (k, a) in dom.iter().enumerate() {
+        out.push(ArrowRecord {
+            from: members(a.from),
+            to: members(a.to),
+            source: ArrowSource::Dominance,
+            support: a.support,
+            status: if kept1[k] {
+                ArrowStatus::Kept
+            } else {
+                ArrowStatus::Dropped(1)
+            },
+            contradicted: contain_pairs.contains_key(&(a.to, a.from)),
+        });
+    }
+    for a in hints {
+        out.push(ArrowRecord {
+            from: members(a.from),
+            to: members(a.to),
+            source: ArrowSource::Hint,
+            support: 0,
+            status: ArrowStatus::Kept,
+            contradicted: false,
+        });
+    }
+    for a in contain {
+        let status = if fixed.contains_key(&(a.from, a.to)) {
+            ArrowStatus::Redundant
+        } else if survived.get(&(a.from, a.to)) == Some(&true) {
+            ArrowStatus::Kept
+        } else {
+            ArrowStatus::Dropped(2)
+        };
+        out.push(ArrowRecord {
+            from: members(a.from),
+            to: members(a.to),
+            source: ArrowSource::Containment,
+            support: a.support,
+            status,
+            contradicted: dom_pairs.contains_key(&(a.to, a.from)),
+        });
+    }
+    out
 }
 
 /// 0517 S9's classes of a dominance arrow's support: 1, 2 to 4, 5 and more.

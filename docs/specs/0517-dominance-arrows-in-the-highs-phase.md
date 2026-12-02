@@ -204,6 +204,26 @@ defined and measured it, and 0509's pins as an option.
   - git seriate offers none, so `--highs-sources deps|pins` is refused
     there with the reason.
 
+### The arrows, listed (amendment, 2026-12-02)
+
+- **S14. `settle --highs-arrows-out FILE`** writes every arrow the phase
+  built in each lineage, under a line `# lineage NAME`. Each arrow is a
+  tab-separated line:
+  - from and to, as identities, a block's joined by `+`;
+  - its source: `containment`, `dominance` or `hint`;
+  - its support: files, modules, or 0 for hint order;
+  - its status: `kept`; `redundant` (a containment arrow agreeing with a
+    surviving dominance arrow, S7); or `dropped at stage 1` or `2`;
+  - `contradicted` when an arrow of the other source runs the other way
+    between the same units, else `-`.
+
+  `Settings.exact_arrows` asks `seriation` for the list
+  (`ExactReport.arrow_list`); it's off otherwise, since a large run's
+  list is long. The file names identities: like `--order-out`, it goes
+  to whoever runs the tool on their own corpus, unlike `--stats`. Test
+  9's items 1, 5 and 6 need it: the decided pairs, the contradictions,
+  and the source of each wrong pair.
+
 ## Alternatives considered
 
 - **One weight for all arrows** (files and modules on one scale, or a
@@ -290,4 +310,6 @@ defined and measured it, and 0509's pins as an option.
   - the modules a snapshot's own inputs or copies disagree on (S1, S8)
     are counted by git-seriate, in `--stats`' line "dominance states";
   - those between the two sources, by `seriation`.
+- **S14, as amended:** `the_arrow_list_records_each_fate` (the library)
+  and `highs_arrows_out_lists_every_arrow` (git seriate) pass.
 - **Test 9** waits for seriate-tuto.

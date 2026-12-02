@@ -172,6 +172,14 @@ enum Command<E: Subcommand> {
         /// containment by default.
         #[arg(long, value_name = "LIST")]
         highs_sources: Option<String>,
+        /// The highs phase: write every arrow it built, each lineage's under
+        /// a line "# lineage NAME", one per line, tab-separated: from, to
+        /// (identities, a block's joined by +), source (containment,
+        /// dominance, hint), support, status (kept, redundant, dropped at
+        /// stage 1 or 2), and contradicted or not; - for standard output
+        /// (spec 0517 S14).
+        #[arg(long, value_name = "FILE")]
+        highs_arrows_out: Option<PathBuf>,
         /// Start the sort from this order instead of the identities' byte
         /// order: the identities, oldest first, one per line; blank lines
         /// and lines beginning with # ignored. It must name every snapshot
@@ -631,6 +639,56 @@ fn write_order(file: &Path, settled: &history::Settled) -> Result<(), Error> {
     }
 }
 
+/// `settle --highs-arrows-out` (spec 0517 S14): the highs phase's arrows,
+/// from its last run in each lineage, as its documentation says.
+fn write_arrows(file: &Path, settled: &history::Settled) -> Result<(), Error> {
+    use seriation::{ArrowSource, ArrowStatus};
+    let prefix = format!("{}/", settled.history);
+    let mut text = String::from("# from\tto\tsource\tsupport\tstatus\tcontradicted\n");
+    for report in &settled.lineages {
+        let lineage = report
+            .branch
+            .strip_prefix(&prefix)
+            .unwrap_or(&report.branch);
+        text.push_str(&format!("# lineage {lineage}\n"));
+        let Some(x) = report.phases.iter().rev().find_map(|p| p.exact.as_ref()) else {
+            continue;
+        };
+        let ids = |members: &[usize]| -> String {
+            members
+                .iter()
+                .map(|&i| report.sorted[i].0.as_str())
+                .collect::<Vec<_>>()
+                .join("+")
+        };
+        for a in &x.arrow_list {
+            let source = match a.source {
+                ArrowSource::Containment => "containment",
+                ArrowSource::Dominance => "dominance",
+                ArrowSource::Hint => "hint",
+            };
+            let status = match a.status {
+                ArrowStatus::Kept => "kept".to_string(),
+                ArrowStatus::Redundant => "redundant".to_string(),
+                ArrowStatus::Dropped(stage) => format!("dropped at stage {stage}"),
+            };
+            text.push_str(&format!(
+                "{}\t{}\t{source}\t{}\t{status}\t{}\n",
+                ids(&a.from),
+                ids(&a.to),
+                a.support,
+                if a.contradicted { "contradicted" } else { "-" }
+            ));
+        }
+    }
+    if file == Path::new("-") {
+        print!("{text}");
+        Ok(())
+    } else {
+        std::fs::write(file, text).map_err(|e| Error::Refused(format!("{}: {e}", file.display())))
+    }
+}
+
 fn sort_stats(report: &crate::history::Report) -> String {
     use seriation::Phase;
     use std::fmt::Write as _;
@@ -1062,6 +1120,7 @@ fn dispatch<E: Subcommand>(
             highs_cap,
             separate_producers,
             highs_sources,
+            highs_arrows_out,
             start,
             order_out,
             comparator,
@@ -1128,6 +1187,7 @@ fn dispatch<E: Subcommand>(
                     exact_cap: highs_cap.unwrap_or(defaults.exact_cap),
                     separate_producers: producer.is_some(),
                     sources,
+                    exact_arrows: highs_arrows_out.is_some(),
                     ..seriation::Settings::default()
                 },
                 producer,
@@ -1166,6 +1226,9 @@ fn dispatch<E: Subcommand>(
             }
             if let Some(file) = &order_out {
                 write_order(file, &settled)?;
+            }
+            if let Some(file) = &highs_arrows_out {
+                write_arrows(file, &settled)?;
             }
             let verb = if dry_run { "would move" } else { "moved" };
             for (identity, from, to) in &settled.moved {

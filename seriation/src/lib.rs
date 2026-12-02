@@ -172,6 +172,9 @@ pub struct Settings {
     pub separate_producers: bool,
     /// The exact phase's sources of arrows (spec 0517 S10). Containment.
     pub sources: Sources,
+    /// The exact phase lists every arrow in its report (spec 0517 S14).
+    /// Off.
+    pub exact_arrows: bool,
 }
 
 /// A phase that can be listed in [`Settings::phases`]. Loading isn't one:
@@ -209,6 +212,7 @@ impl Default for Settings {
             exact_cap: 64,
             separate_producers: false,
             sources: Sources::default(),
+            exact_arrows: false,
         }
     }
 }
@@ -297,6 +301,8 @@ pub struct ExactReport {
     /// (1: dominance, 2: with containment).
     pub exact_time: Duration,
     pub exact_time_by_stage: [Duration; 2],
+    /// With `exact_arrows` only: every arrow, as built (spec 0517 S14).
+    pub arrow_list: Vec<ArrowRecord>,
     pub components: Vec<ComponentReport>,
 }
 
@@ -308,6 +314,38 @@ pub struct ProducerCounts {
     pub arrows_removed: u64,
     /// Snapshots with no producer, which keep their arrows.
     pub snapshots_without: usize,
+}
+
+/// One arrow of the exact phase, as built (spec 0517 S14): between units,
+/// each given as its members, indices into the snapshots passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrowRecord {
+    pub from: Vec<usize>,
+    pub to: Vec<usize>,
+    pub source: ArrowSource,
+    /// Files for containment, modules for dominance, 0 for hint order.
+    pub support: u64,
+    pub status: ArrowStatus,
+    /// An arrow of the other source runs the other way between the same
+    /// units.
+    pub contradicted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrowSource {
+    Containment,
+    Dominance,
+    Hint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrowStatus {
+    Kept,
+    /// A containment arrow agreeing with a surviving dominance arrow, kept
+    /// out of stage 2 (spec 0517 S7).
+    Redundant,
+    /// Dropped at this stage.
+    Dropped(u8),
 }
 
 /// What the dominance sources did (spec 0517 S9). Counts of unit arrows
