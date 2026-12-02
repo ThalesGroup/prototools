@@ -175,6 +175,20 @@ pub struct Settings {
     /// The exact phase lists every arrow in its report (spec 0517 S14).
     /// Off.
     pub exact_arrows: bool,
+    /// The exact phase lists the comparator's verdicts per file for these
+    /// pairs (spec 0518). None.
+    pub exact_verdicts: Option<VerdictScope>,
+}
+
+/// The snapshot pairs whose verdicts per file the exact phase lists (spec
+/// 0518).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerdictScope {
+    /// The pairs with files both ways (S1).
+    BothWays,
+    /// These pairs, as indices into the snapshots passed, whatever their
+    /// verdicts (S4).
+    Pairs(Vec<(usize, usize)>),
 }
 
 /// A phase that can be listed in [`Settings::phases`]. Loading isn't one:
@@ -213,6 +227,7 @@ impl Default for Settings {
             separate_producers: false,
             sources: Sources::default(),
             exact_arrows: false,
+            exact_verdicts: None,
         }
     }
 }
@@ -316,7 +331,30 @@ pub struct ExactReport {
     pub exact_time_by_stage: [Duration; 2],
     /// With `exact_arrows` only: every arrow, as built (spec 0517 S14).
     pub arrow_list: Vec<ArrowRecord>,
+    /// With `exact_verdicts` only: the comparator's verdicts per file, by
+    /// pair, then file (spec 0518).
+    pub verdict_list: Vec<VerdictRecord>,
     pub components: Vec<ComponentReport>,
+}
+
+/// One file's verdict on one snapshot pair (spec 0518 S1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerdictRecord {
+    /// Indices into the snapshots passed, `a` first in identity order.
+    pub a: usize,
+    pub b: usize,
+    pub file: FileId,
+    pub verdict: FileVerdict,
+}
+
+/// What a file says of a pair `(a, b)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileVerdict {
+    /// `a`'s version is inside `b`'s: `a` first.
+    AFirst,
+    BFirst,
+    /// Neither version extends the other.
+    Incomparable,
 }
 
 /// What separating producers did (spec 0516 S7).

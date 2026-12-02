@@ -77,6 +77,7 @@ fn settle(repo: &gix::Repository) {
             verify_canon: false,
             start: None,
             producer: None,
+            verdict_pairs: None,
             verbose: false,
         },
     )

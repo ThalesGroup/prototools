@@ -360,3 +360,122 @@ fn highs_arrows_out_lists_every_arrow() {
         ]
     );
 }
+
+/// Snapshots `(identity, [(path, text)])`, a day apart, in this order.
+fn add_items(repo: &Path, snapshots: &[(&str, &[(&str, &str)])]) {
+    let r = gix::open(repo).unwrap();
+    for (i, (id, items)) in snapshots.iter().enumerate() {
+        store::add(
+            &r,
+            NewSnapshot {
+                source: Source {
+                    identity: id.to_string(),
+                    build_time: 1_700_000_000 + i as i64 * 86_400,
+                    order_hint: None,
+                    group: None,
+                    metadata: Vec::new(),
+                },
+                items: items
+                    .iter()
+                    .map(|(path, text)| Item {
+                        path: path.to_string(),
+                        bytes: text.as_bytes().to_vec(),
+                        record: Vec::new(),
+                        origin: None,
+                        registrant: None,
+                    })
+                    .collect(),
+                rejected: Vec::new(),
+                record: Vec::new(),
+                builds: Default::default(),
+            },
+        )
+        .unwrap();
+    }
+}
+
+/// p and q: one file each way; r: f.txt grown again.
+fn both_ways_repo(root: &Path) -> PathBuf {
+    let repo = new_repo(root);
+    add_items(
+        &repo,
+        &[
+            ("p", &[("f.txt", "1\n"), ("g.txt", "1\n2\n")]),
+            ("q", &[("f.txt", "1\n2\n"), ("g.txt", "1\n")]),
+            ("r", &[("f.txt", "1\n2\n3\n")]),
+        ],
+    );
+    repo
+}
+
+fn verdict_lines(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "# a\tb\tpath\tverdict");
+    assert_eq!(lines[1], "# lineage default");
+    lines[2..].to_vec()
+}
+
+#[test]
+fn highs_verdicts_out_writes_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = both_ways_repo(tmp.path());
+    let out = tmp.path().join("verdicts.tsv");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--dry-run",
+            "--phase",
+            "highs",
+            "--highs-verdicts-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        verdict_lines(&text),
+        ["p\tq\tf.txt\ta-first", "p\tq\tg.txt\tb-first"]
+    );
+}
+
+#[test]
+fn highs_verdicts_pairs_restricts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = both_ways_repo(tmp.path());
+    // p-r, and q+zz to r: q-r, and zz-r, which no lineage holds.
+    let arrows = write(
+        tmp.path(),
+        "arrows.tsv",
+        "# from\tto\tsource\tsupport\tstatus\tcontradicted\n# lineage default\n\
+         p\tr\tcontainment\t1\tkept\t-\nq+zz\tr\tcontainment\t1\tkept\t-\n",
+    );
+    let out = tmp.path().join("verdicts.tsv");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--dry-run",
+            "--phase",
+            "highs",
+            "--highs-verdicts-out",
+            out.to_str().unwrap(),
+            "--highs-verdicts-pairs",
+            arrows.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("1 pair(s) of the arrows file not sorted together"),
+        "{err}"
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        verdict_lines(&text),
+        ["p\tr\tf.txt\ta-first", "q\tr\tf.txt\ta-first"]
+    );
+}

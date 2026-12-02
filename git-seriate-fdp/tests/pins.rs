@@ -361,6 +361,7 @@ fn settle_ignores_pins() {
                 verify_canon: false,
                 start: None,
                 producer: None,
+                verdict_pairs: None,
                 verbose: false,
             },
         )

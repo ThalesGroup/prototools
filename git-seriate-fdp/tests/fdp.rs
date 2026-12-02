@@ -235,6 +235,7 @@ fn settle(repo: &gix::Repository, kit: &Kit, canonicalizer: &dyn Canonicalizer) 
             verify_canon: false,
             start: None,
             producer: None,
+            verdict_pairs: None,
             verbose: false,
         },
     )

@@ -16,8 +16,8 @@ use crate::minimum::{scc, Arrow, ExactMinima, Highs, LoopMinima, Minima};
 use crate::state::SortState;
 use crate::{
     ArrowRecord, ArrowSource, ArrowStatus, Comparator, ComponentReport, Containment, Contents,
-    DominanceCounts, Error, ExactReport, Lopsided, Outcome, Phase, PhaseReport, ProducerCounts,
-    Rule, Settings, Sources, VersionId,
+    DominanceCounts, Error, ExactReport, FileVerdict, Lopsided, Outcome, Phase, PhaseReport,
+    ProducerCounts, Rule, Settings, Sources, VerdictRecord, VerdictScope, VersionId,
 };
 
 /// Run the phase from the current order. `hints`: Hints ran earlier in the
@@ -38,6 +38,7 @@ pub(crate) fn run(
         unreadable,
         removed_by_producers,
         incomparable,
+        list: verdict_list,
     } = if sources.containment {
         verdicts(state, contents, comparator, settings)?
     } else {
@@ -45,6 +46,7 @@ pub(crate) fn run(
     };
     let mut report = ExactReport {
         incomparable,
+        verdict_list,
         ..ExactReport::default()
     };
     let dominated = if sources.deps || sources.pins {
@@ -611,6 +613,80 @@ struct Verdicts {
     removed_by_producers: u64,
     /// Comparisons whose versions neither extends the other (S15).
     incomparable: u64,
+    /// With `exact_verdicts`: the verdicts per file (spec 0518).
+    list: Vec<VerdictRecord>,
+}
+
+/// One comparison kept for spec 0518's list: sids `a < b`, the file's
+/// internal index, the verdict. 16 bytes, one per comparison kept.
+type Kept = (u32, u32, u32, FileVerdict);
+
+/// The pairs whose comparisons are kept (spec 0518): every pair, to be
+/// filtered to those both ways at the end, or the named ones alone.
+enum Keep {
+    BothWays,
+    Pairs(std::collections::HashSet<(u32, u32)>),
+}
+
+impl Keep {
+    fn of(state: &SortState, scope: &VerdictScope) -> Result<Self, Error> {
+        Ok(match scope {
+            VerdictScope::BothWays => Keep::BothWays,
+            VerdictScope::Pairs(pairs) => {
+                let mut sid_of = vec![u32::MAX; state.n()];
+                for (sid, snap) in state.snaps.iter().enumerate() {
+                    if let Some(slot) = sid_of.get_mut(snap.index) {
+                        *slot = sid as u32;
+                    }
+                }
+                let mut set = std::collections::HashSet::new();
+                for &(x, y) in pairs {
+                    let sid = |i: usize| match sid_of.get(i) {
+                        Some(&s) if s != u32::MAX => Ok(s),
+                        _ => Err(Error::Settings(format!("exact_verdicts: no snapshot {i}"))),
+                    };
+                    let (x, y) = (sid(x)?, sid(y)?);
+                    if x != y {
+                        set.insert((x.min(y), x.max(y)));
+                    }
+                }
+                Keep::Pairs(set)
+            }
+        })
+    }
+
+    fn wants(&self, a: u32, b: u32) -> bool {
+        match self {
+            Keep::BothWays => true,
+            Keep::Pairs(set) => set.contains(&(a, b)),
+        }
+    }
+}
+
+/// Spec 0518's list from the comparisons kept: with `BothWays`, only the
+/// pairs with an `AFirst` and a `BFirst` file; by pair, then file.
+fn verdict_list(state: &SortState, keep: &Keep, mut kept: Vec<Kept>) -> Vec<VerdictRecord> {
+    if let Keep::BothWays = keep {
+        let mut sides: HashMap<(u32, u32), (bool, bool)> = HashMap::new();
+        for &(a, b, _, v) in &kept {
+            let e = sides.entry((a, b)).or_default();
+            match v {
+                FileVerdict::AFirst => e.0 = true,
+                FileVerdict::BFirst => e.1 = true,
+                FileVerdict::Incomparable => {}
+            }
+        }
+        kept.retain(|&(a, b, _, _)| sides[&(a, b)] == (true, true));
+    }
+    kept.sort_unstable_by_key(|&(a, b, f, _)| (a, b, f));
+    kept.into_iter()
+        .map(|(a, b, f, verdict)| VerdictRecord {
+            a: state.snaps[a as usize].index,
+            b: state.snaps[b as usize].index,
+            file: state.file_ids[f as usize],
+            verdict,
+        })
+        .collect()
 }
 
 /// S2's verdicts: instances within the window, different versions only;
@@ -633,6 +709,11 @@ fn verdicts(
             && !pb.is_empty()
             && !pa.iter().any(|p| pb.contains(p))
     };
+    let keep = match &settings.exact_verdicts {
+        Some(scope) => Some(Keep::of(state, scope)?),
+        None => None,
+    };
+    let mut kept: Vec<Kept> = Vec::new();
     let mut verdicts: PairVerdicts = HashMap::new();
     let mut separated: PairVerdicts = HashMap::new();
     let (mut comparisons, mut signals, mut incomparable) = (0u64, 0u64, 0u64);
@@ -668,16 +749,27 @@ fn verdicts(
                     }
                 }
                 comparisons += 1;
+                let (a, b) = (u.sid.min(v.sid), u.sid.max(v.sid));
                 let older_first = match comparator.compare(&bytes[&u.version], &bytes[&v.version]) {
-                    Containment::FirstInSecond => true,
-                    Containment::SecondInFirst => false,
+                    Containment::FirstInSecond => Some(true),
+                    Containment::SecondInFirst => Some(false),
                     Containment::Equal => continue,
                     Containment::Incomparable => {
                         incomparable += 1;
-                        continue;
+                        None
                     }
                 };
-                let (a, b) = (u.sid.min(v.sid), u.sid.max(v.sid));
+                if keep.as_ref().is_some_and(|k| k.wants(a, b)) {
+                    let verdict = match older_first {
+                        Some(o) if o == (u.sid == a) => FileVerdict::AFirst,
+                        Some(_) => FileVerdict::BFirst,
+                        None => FileVerdict::Incomparable,
+                    };
+                    kept.push((a, b, fid as u32, verdict));
+                }
+                let Some(older_first) = older_first else {
+                    continue;
+                };
                 let e = if apart {
                     separated.entry((a, b)).or_default()
                 } else {
@@ -698,6 +790,10 @@ fn verdicts(
         .values()
         .filter(|&&(ab, ba)| (ab > 0) != (ba > 0))
         .count() as u64;
+    let list = match &keep {
+        Some(keep) => verdict_list(state, keep, kept),
+        None => Vec::new(),
+    };
     Ok(Verdicts {
         pairs: verdicts,
         comparisons,
@@ -705,6 +801,7 @@ fn verdicts(
         unreadable: comparator.unreadable() - unreadable_before,
         removed_by_producers,
         incomparable,
+        list,
     })
 }
 

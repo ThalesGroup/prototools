@@ -68,6 +68,10 @@ pub struct Options<'a> {
     pub start: Option<Start>,
     /// The highs phase's producers (spec 0516 S8, S9), when P is on.
     pub producer: Option<Producer>,
+    /// The snapshot pairs whose verdicts per file the highs phase lists,
+    /// by identity (spec 0518 S4): each lineage gets those it holds both
+    /// snapshots of.
+    pub verdict_pairs: Option<Vec<(String, String)>>,
 }
 
 /// What a Go input's producer is, read from its `builds` record (spec 0516
@@ -290,6 +294,9 @@ pub struct Report {
     /// because two of its inputs or copies give them different versions
     /// (spec 0517 S1, S8).
     pub states_left_out: usize,
+    /// With the highs phase's verdicts per file (spec 0518): each file's
+    /// path, by its `FileId`.
+    pub file_paths: Vec<String>,
 }
 
 /// Each snapshot's dominance states (spec 0517 S12, S13), from its block:
@@ -563,6 +570,18 @@ fn settle_with(
         }
     }
     let mut settings = options.sort.clone();
+    if let Some(pairs) = &options.verdict_pairs {
+        let index: HashMap<&str, usize> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, input)| (input.block.source.identity.as_str(), i))
+            .collect();
+        let held = pairs
+            .iter()
+            .filter_map(|(x, y)| Some((*index.get(x.as_str())?, *index.get(y.as_str())?)))
+            .collect();
+        settings.exact_verdicts = Some(seriation::VerdictScope::Pairs(held));
+    }
     if let Some(start) = &options.start {
         let identities: Vec<&str> = inputs
             .iter()
@@ -579,6 +598,12 @@ fn settle_with(
     .map_err(|e| Error::Refused(format!("sorting: {e}")))?;
     report.phases = sorted.phases.clone();
     report.order = sorted.order.clone();
+    if settings.exact_verdicts.is_some() {
+        report.file_paths = vec![String::new(); versions.files.len()];
+        for (path, &id) in &versions.files {
+            report.file_paths[id as usize] = path.clone();
+        }
+    }
     for input in &inputs {
         let b = &input.block;
         if !b.builds.is_empty() {
@@ -1150,6 +1175,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
                 verbose: false,
                 start: options.start.clone(),
                 producer: options.producer,
+                verdict_pairs: options.verdict_pairs.clone(),
             },
         )?;
     }
@@ -1299,6 +1325,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
                 verify_canon: false,
                 start: None,
                 producer: None,
+                verdict_pairs: None,
                 verbose: false,
             },
             &[],
@@ -1593,6 +1620,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
                 verify_canon: false,
                 start: None,
                 producer: None,
+                verdict_pairs: None,
                 verbose: false,
             },
             &[],

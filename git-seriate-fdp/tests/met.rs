@@ -94,6 +94,7 @@ fn settle(r: &gix::Repository, kit: &Kit) -> Result<history::Settled, git_seriat
             verify_canon: false,
             start: None,
             producer: None,
+            verdict_pairs: None,
             verbose: false,
         },
     )

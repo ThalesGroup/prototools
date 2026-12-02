@@ -6,7 +6,7 @@
 //! S1): `git-seriate`'s binary runs it with the generic plugins, a front
 //! end with its own and its own extra commands.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -177,9 +177,24 @@ enum Command<E: Subcommand> {
         /// (identities, a block's joined by +), source (containment,
         /// dominance, hint), support, status (kept, redundant, dropped at
         /// stage 1 or 2), and contradicted or not; - for standard output
-        /// (spec 0517 S14).
+        /// (spec 0517 S14). A contradiction marks two lines, one per source,
+        /// where --stats counts it once per unit pair (S17).
         #[arg(long, value_name = "FILE")]
         highs_arrows_out: Option<PathBuf>,
+        /// The highs phase: write the comparator's verdict on each file of
+        /// each snapshot pair with files both ways, each lineage's under a
+        /// line "# lineage NAME", one per line, tab-separated: the two
+        /// identities in identity order (a, b), the file's path, and
+        /// a-first, b-first or incomparable; - for standard output. Holds
+        /// every comparison in memory until the phase ends, about 16 bytes
+        /// each (spec 0518).
+        #[arg(long, value_name = "FILE")]
+        highs_verdicts_out: Option<PathBuf>,
+        /// With --highs-verdicts-out: list the pairs a --highs-arrows-out
+        /// file names instead, both ways or not, a block's members taken
+        /// one by one; only theirs are held in memory (spec 0518 S4).
+        #[arg(long, value_name = "FILE", requires = "highs_verdicts_out")]
+        highs_verdicts_pairs: Option<PathBuf>,
         /// Start the sort from this order instead of the identities' byte
         /// order: the identities, oldest first, one per line; blank lines
         /// and lines beginning with # ignored. It must name every snapshot
@@ -689,6 +704,99 @@ fn write_arrows(file: &Path, settled: &history::Settled) -> Result<(), Error> {
     }
 }
 
+/// `settle --highs-verdicts-pairs` (spec 0518 S4): the snapshot pairs an
+/// arrows file names, each arrow's ends taken member by member, each pair
+/// once, in identity order.
+fn read_arrow_pairs(file: &Path) -> Result<Vec<(String, String)>, Error> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
+    let mut pairs = BTreeSet::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let (Some(from), Some(to)) = (fields.next(), fields.next()) else {
+            return Err(Error::Refused(format!(
+                "{}:{}: not an arrow line",
+                file.display(),
+                n + 1
+            )));
+        };
+        for x in from.split('+') {
+            for y in to.split('+') {
+                if x != y {
+                    let (a, b) = if x < y { (x, y) } else { (y, x) };
+                    pairs.insert((a.to_string(), b.to_string()));
+                }
+            }
+        }
+    }
+    Ok(pairs.into_iter().collect())
+}
+
+/// The pairs whose two snapshots no lineage sorted together.
+fn pairs_not_sorted_together(pairs: &[(String, String)], settled: &history::Settled) -> usize {
+    let lineage_of: HashMap<&str, usize> = settled
+        .lineages
+        .iter()
+        .enumerate()
+        .flat_map(|(l, r)| r.sorted.iter().map(move |(id, _)| (id.as_str(), l)))
+        .collect();
+    pairs
+        .iter()
+        .filter(|(a, b)| {
+            let (la, lb) = (lineage_of.get(a.as_str()), lineage_of.get(b.as_str()));
+            la.is_none() || la != lb
+        })
+        .count()
+}
+
+/// `settle --highs-verdicts-out` (spec 0518 S2, S3): the highs phase's
+/// verdicts per file, from its last run in each lineage; pairs in identity
+/// order, files in path order.
+fn write_verdicts(file: &Path, settled: &history::Settled) -> Result<(), Error> {
+    use seriation::FileVerdict;
+    let prefix = format!("{}/", settled.history);
+    let mut text = String::from("# a\tb\tpath\tverdict\n");
+    for report in &settled.lineages {
+        let lineage = report
+            .branch
+            .strip_prefix(&prefix)
+            .unwrap_or(&report.branch);
+        text.push_str(&format!("# lineage {lineage}\n"));
+        let Some(x) = report.phases.iter().rev().find_map(|p| p.exact.as_ref()) else {
+            continue;
+        };
+        let mut lines: Vec<(&str, &str, &str, &str)> = x
+            .verdict_list
+            .iter()
+            .map(|v| {
+                (
+                    report.sorted[v.a].0.as_str(),
+                    report.sorted[v.b].0.as_str(),
+                    report.file_paths[v.file as usize].as_str(),
+                    match v.verdict {
+                        FileVerdict::AFirst => "a-first",
+                        FileVerdict::BFirst => "b-first",
+                        FileVerdict::Incomparable => "incomparable",
+                    },
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        for (a, b, path, verdict) in lines {
+            text.push_str(&format!("{a}\t{b}\t{path}\t{verdict}\n"));
+        }
+    }
+    if file == Path::new("-") {
+        print!("{text}");
+        Ok(())
+    } else {
+        std::fs::write(file, text).map_err(|e| Error::Refused(format!("{}: {e}", file.display())))
+    }
+}
+
 fn sort_stats(report: &crate::history::Report) -> String {
     use seriation::Phase;
     use std::fmt::Write as _;
@@ -1158,6 +1266,8 @@ fn dispatch<E: Subcommand>(
             separate_producers,
             highs_sources,
             highs_arrows_out,
+            highs_verdicts_out,
+            highs_verdicts_pairs,
             start,
             order_out,
             comparator,
@@ -1207,6 +1317,10 @@ fn dispatch<E: Subcommand>(
                 }
                 None => None,
             };
+            let verdict_pairs = match &highs_verdicts_pairs {
+                Some(file) => Some(read_arrow_pairs(file)?),
+                None => None,
+            };
             let item_paths = item_paths(&repo, kit);
             let options = Options {
                 into,
@@ -1225,9 +1339,13 @@ fn dispatch<E: Subcommand>(
                     separate_producers: producer.is_some(),
                     sources,
                     exact_arrows: highs_arrows_out.is_some(),
+                    exact_verdicts: highs_verdicts_out
+                        .as_ref()
+                        .map(|_| seriation::VerdictScope::BothWays),
                     ..seriation::Settings::default()
                 },
                 producer,
+                verdict_pairs,
                 plugins: Plugins {
                     renderer: kit.renderer.as_ref(),
                     canonicalizer: kit.canonicalizer.as_ref(),
@@ -1266,6 +1384,18 @@ fn dispatch<E: Subcommand>(
             }
             if let Some(file) = &highs_arrows_out {
                 write_arrows(file, &settled)?;
+            }
+            if let Some(pairs) = &options.verdict_pairs {
+                let ignored = pairs_not_sorted_together(pairs, &settled);
+                if ignored > 0 {
+                    eprintln!(
+                        "{ignored} pair(s) of the arrows file not sorted together in one \
+                         lineage: ignored"
+                    );
+                }
+            }
+            if let Some(file) = &highs_verdicts_out {
+                write_verdicts(file, &settled)?;
             }
             let verb = if dry_run { "would move" } else { "moved" };
             for (identity, from, to) in &settled.moved {

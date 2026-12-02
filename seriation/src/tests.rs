@@ -962,6 +962,82 @@ fn exact_arrows_per_pair() {
     assert_eq!(report.unit_pairs_ordered, 1);
 }
 
+/// `exact_arrows_per_pair`'s corpus, with a file 5 whose two versions,
+/// in b and c, neither contains the other.
+fn verdict_corpus() -> (Vec<Snapshot>, Texts) {
+    let snapshots = vec![
+        exact_snap("a", &[(0, 0), (1, 0), (4, 0)], &[]),
+        exact_snap("b", &[(0, 1), (1, 1), (2, 1), (3, 0), (5, 0)], &[]),
+        exact_snap("c", &[(2, 0), (3, 1), (4, 0), (5, 1)], &[]),
+    ];
+    let mut texts = growing(&[0, 1, 2, 3, 4], 2);
+    texts.0.insert((5, 0), b"one\n".to_vec());
+    texts.0.insert((5, 1), b"two\n".to_vec());
+    (snapshots, texts)
+}
+
+fn verdicts_of(scope: VerdictScope) -> Vec<VerdictRecord> {
+    let (snapshots, mut texts) = verdict_corpus();
+    let settings = Settings {
+        exact_verdicts: Some(scope),
+        ..exact_settings(vec![2, 1, 0])
+    };
+    let (_, report) = exact_run(&snapshots, &mut texts, settings);
+    let mut list = report.verdict_list;
+    list.sort_by_key(|v| (v.a, v.b, v.file));
+    list
+}
+
+#[test]
+fn verdict_list_keeps_pairs_both_ways() {
+    // a-b: two files, one way; b-c: one file each way and one
+    // incomparable; only b-c is listed, with its three files.
+    let v = |file, verdict| VerdictRecord {
+        a: 1,
+        b: 2,
+        file,
+        verdict,
+    };
+    assert_eq!(
+        verdicts_of(VerdictScope::BothWays),
+        [
+            v(2, FileVerdict::BFirst),
+            v(3, FileVerdict::AFirst),
+            v(5, FileVerdict::Incomparable),
+        ]
+    );
+    // Without the setting, nothing is kept.
+    let (snapshots, mut texts) = verdict_corpus();
+    let (_, report) = exact_run(&snapshots, &mut texts, exact_settings(vec![2, 1, 0]));
+    assert!(report.verdict_list.is_empty());
+}
+
+#[test]
+fn verdict_list_of_named_pairs() {
+    // a-b named (either way round), one way: listed. a-c named: no file
+    // of different versions, nothing. b-c not named: left out.
+    let v = |file| VerdictRecord {
+        a: 0,
+        b: 1,
+        file,
+        verdict: FileVerdict::AFirst,
+    };
+    assert_eq!(
+        verdicts_of(VerdictScope::Pairs(vec![(1, 0), (0, 2)])),
+        [v(0), v(1)]
+    );
+    // A snapshot that isn't there is refused.
+    let (snapshots, mut texts) = verdict_corpus();
+    let settings = Settings {
+        exact_verdicts: Some(VerdictScope::Pairs(vec![(0, 9)])),
+        ..exact_settings(vec![2, 1, 0])
+    };
+    assert!(matches!(
+        sort(&snapshots, &mut texts, &LinesChars, &settings),
+        Err(Error::Settings(_))
+    ));
+}
+
 /// A 3-cycle a -> b (support 2), b -> c (2), c -> a (1): files 0 and 1 in
 /// a and b, 2 and 3 in b and c, 4 in c and a.
 fn three_cycle(ids: [&str; 3], supports: [u32; 3]) -> (Vec<Snapshot>, Texts) {

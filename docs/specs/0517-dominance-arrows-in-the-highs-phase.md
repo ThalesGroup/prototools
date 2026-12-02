@@ -254,6 +254,84 @@ answers).
      rest, equal in content or kept apart by producers. One counter.
      Dominance has no incomparable module: every ranked pair is ordered.
 
+### Ties and the arrows file's lines (amendment, draft, 2026-12-02)
+
+On a downstream corpus, many snapshots share a build time (an archive's
+members carry the archive's). The incoming order between them is only a
+tie order, yet S15's items 2 and 3 counted them as "against" it. And a
+reader of `--highs-arrows-out` took its `contradicted` lines for pairs.
+
+- **S16. Ties counted apart.** In S15's items 2 and 3, a unit pair whose
+  two units have the same build time is counted as "on a tie" and not
+  as "against". A unit's build time is its first member's, the one that
+  ranks it. Both counts are printed.
+- **S17. The arrows file's help** says that a contradiction marks two
+  lines, one per source, while `--stats` counts unit pairs.
+
+### Dominance within a producer (amendment, draft, 2026-12-02)
+
+Test 9's null failed: with each module's versions shuffled across
+executables, 135 dominance arrows survived, all between projects, and
+cost 0.038 of score. Comparing the pins of two projects compares two
+independent choices. Both drift upward with the calendar, so the
+comparison correlates with time, but only statistically. Within one
+project, a dependency is upgraded and almost never downgraded, and
+that is what makes a dominance arrow strict.
+
+seriate-tuto measured the rule with its own construction (0008 S68,
+`within_producer_s68.py`; Fable's R21, concluded in sstic2027
+`notes/note-from-fable-2026-12-02-for-oss-r21-concluded.md`):
+
+| | decided | score |
+|---|---|---|
+| dominance between any two | 3,243 / 2 / 77 | 0.9927 / 0.9849 |
+| within a producer only | 3,207 / 2 / 113 | 0.9922 / 0.9851 |
+
+- **On the real data:** arrows between producers are 55.7 % of the
+  dominance arrows, and 0.88 % of them are wrong at support 5 and
+  more. None is wrong within a producer at that support.
+- **On the null, over five draws:** against containment alone, the
+  harm goes from 0.012 to 0.027 down to 0 to 0.002.
+
+- **S18. A dominance verdict only within a producer.** Two snapshots
+  get a dominance verdict unless their producers are known and
+  differ: both sets non-empty and disjoint, 0516's rule. The producer
+  is the main module without its major-version suffix (`main-major`).
+  - **Always on, not an option.** `main` would split a project at each
+    major version and lose the arrows across it.
+  - **`--separate-producers` is unchanged.** It still cuts containment
+    only, by the definition it is given, and is off by default.
+  - **A snapshot with no known producer** compares with any other, as
+    in 0516. On Go builds this costs nothing: a snapshot without build
+    info has no `dep` lines either.
+- **S19. The producers come with the states.** `States` gains
+  `producers`, filled by git-seriate whenever a dominance source is
+  on, `main-major` over the snapshot's build records. `seriation`
+  compares them only, as before.
+- **S20. The count.** S9's dominance verdicts between different
+  producers become the verdicts not taken for that reason. Those are
+  the pairs whose modules order them one way. Pairs both ways between
+  producers are counted nowhere else.
+- **S21. The residual, stated.** Within a producer, chance agreement
+  is rare, not impossible. On tuto's null, 1 to 3 arrows survive in
+  every draw. No floor on support guards against them, since on the
+  real data the 935 arrows within a producer at support 1 are all
+  right. `--stats`' dominance arrows by support are where such
+  arrows would show.
+- **A module renamed across organizations** also splits dominance
+  (N5). Containment still crosses it.
+- **Not done: a weaker layer between producers,** droppable and
+  weighed under containment. It would recover about 2 scored pairs in
+  3,322, for a day's work.
+
+**Acceptance (test 10, seriate-tuto, with the phase).** The bounds
+were set from tuto's construction. The phase breaks cycles by its own
+rule, so a miss is to be explained, not assumed to be a defect.
+- **Real data**, one lineage, `containment,deps`: within 0.002 of
+  0.9927 / 0.9849, with no more than 2 wrong pairs.
+- **The null**, on the same five draws: within 0.003 of containment
+  alone in every draw, and equal to it in at least three.
+
 ## Alternatives considered
 
 - **One weight for all arrows** (files and modules on one scale, or a
@@ -342,6 +420,11 @@ answers).
   - those between the two sources, by `seriation`.
 - **S14, as amended:** `the_arrow_list_records_each_fate` (the library)
   and `highs_arrows_out_lists_every_arrow` (git seriate) pass.
+- **S16, S17:** draft; test `ties_are_counted_apart`.
+- **S18 to S21:** draft; tests `dominance_only_within_a_producer`
+  (two producers: no verdict, counted; intersecting sets and an unknown
+  producer: a verdict) and, at git-seriate-fdp, the producers attached
+  with the states whatever `--separate-producers` says.
 - **S15, as amended:** `lopsided_classes`,
   `counts_against_the_incoming_order` and
   `incomparable_files_are_counted` pass.
