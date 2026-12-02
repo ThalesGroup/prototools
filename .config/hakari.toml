@@ -29,13 +29,3 @@ platforms = [
 
 # Write out exact versions rather than a semver range. (Defaults to false.)
 # exact-versions = true
-
-# The exact minimum's HiGHS solver (spec 0515 S8) is an optional feature, off
-# by default: its crates and their build dependencies (bindgen and what it
-# pulls in) stay out of workspace-hack, so the released builds compile
-# nothing more. The feature's own build unifies features without it.
-[traversal-excludes]
-third-party = [
-    { name = "highs" },
-    { name = "highs-sys" },
-]

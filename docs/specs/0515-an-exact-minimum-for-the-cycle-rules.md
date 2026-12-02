@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: implemented
 Implemented in: 2026-12-01
+Amended by: docs/specs/0516-the-exact-phase-and-highs-linked-always.md
+        (S12 to S16: HiGHS linked always, on corpus-lab; G3, N3, S5, S8 as
+        amended there; S3: `Arrow.fixed`, arrows never dropped)
 App: seriation
 Refs: docs/specs/0506-git-seriate-s-purpose-reconstructing-the-sources.md
         (step 2: the layers of strict evidence and the fill this serves;

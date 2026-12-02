@@ -134,6 +134,9 @@ in
   dev-shell = pkgs.mkShell {
     name = "prototools-dev";
 
+    # seriation's exact minimum links HiGHS (spec 0516 S13).
+    buildInputs = [ pkgs.highs ];
+
     # Allow cargo to write build artifacts to target/ (outside /nix/store).
     NIX_ENFORCE_PURITY = 0;
 
@@ -159,6 +162,10 @@ in
       protoc
       # workspace-hack, refreshed as hakari-check says (cargo hakari generate).
       cargo-hakari
+      # seriation links nixpkgs' HiGHS (spec 0516 S13): found by pkg-config,
+      # its headers read by bindgen with libclang.
+      pkg-config
+      rustPlatform.bindgenHook
       # Google's wire-format inspector — a second, independent opinion on
       # what a blob's bytes say, for cross-checking prototext/protolens.
       protoscope

@@ -80,6 +80,7 @@ fn settle(repo: &gix::Repository, kit: &Kit, branches: &[&str]) {
             },
             verify_canon: false,
             start: None,
+            producer: None,
             verbose: false,
         },
     )

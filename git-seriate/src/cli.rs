@@ -93,6 +93,11 @@ enum Command<E: Subcommand> {
         /// KEY=VALUE, shown, never interpreted; repeatable.
         #[arg(long = "meta", value_name = "KEY=VALUE")]
         metadata: Vec<String>,
+        /// The snapshot's build info: a YAML file holding a builds map, as
+        /// a snapshot's block records it (origin: record), copied from the
+        /// extraction (spec 0516 S11). None by default.
+        #[arg(long, value_name = "FILE")]
+        builds: Option<PathBuf>,
         /// Write the snapshot as an archive of a bare repository to FILE,
         /// or to standard output for -, instead of into a repository: none
         /// is needed (unpack with `mkdir r.git && tar xf FILE -C r.git`).
@@ -130,14 +135,32 @@ enum Command<E: Subcommand> {
         stats: bool,
         /// Run this phase of the sort; repeat it to list the phases, in
         /// the order they run, each as often as listed: build-time, hints,
-        /// containment, interleaving, or none alone for none. The legacy
-        /// order (build-time, containment, interleaving) by default.
+        /// containment, interleaving, highs, or none alone for none. The
+        /// legacy order (build-time, containment, interleaving) by default;
+        /// highs (spec 0516) only when listed.
         #[arg(
             long = "phase",
             value_name = "NAME",
-            value_parser = ["build-time", "hints", "containment", "interleaving", "none"]
+            value_parser = ["build-time", "hints", "containment", "interleaving", "highs", "none"]
         )]
         phases: Vec<String>,
+        /// The highs phase: the exact search's time per component with a
+        /// cycle, in seconds, after which the greedy rule decides it. 120.
+        #[arg(long, value_name = "SECONDS")]
+        highs_limit: Option<f64>,
+        /// The highs phase: the minimum sets enumerated per component, past
+        /// which the greedy rule decides it. 64.
+        #[arg(long, value_name = "N")]
+        highs_cap: Option<usize>,
+        /// The highs phase: no arrow between snapshots of different
+        /// producers, the producer of a Go input read from its build info.
+        /// main-major, the one to use: the main module path without a
+        /// trailing /vN. For experiments: main, the main module path as
+        /// recorded, which splits a project at each major version; path,
+        /// the path line, which splits it at each command too. Off by
+        /// default.
+        #[arg(long, value_name = "DEFINITION", value_parser = ["main", "main-major", "path"])]
+        separate_producers: Option<String>,
         /// Start the sort from this order instead of the identities' byte
         /// order: the identities, oldest first, one per line; blank lines
         /// and lines beginning with # ignored. It must name every snapshot
@@ -461,6 +484,27 @@ fn parse_window(arg: Option<&str>) -> Result<std::time::Duration, Error> {
     }
 }
 
+/// `add --builds`'s file (spec 0516 S11): a YAML map from each origin to
+/// its build record, as a block's `builds` key holds it, checked as a block
+/// read back is: a map, keyed by text.
+fn read_builds(
+    file: &Path,
+) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, Error> {
+    let refuse = |why: String| Error::Refused(format!("{}: {why}", file.display()));
+    let text = std::fs::read_to_string(file).map_err(|e| refuse(e.to_string()))?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(&text).map_err(|e| refuse(e.to_string()))?;
+    let map = value
+        .as_mapping()
+        .ok_or_else(|| refuse("not a map of origins to build records".into()))?;
+    map.iter()
+        .map(|(k, v)| match k.as_str() {
+            Some(origin) => Ok((origin.to_string(), v.clone())),
+            None => Err(refuse(format!("{k:?}: an origin is text"))),
+        })
+        .collect()
+}
+
 /// An order file, as `score --from` and `settle --start` read it: the
 /// identities, oldest first, one per line, blank lines and lines beginning
 /// with `#` ignored; and the file's SHA-256, for the record (spec 0510 S7).
@@ -504,6 +548,7 @@ fn parse_phases(names: &[String]) -> Result<Option<Vec<seriation::Step>>, Error>
             "hints" => Ok(seriation::Step::Hints),
             "containment" => Ok(seriation::Step::Containment),
             "interleaving" => Ok(seriation::Step::Interleaving),
+            "highs" => Ok(seriation::Step::Exact),
             other => Err(Error::Refused(format!("{other}: no such phase"))),
         })
         .collect::<Result<_, _>>()
@@ -521,7 +566,19 @@ fn write_order(file: &Path, settled: &history::Settled) -> Result<(), Error> {
             .strip_prefix(&prefix)
             .unwrap_or(&report.branch);
         text.push_str(&format!("# lineage {lineage}\n"));
+        // The highs phase's record per snapshot (spec 0516 S10), from its
+        // last run: comment lines, which --start and score --from skip.
+        let placed = report
+            .phases
+            .iter()
+            .rev()
+            .find_map(|p| p.exact.as_ref())
+            .map(|x| &x.placed_by_arrow);
         for &i in &report.order {
+            if let Some(placed) = placed {
+                let by = if placed[i] { "arrow" } else { "tie" };
+                text.push_str(&format!("# highs: by {by}\n"));
+            }
             text.push_str(&report.sorted[i].0);
             text.push('\n');
         }
@@ -582,6 +639,7 @@ fn sort_stats(report: &crate::history::Report) -> String {
             Phase::OrderHints => "2 order hints",
             Phase::Containment => "3 containment",
             Phase::Interleaving => "4 interleaving",
+            Phase::Exact => "highs",
         };
         if p.skipped {
             let _ = writeln!(out, "phase {phase}: skipped");
@@ -609,6 +667,9 @@ fn sort_stats(report: &crate::history::Report) -> String {
             let _ = write!(line, "; interleaving score {s}");
         }
         let _ = writeln!(out, "{line}");
+        if let Some(x) = &p.exact {
+            exact_stats(&mut out, x);
+        }
         for m in &p.moved {
             let _ = write!(
                 out,
@@ -627,6 +688,59 @@ fn sort_stats(report: &crate::history::Report) -> String {
         }
     }
     out
+}
+
+/// The highs phase's counts and its components (spec 0516 S7, S10): no
+/// identity, path or producer, so the lines can be passed on as printed.
+fn exact_stats(out: &mut String, x: &seriation::ExactReport) {
+    use std::fmt::Write as _;
+    let by_arrow = x.placed_by_arrow.iter().filter(|&&b| b).count();
+    let _ = writeln!(
+        out,
+        "  arrows {}, fixed {}, dropped {}; components with a cycle: {} all, {} over the cap, \
+         {} partial, {} out of time; exact search {:.1} s",
+        x.arrows,
+        x.fixed_arrows,
+        x.dropped,
+        x.all,
+        x.over_cap,
+        x.partial,
+        x.out_of_time,
+        x.exact_time.as_secs_f64()
+    );
+    let _ = writeln!(
+        out,
+        "  placed by an arrow {}, by the tie rule {}; unit pairs ordered by the arrows {} of {}; \
+         pairs both ways: {} of snapshots, {} of units; verdicts against a block's order {}",
+        by_arrow,
+        x.placed_by_arrow.len() - by_arrow,
+        x.unit_pairs_ordered,
+        x.unit_pairs,
+        x.pairs_both_ways,
+        x.unit_pairs_both_ways,
+        x.block_verdicts_against
+    );
+    if let Some(p) = &x.producers {
+        let _ = writeln!(
+            out,
+            "  producers: {} arrow(s) removed between different producers; {} snapshot(s) \
+             with no producer kept theirs",
+            p.arrows_removed, p.snapshots_without
+        );
+    }
+    for (i, c) in x.components.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "  component {i}: {} snapshot(s), {} unit(s), {} arrow(s), {:?}, rule {:?}, {} dropped, {:.1} s",
+            c.snapshots,
+            c.units,
+            c.arrows,
+            c.outcome,
+            c.rule,
+            c.dropped,
+            c.time.as_secs_f64()
+        );
+    }
 }
 
 /// `GIT_SERIATE` for `git seriate`, `GIT_SERIATE_FDP` for `git seriate-fdp`.
@@ -711,9 +825,14 @@ fn dispatch<E: Subcommand>(
             order_hint,
             group,
             metadata,
+            builds,
             tar_out,
             dir,
         } => {
+            let builds = match &builds {
+                Some(file) => read_builds(file)?,
+                None => Default::default(),
+            };
             let (items, newest) = read_dir(&dir)?;
             let identity = match id {
                 Some(id) => id,
@@ -741,7 +860,7 @@ fn dispatch<E: Subcommand>(
                 items,
                 rejected: Vec::new(),
                 record: Vec::new(),
-                builds: Default::default(),
+                builds,
             };
             let mut archive = crate::archive::Archive::new();
             let meeter = meeter(&repo, kit)?;
@@ -842,6 +961,9 @@ fn dispatch<E: Subcommand>(
             verify_canon,
             stats,
             phases,
+            highs_limit,
+            highs_cap,
+            separate_producers,
             start,
             order_out,
             comparator,
@@ -850,6 +972,17 @@ fn dispatch<E: Subcommand>(
         } => {
             let comparator = choose_comparator(kit, comparator.as_deref())?;
             let window = parse_window(window.as_deref())?;
+            let defaults = seriation::Settings::default();
+            let exact_limit = match highs_limit {
+                Some(s) if s.is_finite() && s > 0.0 => std::time::Duration::from_secs_f64(s),
+                Some(s) => {
+                    return Err(Error::Refused(format!(
+                        "--highs-limit {s}: a positive number of seconds"
+                    )))
+                }
+                None => defaults.exact_limit,
+            };
+            let producer = separate_producers.as_deref().map(history::Producer::parse);
             let cutoff = match (cutoff, no_cutoff) {
                 (_, true) => Cutoff::Off,
                 (Some(date), _) => Cutoff::At(parse_date(&date)?),
@@ -882,8 +1015,12 @@ fn dispatch<E: Subcommand>(
                     // (spec 0510 S6).
                     score_edges: stats,
                     window,
+                    exact_limit,
+                    exact_cap: highs_cap.unwrap_or(defaults.exact_cap),
+                    separate_producers: producer.is_some(),
                     ..seriation::Settings::default()
                 },
+                producer,
                 plugins: Plugins {
                     renderer: kit.renderer.as_ref(),
                     canonicalizer: kit.canonicalizer.as_ref(),

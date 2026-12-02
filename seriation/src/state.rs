@@ -27,6 +27,8 @@ pub(crate) struct Snap {
     pub(crate) true_hint: Option<u64>,
     /// The hint the sort is shown (spec 0451 S4).
     pub(crate) hint: Option<u64>,
+    /// Its producers (spec 0516 S6).
+    pub(crate) producers: Vec<String>,
 }
 
 pub(crate) struct File {
@@ -43,7 +45,7 @@ pub(crate) struct Instance {
 pub(crate) struct SortState {
     pub(crate) snaps: Vec<Snap>,
     /// The caller's `FileId` of each file, by internal index.
-    file_ids: Vec<FileId>,
+    pub(crate) file_ids: Vec<FileId>,
     pub(crate) files: Vec<File>,
     /// `sid_at[pos]`: the snapshot at a position.
     pub(crate) sid_at: Vec<u32>,
@@ -118,6 +120,7 @@ impl SortState {
                 hint: snapshot
                     .order_hint
                     .filter(|_| revealed(&snapshot.identity, reveal_percent)),
+                producers: snapshot.producers.clone(),
             });
         }
         let n = snaps.len() as u32;
@@ -285,6 +288,7 @@ impl SortState {
             interleaving_score: None,
             tau: kendall::tau(self),
             moved: Vec::new(),
+            exact: None,
         }
     }
 }

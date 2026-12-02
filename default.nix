@@ -812,7 +812,6 @@ let
   # closure (spec 0462 S3).
   ciMembers = [
     rust.rustFmt rust.rustClippy rust.rustTests rust.descriptorAccessCheck rust.hakariCheck
-    rust.seriationExactHighs
     rust.prototext rust.protolens
     rust.prototextCodec rust.fdpScanLib rust.prototextGraphLib
     rust.protoscan rust.gitSeriate rust.gitSeriateFdp
@@ -834,7 +833,6 @@ let
   # Used on platforms where clippy is known to fail (e.g. macos-15-intel).
   ci-no-clippy = pkgs.linkFarmFromDrvs "ci-no-clippy" [
     rust.rustFmt rust.rustTests rust.descriptorAccessCheck rust.hakariCheck
-    rust.seriationExactHighs
     rust.prototext rust.protolens
     rust.prototextCodec rust.fdpScanLib rust.prototextGraphLib
     rust.protoscan rust.gitSeriate rust.gitSeriateFdp
@@ -1040,7 +1038,6 @@ builtins.mapAttrs
   rust-fmt             = rust.rustFmt;
   rust-clippy          = rust.rustClippy;
   rust-tests           = rust.rustTests;
-  seriation-exact-highs = rust.seriationExactHighs;
   descriptor-access-check = rust.descriptorAccessCheck;
   hakari-check         = rust.hakariCheck;
   prototext-codec      = rust.prototextCodec;

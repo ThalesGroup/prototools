@@ -49,6 +49,7 @@ fn input(corpus: &Corpus) -> (Vec<Snapshot>, Texts) {
                 build_time: s.build_time,
                 order_hint: s.order_hint,
                 items,
+                producers: Vec::new(),
             }
         })
         .collect();

@@ -73,6 +73,7 @@ fn history(seed: u64, n: usize, files: u32, revisions: u64) -> (Vec<Snapshot>, T
                 build_time: (r as i64 + rng.below(5) as i64 - 2) * 86_400,
                 order_hint: Some(r),
                 items,
+                producers: Vec::new(),
             }
         })
         .collect();
@@ -257,6 +258,7 @@ fn bad_inputs_are_refused() {
         build_time: 0,
         order_hint: None,
         items,
+        producers: Vec::new(),
     };
     let mut none = Texts(HashMap::new());
     let refused = |snapshots: &[Snapshot], settings: &Settings, none: &mut Texts| {
@@ -322,6 +324,7 @@ fn versions_out_of_the_window_are_not_fetched() {
         build_time: t,
         order_hint: None,
         items,
+        producers: Vec::new(),
     };
     let snapshots = [
         snapshot("a", 0, vec![(0, 0)]),
@@ -373,6 +376,7 @@ fn xyz(ids: [&str; 3]) -> (Vec<Snapshot>, Texts) {
         build_time: 0,
         order_hint: None,
         items: vec![(0, version)],
+        producers: Vec::new(),
     };
     let snapshots = vec![
         snapshot(ids[0], 0),
@@ -572,6 +576,7 @@ fn alike(n: usize) -> (Vec<Snapshot>, Texts) {
             build_time: 0,
             order_hint: None,
             items: vec![(0, 0)],
+            producers: Vec::new(),
         })
         .collect();
     (snapshots, Texts(HashMap::from([((0, 0), b"x\n".to_vec())])))
@@ -879,4 +884,244 @@ fn groups_end_whole_and_the_others_keep_their_order() {
         };
         assert_eq!(others(&s.order), others(&start), "seed {seed}");
     }
+}
+
+// Spec 0516: the exact phase.
+
+/// A snapshot for the exact phase's tests: every one built at the same
+/// time, so the window never excludes a pair.
+fn exact_snap(id: &str, items: &[(FileId, VersionId)], producers: &[&str]) -> Snapshot {
+    Snapshot {
+        identity: id.to_string(),
+        build_time: 0,
+        order_hint: None,
+        items: items.to_vec(),
+        producers: producers.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+/// File `f`'s versions: version `v` is `v + 1` lines, each version a prefix
+/// of the next, so a lower version is contained in a higher one.
+fn growing(files: &[FileId], versions: u32) -> Texts {
+    let mut texts = HashMap::new();
+    for &f in files {
+        for v in 0..versions {
+            let text: String = (0..=v).map(|l| format!("file {f} line {l}\n")).collect();
+            texts.insert((f, v), text.into_bytes());
+        }
+    }
+    Texts(texts)
+}
+
+fn exact_run(
+    snapshots: &[Snapshot],
+    texts: &mut Texts,
+    settings: Settings,
+) -> (Vec<String>, ExactReport) {
+    let sorted = run(snapshots, texts, &settings);
+    let order = sorted
+        .order
+        .iter()
+        .map(|&i| snapshots[i].identity.clone())
+        .collect();
+    let report = sorted.phases.last().unwrap().exact.clone().unwrap();
+    (order, report)
+}
+
+fn exact_settings(start: Vec<usize>) -> Settings {
+    Settings {
+        start: Some(start),
+        ..listed(&[Step::Exact])
+    }
+}
+
+#[test]
+fn exact_arrows_per_pair() {
+    // a-b: two files agree, a older. b-c: one file each way. a-c: one
+    // version shared, no verdict.
+    let snapshots = [
+        exact_snap("a", &[(0, 0), (1, 0), (4, 0)], &[]),
+        exact_snap("b", &[(0, 1), (1, 1), (2, 1), (3, 0)], &[]),
+        exact_snap("c", &[(2, 0), (3, 1), (4, 0)], &[]),
+    ];
+    let mut texts = growing(&[0, 1, 2, 3, 4], 2);
+    let (order, report) = exact_run(&snapshots, &mut texts, exact_settings(vec![2, 1, 0]));
+    assert_eq!(report.arrows, 1);
+    assert_eq!(report.pairs_both_ways, 1);
+    assert_eq!(report.dropped, 0);
+    // c has no arrow: it keeps its place, first; then a before b.
+    assert_eq!(order, ["c", "a", "b"]);
+    assert_eq!(report.placed_by_arrow, [true, true, false]);
+    assert_eq!(report.unit_pairs, 3);
+    assert_eq!(report.unit_pairs_ordered, 1);
+}
+
+/// A 3-cycle a -> b (support 2), b -> c (2), c -> a (1): files 0 and 1 in
+/// a and b, 2 and 3 in b and c, 4 in c and a.
+fn three_cycle(ids: [&str; 3], supports: [u32; 3]) -> (Vec<Snapshot>, Texts) {
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    let mut c = Vec::new();
+    let mut next = 0;
+    for _ in 0..supports[0] {
+        a.push((next, 0));
+        b.push((next, 1));
+        next += 1;
+    }
+    for _ in 0..supports[1] {
+        b.push((next, 0));
+        c.push((next, 1));
+        next += 1;
+    }
+    for _ in 0..supports[2] {
+        c.push((next, 0));
+        a.push((next, 1));
+        next += 1;
+    }
+    let files: Vec<FileId> = (0..next).collect();
+    (
+        vec![
+            exact_snap(ids[0], &a, &[]),
+            exact_snap(ids[1], &b, &[]),
+            exact_snap(ids[2], &c, &[]),
+        ],
+        growing(&files, 2),
+    )
+}
+
+#[test]
+fn exact_breaks_a_cycle_by_its_unique_minimum() {
+    let (snapshots, mut texts) = three_cycle(["a", "b", "c"], [2, 2, 1]);
+    let (order, report) = exact_run(&snapshots, &mut texts, exact_settings(vec![2, 1, 0]));
+    assert_eq!((report.all, report.dropped), (1, 1));
+    assert_eq!(report.components[0].rule, Rule::U);
+    assert_eq!(order, ["a", "b", "c"]);
+}
+
+#[test]
+fn exact_ties_never_by_identity() {
+    // Equal supports and a cap of 0: every component goes to I, whose
+    // greedy step meets a three-way tie. The same roles under other names,
+    // in the same incoming order, give the same order of roles.
+    let settings = |start| Settings {
+        exact_cap: 0,
+        ..exact_settings(start)
+    };
+    let (s1, mut t1) = three_cycle(["a", "b", "c"], [1, 1, 1]);
+    let (s2, mut t2) = three_cycle(["z", "y", "x"], [1, 1, 1]);
+    let (o1, r1) = exact_run(&s1, &mut t1, settings(vec![1, 2, 0]));
+    let (o2, r2) = exact_run(&s2, &mut t2, settings(vec![1, 2, 0]));
+    assert_eq!(r1.over_cap, 1);
+    assert_eq!(r1.components[0].rule, Rule::I);
+    let role = |order: &[String], ids: [&str; 3]| -> Vec<usize> {
+        order
+            .iter()
+            .map(|o| ids.iter().position(|i| i == o).unwrap())
+            .collect()
+    };
+    assert_eq!(role(&o1, ["a", "b", "c"]), role(&o2, ["z", "y", "x"]));
+    assert_eq!(r1.dropped, r2.dropped);
+}
+
+#[test]
+fn exact_hint_order_binds() {
+    // Containment says b before a; the hints say a (1) before b (2).
+    let mut snapshots = [
+        exact_snap("a", &[(0, 1)], &[]),
+        exact_snap("b", &[(0, 0)], &[]),
+    ];
+    snapshots[0].order_hint = Some(1);
+    snapshots[1].order_hint = Some(2);
+    let mut texts = growing(&[0], 2);
+    let settings = Settings {
+        start: Some(vec![1, 0]),
+        ..listed(&[Step::Hints, Step::Exact])
+    };
+    let (order, report) = exact_run(&snapshots, &mut texts, settings);
+    assert_eq!(order, ["a", "b"]);
+    assert_eq!(report.fixed_arrows, 1);
+    // The containment arrow b -> a closes a cycle with the fixed a -> b,
+    // and only it can be dropped.
+    assert_eq!(report.dropped, 1);
+}
+
+#[test]
+fn exact_blocks_are_units() {
+    // a and b share a hint: one block. Their containment runs against the
+    // block's order; the block stays whole and in its order.
+    let mut snapshots = [
+        exact_snap("a", &[(0, 1)], &[]),
+        exact_snap("b", &[(0, 0), (1, 0)], &[]),
+        exact_snap("c", &[(1, 1)], &[]),
+    ];
+    snapshots[0].order_hint = Some(1);
+    snapshots[1].order_hint = Some(1);
+    let mut texts = growing(&[0, 1], 2);
+    let hints_only = Settings {
+        start: Some(vec![0, 2, 1]),
+        ..listed(&[Step::Hints])
+    };
+    let after_hints: Vec<String> = run(&snapshots, &mut texts, &hints_only)
+        .order
+        .iter()
+        .map(|&i| snapshots[i].identity.clone())
+        .collect();
+    let settings = Settings {
+        start: Some(vec![0, 2, 1]),
+        ..listed(&[Step::Hints, Step::Exact])
+    };
+    let (order, report) = exact_run(&snapshots, &mut texts, settings);
+    let block: Vec<&String> = after_hints.iter().filter(|i| *i != "c").collect();
+    let pos = |id: &str| order.iter().position(|o| o == id).unwrap();
+    assert_eq!(pos(block[1]), pos(block[0]) + 1, "{order:?}");
+    assert_eq!(report.block_verdicts_against, u64::from(block[0] == "a"));
+    // The block's file 1 is older than c's: the block before c.
+    assert!(pos("c") > pos("a") && pos("c") > pos("b"), "{order:?}");
+}
+
+#[test]
+fn exact_producers_separate() {
+    let pair = |pa: &[&str], pb: &[&str]| {
+        let snapshots = [
+            exact_snap("a", &[(0, 0)], pa),
+            exact_snap("b", &[(0, 1)], pb),
+        ];
+        let mut texts = growing(&[0], 2);
+        let settings = Settings {
+            separate_producers: true,
+            ..exact_settings(vec![1, 0])
+        };
+        exact_run(&snapshots, &mut texts, settings).1.arrows
+    };
+    assert_eq!(pair(&["p"], &["q"]), 0);
+    assert_eq!(pair(&["p", "q"], &["q"]), 1);
+    assert_eq!(pair(&[], &["q"]), 1);
+}
+
+#[test]
+fn exact_ties_by_incoming_order() {
+    // No shared file: no arrow; the incoming order stands.
+    let snapshots = [
+        exact_snap("a", &[(0, 0)], &[]),
+        exact_snap("b", &[(1, 0)], &[]),
+        exact_snap("c", &[(2, 0)], &[]),
+    ];
+    let mut texts = growing(&[0, 1, 2], 1);
+    let (order, report) = exact_run(&snapshots, &mut texts, exact_settings(vec![2, 0, 1]));
+    assert_eq!(order, ["c", "a", "b"]);
+    assert_eq!(report.placed_by_arrow, [false, false, false]);
+}
+
+#[test]
+fn exact_put_back_rule() {
+    use crate::minimum::Arrow;
+    // A 3-cycle, supports 3, 1, 1: G drops the weakest, ties by rank (the
+    // tail's 1 before 2); nothing can be put back.
+    let arrows = [
+        Arrow::new(0, 1, 3),
+        Arrow::new(1, 2, 1),
+        Arrow::new(2, 0, 1),
+    ];
+    assert_eq!(crate::exact::put_back_rule(&arrows, &[0, 1, 2]), vec![1]);
+    assert_eq!(crate::exact::put_back_rule(&arrows, &[0, 2, 1]), vec![2]);
 }

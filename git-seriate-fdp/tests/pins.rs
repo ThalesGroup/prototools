@@ -359,6 +359,7 @@ fn settle_ignores_pins() {
                 },
                 verify_canon: false,
                 start: None,
+                producer: None,
                 verbose: false,
             },
         )

@@ -15,6 +15,7 @@
 //! The crate reads no repository and prints nothing: the caller owns where
 //! snapshots and contents come from, and what is done with the order.
 
+mod exact;
 pub mod generate;
 mod greedy;
 mod interleaving;
@@ -51,6 +52,10 @@ pub struct Snapshot {
     pub order_hint: Option<u64>,
     /// The files this snapshot holds, each once, with its version.
     pub items: Vec<(FileId, VersionId)>,
+    /// The producers of its inputs, possibly none (spec 0516 S6). Only
+    /// compared: two snapshots have different producers when both sets are
+    /// non-empty and disjoint.
+    pub producers: Vec<String>,
 }
 
 /// Where the sort gets a version's bytes, to compare two versions of a file.
@@ -125,6 +130,13 @@ pub struct Settings {
     /// Build phase 3's graph even when no phase uses it, so that every
     /// report carries the edge score (spec 0510 S5). Off.
     pub score_edges: bool,
+    /// The exact phase's time per component (spec 0516 S1). 120 s.
+    pub exact_limit: Duration,
+    /// The exact phase's cap on minimum sets per component. 64.
+    pub exact_cap: usize,
+    /// The exact phase builds no arrow between snapshots of different
+    /// producers (P). Off.
+    pub separate_producers: bool,
 }
 
 /// A phase that can be listed in [`Settings::phases`]. Loading isn't one:
@@ -140,6 +152,10 @@ pub enum Step {
     Containment,
     /// Phase 4: the greedy search on the straddle count.
     Interleaving,
+    /// The exact phase (spec 0516): containment arrows per pair, cycles
+    /// broken by UI, an order respecting every kept arrow. Never in the
+    /// legacy order. `highs` on the command line, a provisional name.
+    Exact,
 }
 
 impl Default for Settings {
@@ -154,6 +170,9 @@ impl Default for Settings {
             phases: None,
             start: None,
             score_edges: false,
+            exact_limit: Duration::from_secs(120),
+            exact_cap: 64,
+            separate_producers: false,
         }
     }
 }
@@ -175,6 +194,7 @@ pub enum Phase {
     OrderHints,
     Containment,
     Interleaving,
+    Exact,
 }
 
 /// What one phase did, and every score after it.
@@ -203,6 +223,81 @@ pub struct PhaseReport {
     pub tau: i64,
     /// Phases 3 and 4: each move, in the order made.
     pub moved: Vec<Move>,
+    /// The exact phase only: what it decided (spec 0516 S7).
+    pub exact: Option<ExactReport>,
+}
+
+/// What the exact phase decided (spec 0516 S7). No identity: a run on a
+/// corpus nobody else can read is reported as these counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExactReport {
+    /// The containment arrows between units, and the fixed arrows of hint
+    /// order between blocks.
+    pub arrows: usize,
+    pub fixed_arrows: usize,
+    /// The arrows dropped to break cycles.
+    pub dropped: usize,
+    /// The components with a cycle, by outcome.
+    pub all: usize,
+    pub over_cap: usize,
+    pub partial: usize,
+    pub out_of_time: usize,
+    /// Per snapshot passed (its index): placed by an arrow (a kept arrow
+    /// touches its unit), or by the tie rule.
+    pub placed_by_arrow: Vec<bool>,
+    /// The pairs of units, and those the kept arrows' closure orders.
+    pub unit_pairs: u64,
+    pub unit_pairs_ordered: u64,
+    /// The pairs of snapshots, and of units, whose files point both ways.
+    pub pairs_both_ways: u64,
+    pub unit_pairs_both_ways: u64,
+    /// Verdicts between members of one block against the block's order.
+    pub block_verdicts_against: u64,
+    /// With `separate_producers` only: what separating producers did.
+    pub producers: Option<ProducerCounts>,
+    /// The time spent in the exact search, all components.
+    pub exact_time: Duration,
+    pub components: Vec<ComponentReport>,
+}
+
+/// What separating producers did (spec 0516 S7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProducerCounts {
+    /// Pairs of snapshots kept apart whose verdicts would have made an
+    /// arrow.
+    pub arrows_removed: u64,
+    /// Snapshots with no producer, which keep their arrows.
+    pub snapshots_without: usize,
+}
+
+/// One component with a cycle: sizes, outcome, rule, and time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentReport {
+    pub snapshots: usize,
+    pub units: usize,
+    /// The droppable arrows inside it.
+    pub arrows: usize,
+    pub outcome: Outcome,
+    pub rule: Rule,
+    pub dropped: usize,
+    pub time: Duration,
+}
+
+/// What the exact search returned for a component (spec 0515).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    All,
+    OverCap,
+    Partial,
+    OutOfTime,
+}
+
+/// The rule applied to a component: the union of the minimum sets (U), or
+/// the greedy rule with put-back (I).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    U,
+    I,
 }
 
 /// One move of the greedy search (phases 3 and 4).
@@ -408,6 +503,13 @@ fn sort_listed(
             // that uses it.
             Step::Containment => containment(&mut state, &search, graph.take()),
             Step::Interleaving => interleaving(&mut state, &search),
+            Step::Exact => exact::run(
+                &mut state,
+                contents,
+                comparator,
+                &search,
+                search.order_hints,
+            )?,
         };
         if report.interleaving_score.is_none() {
             report.interleaving_score = Some(interleaving::Untangle::new(&state).score());

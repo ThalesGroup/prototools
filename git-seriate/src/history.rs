@@ -64,6 +64,82 @@ pub struct Options<'a> {
     /// The order the sort starts from, instead of the load order (spec
     /// 0510 S6): each lineage starts from its snapshots' subsequence.
     pub start: Option<Start>,
+    /// The highs phase's producers (spec 0516 S8, S9), when P is on.
+    pub producer: Option<Producer>,
+}
+
+/// What a Go input's producer is, read from its `builds` record (spec 0516
+/// S8): which definition is right is measured at seriate-tuto (R20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Producer {
+    /// The main module path, as recorded.
+    Main,
+    /// The main module path without a trailing major-version element
+    /// (`/v2`, `/v3`, ...): one producer across a major version's rename.
+    MainMajor,
+    /// The `path` line: one producer per command.
+    Path,
+}
+
+impl Producer {
+    /// From the command line's spelling, which clap has checked.
+    pub fn parse(name: &str) -> Producer {
+        match name {
+            "main" => Producer::Main,
+            "main-major" => Producer::MainMajor,
+            _ => Producer::Path,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Producer::Main => "main",
+            Producer::MainMajor => "main-major",
+            Producer::Path => "path",
+        }
+    }
+
+    /// A snapshot's producers: this definition over its inputs that record
+    /// build info, sorted, each once; none for an input with no record or
+    /// `none` (spec 0516 S9).
+    pub fn of(self, builds: &std::collections::BTreeMap<String, serde_yaml::Value>) -> Vec<String> {
+        let mut out: Vec<String> = builds
+            .values()
+            .filter_map(|record| {
+                let get = |key: &str| record.get(key);
+                match self {
+                    Producer::Path => get("path")?.as_str().map(str::to_string),
+                    Producer::Main | Producer::MainMajor => {
+                        let path = get("main")?.get("path")?.as_str()?;
+                        Some(if self == Producer::MainMajor {
+                            without_major(path).to_string()
+                        } else {
+                            path.to_string()
+                        })
+                    }
+                }
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// A module path without a trailing `/vN`, N at least 2: Go's major-version
+/// suffix.
+fn without_major(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some((head, last))
+            if last.len() > 1
+                && last.starts_with('v')
+                && last[1..].bytes().all(|b| b.is_ascii_digit())
+                && last[1..].parse::<u64>().is_ok_and(|n| n >= 2) =>
+        {
+            head
+        }
+        _ => path,
+    }
 }
 
 /// A starting order, as `--start` gives it (spec 0510 S6).
@@ -78,7 +154,12 @@ pub struct Start {
 /// The record's lines saying how a non-default sort sorted: its phases and
 /// start (spec 0510 S7), its comparator and window (spec 0512 S6). None for
 /// the legacy sort, with the text comparator and the default window.
-fn sort_marks(sort: &seriation::Settings, start: Option<&Start>, comparator: &str) -> Vec<String> {
+fn sort_marks(
+    sort: &seriation::Settings,
+    start: Option<&Start>,
+    comparator: &str,
+    producer: Option<Producer>,
+) -> Vec<String> {
     let mut lines = Vec::new();
     if comparator != "text" {
         lines.push(format!("sort comparator: {comparator}"));
@@ -107,6 +188,20 @@ fn sort_marks(sort: &seriation::Settings, start: Option<&Start>, comparator: &st
     };
     lines.push(format!("sort phases: {phases}"));
     lines.push(format!("sort start: {start}"));
+    // The highs phase's settings, so that a run can be repeated (spec 0516
+    // S10).
+    if sort
+        .phases
+        .as_ref()
+        .is_some_and(|steps| steps.contains(&seriation::Step::Exact))
+    {
+        lines.push(format!(
+            "sort highs: limit {} s, cap {}, producers {}",
+            sort.exact_limit.as_secs_f64(),
+            sort.exact_cap,
+            producer.map_or("off", Producer::name)
+        ));
+    }
     lines
 }
 
@@ -117,6 +212,7 @@ pub fn step_name(step: seriation::Step) -> &'static str {
         seriation::Step::Hints => "hints",
         seriation::Step::Containment => "containment",
         seriation::Step::Interleaving => "interleaving",
+        seriation::Step::Exact => "highs",
     }
 }
 
@@ -369,7 +465,7 @@ fn settle_with(
     let mut versions = Versions::new(&target, &options.plugins);
     let snapshots: Vec<seriation::Snapshot> = inputs
         .iter()
-        .map(|input| versions.snapshot(input))
+        .map(|input| versions.snapshot(input, options.producer))
         .collect::<Result<_, _>>()?;
     if options.verify_canon {
         for input in &inputs {
@@ -851,7 +947,7 @@ pub fn score(
         let mut versions = Versions::new(&target, plugins);
         let snapshots: Vec<seriation::Snapshot> = inputs
             .iter()
-            .map(|input| versions.snapshot(input))
+            .map(|input| versions.snapshot(input, None))
             .collect::<Result<_, _>>()?;
         seriation::score(&snapshots, &mut versions, plugins.comparator, sort)
             .map_err(|e| Error::Refused(format!("scoring: {e}")))
@@ -973,6 +1069,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
                 verify_canon: false,
                 verbose: false,
                 start: options.start.clone(),
+                producer: options.producer,
             },
         )?;
     }
@@ -1121,6 +1218,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
                 plugins: copy_plugins(&options.plugins),
                 verify_canon: false,
                 start: None,
+                producer: None,
                 verbose: false,
             },
             &[],
@@ -1192,6 +1290,7 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
                 &options.sort,
                 options.start.as_ref(),
                 options.plugins.comparator.name(),
+                options.producer,
             ))
             .collect::<Vec<_>>(),
     )?;
@@ -1412,6 +1511,7 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
                 plugins: copy_plugins(&options.plugins),
                 verify_canon: false,
                 start: None,
+                producer: None,
                 verbose: false,
             },
             &[],
@@ -2028,7 +2128,11 @@ impl<'a, 'r> Versions<'a, 'r> {
         Ok(c)
     }
 
-    fn snapshot(&mut self, input: &SortInput) -> Result<seriation::Snapshot, Error> {
+    fn snapshot(
+        &mut self,
+        input: &SortInput,
+        producer: Option<Producer>,
+    ) -> Result<seriation::Snapshot, Error> {
         let mut items = Vec::new();
         for (path, oid) in &input.items {
             let next = self.files.len() as seriation::FileId;
@@ -2047,6 +2151,7 @@ impl<'a, 'r> Versions<'a, 'r> {
             build_time: s.build_time,
             order_hint: s.order_hint,
             items,
+            producers: producer.map_or_else(Vec::new, |p| p.of(&input.block.builds)),
         })
     }
 

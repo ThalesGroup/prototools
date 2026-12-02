@@ -233,6 +233,7 @@ fn settle(repo: &gix::Repository, kit: &Kit, canonicalizer: &dyn Canonicalizer) 
             },
             verify_canon: false,
             start: None,
+            producer: None,
             verbose: false,
         },
     )

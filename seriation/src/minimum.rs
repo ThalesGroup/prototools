@@ -11,9 +11,10 @@
 //! cycles the solution leaves (in batches), solve again until none is left;
 //! then exclude each minimum set found and solve again for the next.
 //!
-//! No tool calls this yet, and it is not a stable interface until a spec
-//! adopts a rule over it (0515 S1). Callers depend on [`ExactMinima`];
+//! The exact phase (spec 0516) calls it; it is not a stable interface until
+//! a spec adopts a rule over it. Callers depend on [`ExactMinima`];
 //! [`HittingSet`] is the inner trait of the loop-based [`LoopMinima`].
+//! Sets are of droppable arrows only: a fixed arrow is never in one.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -24,8 +25,24 @@ use std::time::{Duration, Instant};
 pub struct Arrow {
     pub from: usize,
     pub to: usize,
-    /// At least 1 (S1's precondition).
+    /// At least 1 for a droppable arrow (S1's precondition); not read for a
+    /// fixed one.
     pub support: u64,
+    /// Never dropped (spec 0516 S3: hint order). No cycle may be made of
+    /// fixed arrows only.
+    pub fixed: bool,
+}
+
+impl Arrow {
+    /// A droppable arrow.
+    pub fn new(from: usize, to: usize, support: u64) -> Self {
+        Arrow {
+            from,
+            to,
+            support,
+            fixed: false,
+        }
+    }
 }
 
 /// What the search found. Sets are arrow indices, ascending.
@@ -95,15 +112,37 @@ impl<S: HittingSet, F: FnMut() -> S> LoopMinima<F> {
 impl<S: HittingSet, F: FnMut() -> S> ExactMinima for LoopMinima<F> {
     fn minima(&mut self, n: usize, arrows: &[Arrow], cap: usize, limit: Duration) -> Minima {
         assert!(
-            arrows.iter().all(|a| a.support >= 1),
-            "every support is at least 1 (spec 0515 S1)"
+            arrows.iter().all(|a| a.fixed || a.support >= 1),
+            "every droppable support is at least 1 (spec 0515 S1)"
         );
         let deadline = Instant::now() + limit;
         let mut solver = (self.make)();
-        let support: Vec<u64> = arrows.iter().map(|a| a.support).collect();
+        // The solver sees the droppable arrows only, numbered apart.
+        let droppable: Vec<usize> = (0..arrows.len()).filter(|&k| !arrows[k].fixed).collect();
+        let mut local = vec![usize::MAX; arrows.len()];
+        for (i, &k) in droppable.iter().enumerate() {
+            local[k] = i;
+        }
+        let to_local = |cycles: Vec<Vec<usize>>| -> Vec<Vec<usize>> {
+            cycles
+                .into_iter()
+                .map(|c| {
+                    let c: Vec<usize> = c
+                        .into_iter()
+                        .filter(|&k| !arrows[k].fixed)
+                        .map(|k| local[k])
+                        .collect();
+                    assert!(!c.is_empty(), "a cycle of fixed arrows only (spec 0516 S3)");
+                    c
+                })
+                .collect()
+        };
+        let to_global =
+            |set: Vec<usize>| -> Vec<usize> { set.into_iter().map(|i| droppable[i]).collect() };
+        let support: Vec<u64> = droppable.iter().map(|&k| arrows[k].support).collect();
         let total: u64 = support.iter().sum();
         let mut cycles = match cycle_batch(n, arrows, &vec![true; arrows.len()], deadline) {
-            Ok(c) => c,
+            Ok(c) => to_local(c),
             Err(e) => return Minima::OutOfTime { bound: e.bound },
         };
         if cycles.is_empty() {
@@ -129,32 +168,58 @@ impl<S: HittingSet, F: FnMut() -> S> ExactMinima for LoopMinima<F> {
                 Ok(None) => unreachable!("dropping every arrow meets every cycle"),
             };
             lower = lower.max(cost);
-            match cycle_batch(n, arrows, &kept_without(arrows.len(), &set), deadline) {
+            let dropped = to_global(set.clone());
+            match cycle_batch(n, arrows, &kept_without(arrows.len(), &dropped), deadline) {
                 Err(_) => return Minima::OutOfTime { bound: lower },
                 Ok(more) if more.is_empty() => break (cost, set),
-                Ok(more) => cycles.extend(more),
+                Ok(more) => cycles.extend(to_local(more)),
             }
         };
         // Phase 2: every other set of that weight, each found one excluded.
         let mut sets = vec![first];
+        let global = |sets: Vec<Vec<usize>>| -> Vec<Vec<usize>> {
+            sets.into_iter().map(to_global).collect()
+        };
         loop {
             if sets.len() > cap {
-                return Minima::OverCap { weight, sets };
+                return Minima::OverCap {
+                    weight,
+                    sets: global(sets),
+                };
             }
             if Instant::now() >= deadline {
-                return Minima::Partial { weight, sets };
+                return Minima::Partial {
+                    weight,
+                    sets: global(sets),
+                };
             }
             match solver.solve(&support, &cycles, &sets, weight, deadline) {
-                Err(_) => return Minima::Partial { weight, sets },
-                Ok(None) => return Minima::All { weight, sets },
+                Err(_) => {
+                    return Minima::Partial {
+                        weight,
+                        sets: global(sets),
+                    }
+                }
+                Ok(None) => {
+                    return Minima::All {
+                        weight,
+                        sets: global(sets),
+                    }
+                }
                 Ok(Some((cost, set))) => {
-                    match cycle_batch(n, arrows, &kept_without(arrows.len(), &set), deadline) {
-                        Err(_) => return Minima::Partial { weight, sets },
+                    let dropped = to_global(set.clone());
+                    match cycle_batch(n, arrows, &kept_without(arrows.len(), &dropped), deadline) {
+                        Err(_) => {
+                            return Minima::Partial {
+                                weight,
+                                sets: global(sets),
+                            }
+                        }
                         Ok(more) if more.is_empty() => {
                             debug_assert_eq!(cost, weight);
                             sets.push(set);
                         }
-                        Ok(more) => cycles.extend(more),
+                        Ok(more) => cycles.extend(to_local(more)),
                     }
                 }
             }
@@ -172,7 +237,7 @@ fn kept_without(m: usize, set: &[usize]) -> Vec<bool> {
 
 /// Strongly connected components of `n` nodes over the arrows kept;
 /// iterative Tarjan. Returns each node's component.
-fn scc(n: usize, arrows: &[Arrow], kept: &[bool]) -> Vec<usize> {
+pub(crate) fn scc(n: usize, arrows: &[Arrow], kept: &[bool]) -> Vec<usize> {
     let mut out = vec![Vec::new(); n];
     for (k, a) in arrows.iter().enumerate() {
         if kept[k] {
@@ -446,10 +511,8 @@ impl Contract {
     }
 }
 
-#[cfg(feature = "exact-highs")]
 pub use highs_solver::Highs;
 
-#[cfg(feature = "exact-highs")]
 mod highs_solver {
     use super::{HittingSet, OutOfTime};
     use highs::{Col, ColProblem, HighsModelStatus, Model, Sense};
@@ -615,6 +678,7 @@ mod tests {
                             from,
                             to,
                             support: 1 + rng.below(3),
+                            fixed: false,
                         }
                     })
                     .collect();
@@ -716,6 +780,7 @@ mod tests {
                 from,
                 to,
                 support: 1,
+                fixed: false,
             })
             .collect();
         let late = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -738,6 +803,7 @@ mod tests {
             from: 0,
             to: 1,
             support: 2,
+            fixed: false,
         }];
         let found =
             LoopMinima::new(BranchAndBound::default).minima(2, &arrows, 4, Duration::from_secs(1));
@@ -758,23 +824,49 @@ mod tests {
                 from: 0,
                 to: 1,
                 support: 0,
+                fixed: false,
             },
             Arrow {
                 from: 1,
                 to: 0,
                 support: 1,
+                fixed: false,
             },
         ];
         LoopMinima::new(BranchAndBound::default).minima(2, &arrows, 4, Duration::from_secs(1));
     }
 
-    #[cfg(feature = "exact-highs")]
+    #[test]
+    fn a_fixed_arrow_is_never_dropped() {
+        // A 2-cycle whose cheap side is fixed: the dear side goes.
+        let arrows = [
+            Arrow {
+                from: 0,
+                to: 1,
+                support: 0,
+                fixed: true,
+            },
+            Arrow::new(1, 0, 5),
+        ];
+        for found in [
+            LoopMinima::new(BranchAndBound::default).minima(2, &arrows, 4, Duration::from_secs(5)),
+            LoopMinima::new(|| Highs::new(1)).minima(2, &arrows, 4, Duration::from_secs(5)),
+        ] {
+            assert_eq!(
+                found,
+                Minima::All {
+                    weight: 5,
+                    sets: vec![vec![1]]
+                }
+            );
+        }
+    }
+
     #[test]
     fn highs_matches_brute_force() {
         check_against_brute_force(&mut LoopMinima::new(|| Highs::new(1)));
     }
 
-    #[cfg(feature = "exact-highs")]
     #[test]
     fn highs_matches_branch_and_bound() {
         // Components of 6 to 12 nodes, small enough for both.
@@ -791,6 +883,7 @@ mod tests {
                         from,
                         to,
                         support: 1 + rng.below(3),
+                        fixed: false,
                     }
                 })
                 .collect();
