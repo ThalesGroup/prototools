@@ -16,8 +16,8 @@ use crate::minimum::{scc, Arrow, ExactMinima, Highs, LoopMinima, Minima};
 use crate::state::SortState;
 use crate::{
     ArrowRecord, ArrowSource, ArrowStatus, Comparator, ComponentReport, Containment, Contents,
-    DominanceCounts, Error, ExactReport, Outcome, Phase, PhaseReport, ProducerCounts, Rule,
-    Settings, Sources, VersionId,
+    DominanceCounts, Error, ExactReport, Lopsided, Outcome, Phase, PhaseReport, ProducerCounts,
+    Rule, Settings, Sources, VersionId,
 };
 
 /// Run the phase from the current order. `hints`: Hints ran earlier in the
@@ -37,12 +37,16 @@ pub(crate) fn run(
         signals,
         unreadable,
         removed_by_producers,
+        incomparable,
     } = if sources.containment {
         verdicts(state, contents, comparator, settings)?
     } else {
         Verdicts::default()
     };
-    let mut report = ExactReport::default();
+    let mut report = ExactReport {
+        incomparable,
+        ..ExactReport::default()
+    };
     let dominated = if sources.deps || sources.pins {
         let (pairs, counts) = dominance_verdicts(state, sources);
         report.dominance = Some(counts);
@@ -91,13 +95,19 @@ pub(crate) fn run(
     // Each source's arrows between units: the snapshots' verdicts summed
     // over the members, an arrow when exactly one direction is non-zero.
     let mut against = 0u64;
-    let (contain_arrows, contain_both, snap_both) =
-        unit_arrows(&contained, &unit_of, &state.pos_of, &rank, &mut against);
-    report.pairs_both_ways = snap_both;
-    report.unit_pairs_both_ways = contain_both;
+    let contain = unit_arrows(&contained, &unit_of, &state.pos_of, &rank, &mut against);
+    let contain_arrows = contain.arrows;
+    report.pairs_both_ways = contain.snap_both;
+    report.unit_pairs_both_ways = contain.unit_both;
+    report.lopsided = contain.lopsided;
+    report.lopsided_units = contain.lopsided_units;
     report.arrows = contain_arrows.len();
-    let (dom_arrows, dom_both, _) =
-        unit_arrows(&dominated, &unit_of, &state.pos_of, &rank, &mut against);
+    let dom = unit_arrows(&dominated, &unit_of, &state.pos_of, &rank, &mut against);
+    let (dom_arrows, dom_both) = (dom.arrows, dom.unit_both);
+    if let Some(d) = report.dominance.as_mut() {
+        d.lopsided = dom.lopsided;
+        d.lopsided_units = dom.lopsided_units;
+    }
     report.block_verdicts_against = against;
     // Hint order between consecutive blocks: fixed in both stages (0517 S6).
     let ordered_blocks: Vec<usize> = blocks.values().copied().collect();
@@ -172,6 +182,29 @@ pub(crate) fn run(
     }
     let kept2 = break_cycles(m, &stage2, &rank, &units, settings, 2, &mut report);
     report.dropped = (first_contain..stage2.len()).filter(|&k| !kept2[k]).count();
+    // Arrows against the incoming order (S15): built, and kept.
+    let backwards = |a: &Arrow| rank[a.from] > rank[a.to];
+    let staged_kept: HashMap<(usize, usize), bool> = (first_contain..stage2.len())
+        .map(|k| ((stage2[k].from, stage2[k].to), kept2[k]))
+        .collect();
+    for a in contain_arrows.iter().filter(|a| backwards(a)) {
+        report.against.built += 1;
+        // Kept: in stage 2 and kept there, or redundant beside a kept
+        // dominance arrow.
+        if staged_kept.get(&(a.from, a.to)).copied().unwrap_or(true) {
+            report.against.kept += 1;
+        }
+    }
+    if let Some(d) = report.dominance.as_mut() {
+        for (k, a) in dom_arrows.iter().enumerate() {
+            if backwards(a) {
+                d.against.built += 1;
+                if kept1[k] {
+                    d.against.kept += 1;
+                }
+            }
+        }
+    }
     if settings.exact_arrows {
         let fates = Fates {
             dom: &dom_arrows,
@@ -227,7 +260,8 @@ pub(crate) fn run(
     // What the arrows decided (0516 S7): the unit pairs their closure
     // orders.
     report.unit_pairs = (m as u64) * (m as u64).saturating_sub(1) / 2;
-    report.unit_pairs_ordered = closure_pairs(m, &topo, &out);
+    (report.unit_pairs_ordered, report.unit_pairs_ordered_against) =
+        closure_pairs(m, &topo, &out, &rank);
     report.placed_by_arrow = vec![false; n];
     for sid in 0..n {
         report.placed_by_arrow[state.snaps[sid].index] = touched[unit_of[sid]];
@@ -337,23 +371,34 @@ fn support_class(support: u64) -> usize {
     }
 }
 
+/// One source's arrows between units, and its pairs both ways.
+#[derive(Default)]
+struct SourceArrows {
+    arrows: Vec<Arrow>,
+    /// Pairs both ways, of units and of snapshots, and how lopsided.
+    unit_both: u64,
+    snap_both: u64,
+    lopsided: Lopsided,
+    lopsided_units: Lopsided,
+}
+
 /// One source's arrows between units, from its verdicts per pair of
 /// snapshots: summed over the units' members, an arrow when exactly one
 /// direction is non-zero, ordered by the units' ranks. Verdicts inside a
-/// unit are added to `against` when they run against its order. Returns
-/// the arrows, the unit pairs both ways, and the snapshot pairs both ways.
+/// unit are added to `against` when they run against its order.
 fn unit_arrows(
     verdicts: &PairVerdicts,
     unit_of: &[usize],
     pos_of: &[u32],
     rank: &[u32],
     against: &mut u64,
-) -> (Vec<Arrow>, u64, u64) {
-    let mut snap_both = 0;
+) -> SourceArrows {
+    let mut out = SourceArrows::default();
     let mut between: HashMap<(usize, usize), (u64, u64)> = HashMap::new();
     for (&(a, b), &(ab, ba)) in verdicts {
         if ab > 0 && ba > 0 {
-            snap_both += 1;
+            out.snap_both += 1;
+            out.lopsided.add(ab, ba);
         }
         let (ua, ub) = (unit_of[a as usize], unit_of[b as usize]);
         if ua == ub {
@@ -373,19 +418,20 @@ fn unit_arrows(
         e.0 += fwd;
         e.1 += back;
     }
-    let mut arrows = Vec::new();
-    let mut unit_both = 0;
     let mut keys: Vec<_> = between.into_iter().collect();
     keys.sort_unstable_by_key(|&((a, b), _)| (rank[a], rank[b]));
     for ((a, b), (fwd, back)) in keys {
         match (fwd > 0, back > 0) {
-            (true, false) => arrows.push(Arrow::new(a, b, fwd)),
-            (false, true) => arrows.push(Arrow::new(b, a, back)),
-            (true, true) => unit_both += 1,
+            (true, false) => out.arrows.push(Arrow::new(a, b, fwd)),
+            (false, true) => out.arrows.push(Arrow::new(b, a, back)),
+            (true, true) => {
+                out.unit_both += 1;
+                out.lopsided_units.add(fwd, back);
+            }
             (false, false) => {}
         }
     }
-    (arrows, unit_both, snap_both)
+    out
 }
 
 /// UI (0516 S4) on each component with a cycle of `arrows` over `m` units:
@@ -563,6 +609,8 @@ struct Verdicts {
     /// With `separate_producers`: the pairs it kept apart whose verdicts
     /// would have made an arrow.
     removed_by_producers: u64,
+    /// Comparisons whose versions neither extends the other (S15).
+    incomparable: u64,
 }
 
 /// S2's verdicts: instances within the window, different versions only;
@@ -587,7 +635,7 @@ fn verdicts(
     };
     let mut verdicts: PairVerdicts = HashMap::new();
     let mut separated: PairVerdicts = HashMap::new();
-    let (mut comparisons, mut signals) = (0u64, 0u64);
+    let (mut comparisons, mut signals, mut incomparable) = (0u64, 0u64, 0u64);
     let unreadable_before = comparator.unreadable();
     for (fid, file) in state.files.iter().enumerate() {
         let instances = &file.instances;
@@ -623,7 +671,11 @@ fn verdicts(
                 let older_first = match comparator.compare(&bytes[&u.version], &bytes[&v.version]) {
                     Containment::FirstInSecond => true,
                     Containment::SecondInFirst => false,
-                    Containment::Equal | Containment::Incomparable => continue,
+                    Containment::Equal => continue,
+                    Containment::Incomparable => {
+                        incomparable += 1;
+                        continue;
+                    }
                 };
                 let (a, b) = (u.sid.min(v.sid), u.sid.max(v.sid));
                 let e = if apart {
@@ -652,6 +704,7 @@ fn verdicts(
         signals,
         unreadable: comparator.unreadable() - unreadable_before,
         removed_by_producers,
+        incomparable,
     })
 }
 
@@ -733,8 +786,9 @@ fn reaches(n: usize, arrows: &[Arrow], kept: &[bool], from: usize, to: usize) ->
 }
 
 /// The pairs of units ordered by the transitive closure of `out`, a DAG in
-/// topological order `topo`: bit sets, filled in reverse order.
-fn closure_pairs(m: usize, topo: &[usize], out: &[Vec<usize>]) -> u64 {
+/// topological order `topo` (bit sets, filled in reverse order), and of
+/// those, the pairs the incoming ranks have the other way.
+fn closure_pairs(m: usize, topo: &[usize], out: &[Vec<usize>], rank: &[u32]) -> (u64, u64) {
     let words = m.div_ceil(64);
     let mut reach = vec![vec![0u64; words]; m];
     for &u in topo.iter().rev() {
@@ -747,8 +801,24 @@ fn closure_pairs(m: usize, topo: &[usize], out: &[Vec<usize>]) -> u64 {
         }
         reach[u] = row;
     }
-    reach
+    let ordered = reach
         .iter()
         .map(|row| row.iter().map(|w| u64::from(w.count_ones())).sum::<u64>())
-        .sum()
+        .sum();
+    // Those the incoming order has the other way (S15): u before v by the
+    // arrows, v before u by the ranks.
+    let mut against = 0;
+    for (u, row) in reach.iter().enumerate() {
+        for (w, &bits) in row.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let v = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if rank[v] < rank[u] {
+                    against += 1;
+                }
+            }
+        }
+    }
+    (ordered, against)
 }

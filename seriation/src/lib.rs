@@ -293,6 +293,19 @@ pub struct ExactReport {
     pub unit_pairs_both_ways: u64,
     /// Verdicts between members of one block against the block's order.
     pub block_verdicts_against: u64,
+    /// Containment's pairs both ways, by how lopsided (spec 0517 S15): of
+    /// snapshots, and of units.
+    pub lopsided: Lopsided,
+    pub lopsided_units: Lopsided,
+    /// Containment's arrows against the incoming order, built and kept.
+    pub against: Against,
+    /// Of the unit pairs the kept arrows' closure orders, those the
+    /// incoming order has the other way.
+    pub unit_pairs_ordered_against: u64,
+    /// Of the files of different versions compared (the phase's
+    /// `comparisons`), those neither of whose versions extends the other;
+    /// the ordering ones are its `signals` (spec 0517 S15).
+    pub incomparable: u64,
     /// With `separate_producers` only: what separating producers did.
     pub producers: Option<ProducerCounts>,
     /// With a dominance source only (spec 0517 S9).
@@ -314,6 +327,42 @@ pub struct ProducerCounts {
     pub arrows_removed: u64,
     /// Snapshots with no producer, which keep their arrows.
     pub snapshots_without: usize,
+}
+
+/// How lopsided the pairs with evidence both ways are (spec 0517 S15): the
+/// smaller side's share of the evidence ordering the pair (files, or
+/// modules), in three classes: under 5 %, 5 to 20 %, over 20 %; and in
+/// each, the pairs whose smaller side is a single file or module.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Lopsided {
+    pub pairs: [u64; 3],
+    pub single: [u64; 3],
+}
+
+impl Lopsided {
+    /// Count a pair with `a` one way and `b` the other, both non-zero.
+    pub fn add(&mut self, a: u64, b: u64) {
+        let (small, total) = (a.min(b), a + b);
+        let class = if small * 100 < 5 * total {
+            0
+        } else if small * 100 <= 20 * total {
+            1
+        } else {
+            2
+        };
+        self.pairs[class] += 1;
+        if small == 1 {
+            self.single[class] += 1;
+        }
+    }
+}
+
+/// Arrows against the incoming order (spec 0517 S15): those built from a
+/// unit to one the incoming order places before it, and those of them kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Against {
+    pub built: usize,
+    pub kept: usize,
 }
 
 /// One arrow of the exact phase, as built (spec 0517 S14): between units,
@@ -379,6 +428,11 @@ pub struct DominanceCounts {
     /// its two sources give them at different versions.
     pub snapshots_without_modules: usize,
     pub left_out_between_sources: usize,
+    /// Dominance's pairs both ways by how lopsided (modules), of snapshots
+    /// and of units; its arrows against the incoming order (spec 0517 S15).
+    pub lopsided: Lopsided,
+    pub lopsided_units: Lopsided,
+    pub against: Against,
 }
 
 /// One component with a cycle: its stage, sizes, outcome, rule, and time.

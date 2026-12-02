@@ -1339,3 +1339,54 @@ fn the_arrow_list_records_each_fate() {
         ]
     );
 }
+
+#[test]
+fn lopsided_classes() {
+    let mut l = Lopsided::default();
+    l.add(1, 99); // 1 %, one file
+    l.add(3, 47); // 6 %
+    l.add(20, 80); // 20 %
+    l.add(1, 1); // 50 %, one file
+    assert_eq!(l.pairs, [1, 2, 1]);
+    assert_eq!(l.single, [1, 0, 1]);
+}
+
+#[test]
+fn counts_against_the_incoming_order() {
+    // Containment: a before b and b before c; the incoming order is c, b,
+    // a. One pair both ways: c-d, three files to one.
+    let snapshots = [
+        exact_snap("a", &[(0, 0)], &[]),
+        exact_snap("b", &[(0, 1), (1, 0)], &[]),
+        exact_snap("c", &[(1, 1), (2, 0), (3, 0), (4, 0), (5, 1)], &[]),
+        exact_snap("d", &[(2, 1), (3, 1), (4, 1), (5, 0)], &[]),
+    ];
+    let mut texts = growing(&[0, 1, 2, 3, 4, 5], 2);
+    let (order, report) = exact_run(&snapshots, &mut texts, exact_settings(vec![2, 1, 0, 3]));
+    assert_eq!(order, ["a", "b", "c", "d"]);
+    // a -> b, b -> c, against the incoming order; both kept. Ordered pairs:
+    // a-b, b-c, a-c, all three against it.
+    assert_eq!(report.against, Against { built: 2, kept: 2 });
+    assert_eq!(
+        (report.unit_pairs_ordered, report.unit_pairs_ordered_against),
+        (3, 3)
+    );
+    assert_eq!(report.lopsided.pairs, [0, 0, 1]);
+    assert_eq!(report.lopsided.single, [0, 0, 1]);
+}
+
+#[test]
+fn incomparable_files_are_counted() {
+    // File 0: "a" and "b", neither extends the other. File 1: one grows.
+    let snapshots = [
+        exact_snap("x", &[(0, 0), (1, 0)], &[]),
+        exact_snap("y", &[(0, 1), (1, 1)], &[]),
+    ];
+    let mut texts = growing(&[1], 2);
+    texts.0.insert((0, 0), b"a\n".to_vec());
+    texts.0.insert((0, 1), b"b\n".to_vec());
+    let sorted = run(&snapshots, &mut texts, &exact_settings(vec![0, 1]));
+    let phase = sorted.phases.last().unwrap();
+    assert_eq!((phase.comparisons, phase.signals), (2, 1));
+    assert_eq!(phase.exact.as_ref().unwrap().incomparable, 1);
+}

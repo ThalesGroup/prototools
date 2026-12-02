@@ -224,6 +224,36 @@ defined and measured it, and 0509's pins as an option.
   9's items 1, 5 and 6 need it: the decided pairs, the contradictions,
   and the source of each wrong pair.
 
+### Counts for a corpus nobody else reads (amendment, 2026-12-02)
+
+prototools ran the phase, containment alone, on its corpus. Pairs with
+files both ways were 19 % and 39 % of all pairs in two of its three
+lineages, against 0.4 % on seriate-tuto's C++ bench, and the report
+couldn't say why. These counts tell, with no identity (sstic2027,
+`note-from-fable-2026-12-02-for-oss-three-counts-for-stats.md` and its
+answers).
+
+- **S15. In `--stats`, per source:**
+  1. **How lopsided the pairs both ways are:** the smaller side's share
+     of the evidence ordering the pair (`ab + ba`, files or modules;
+     equal and incomparable files are not in it). Counted in three
+     classes, under 5 %, 5 to 20 % and over 20 %, each with the pairs
+     whose smaller side is one file or module. For snapshot pairs, and
+     for unit pairs when blocks exist. Mostly lopsided pairs would argue
+     for a weaker majority layer; mostly balanced ones, for splitting
+     sources upstream.
+  2. **Arrows against the incoming order:** those built from a unit to
+     one the incoming order places before it, and those of them kept.
+     A redundant containment arrow counts as kept.
+  3. **Pairs against the incoming order:** of the unit pairs the kept
+     arrows' closure orders, those the incoming order has the other
+     way. This is computed on the closure's bit sets, already there.
+  4. **The files compared, in totals:** of the files of different
+     versions compared, those ordering the pair (the phase's signals),
+     those incomparable (neither version extends the other), and the
+     rest, equal in content or kept apart by producers. One counter.
+     Dominance has no incomparable module: every ranked pair is ordered.
+
 ## Alternatives considered
 
 - **One weight for all arrows** (files and modules on one scale, or a
@@ -312,4 +342,7 @@ defined and measured it, and 0509's pins as an option.
   - those between the two sources, by `seriation`.
 - **S14, as amended:** `the_arrow_list_records_each_fate` (the library)
   and `highs_arrows_out_lists_every_arrow` (git seriate) pass.
+- **S15, as amended:** `lopsided_classes`,
+  `counts_against_the_incoming_order` and
+  `incomparable_files_are_counted` pass.
 - **Test 9** waits for seriate-tuto.

@@ -778,7 +778,7 @@ fn sort_stats(report: &crate::history::Report) -> String {
         }
         let _ = writeln!(out, "{line}");
         if let Some(x) = &p.exact {
-            exact_stats(&mut out, x);
+            exact_stats(&mut out, p, x);
         }
         for m in &p.moved {
             let _ = write!(
@@ -802,7 +802,7 @@ fn sort_stats(report: &crate::history::Report) -> String {
 
 /// The highs phase's counts and its components (spec 0516 S7, S10): no
 /// identity, path or producer, so the lines can be passed on as printed.
-fn exact_stats(out: &mut String, x: &seriation::ExactReport) {
+fn exact_stats(out: &mut String, p: &seriation::PhaseReport, x: &seriation::ExactReport) {
     use std::fmt::Write as _;
     let by_arrow = x.placed_by_arrow.iter().filter(|&&b| b).count();
     let _ = writeln!(
@@ -830,6 +830,43 @@ fn exact_stats(out: &mut String, x: &seriation::ExactReport) {
         x.unit_pairs_both_ways,
         x.block_verdicts_against
     );
+    // How lopsided the pairs both ways are, and the arrows and pairs against
+    // the incoming order (spec 0517 S15).
+    let lopsided = |l: &seriation::Lopsided| {
+        format!(
+            "under 5 %: {} ({} by one), 5 to 20 %: {} ({}), over 20 %: {} ({})",
+            l.pairs[0], l.single[0], l.pairs[1], l.single[1], l.pairs[2], l.single[2]
+        )
+    };
+    let _ = writeln!(
+        out,
+        "  containment files of different versions compared: {}; ordering the pair {}, \
+         incomparable {}, the rest equal in content or kept apart by producers",
+        p.comparisons, p.signals, x.incomparable
+    );
+    let _ = writeln!(
+        out,
+        "  containment pairs both ways by the smaller side's share: snapshots {}; units {}",
+        lopsided(&x.lopsided),
+        lopsided(&x.lopsided_units)
+    );
+    let _ = writeln!(
+        out,
+        "  against the incoming order: containment arrows {} built, {} kept; unit pairs ordered \
+         by the arrows {} of {}",
+        x.against.built, x.against.kept, x.unit_pairs_ordered_against, x.unit_pairs_ordered
+    );
+    if let Some(d) = &x.dominance {
+        let _ = writeln!(
+            out,
+            "  dominance pairs both ways by the smaller side's share: snapshots {}; units {}; \
+             against the incoming order: arrows {} built, {} kept",
+            lopsided(&d.lopsided),
+            lopsided(&d.lopsided_units),
+            d.against.built,
+            d.against.kept
+        );
+    }
     if x.exact_time_by_stage[0] > std::time::Duration::ZERO || x.dominance.is_some() {
         let _ = writeln!(
             out,
