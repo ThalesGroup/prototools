@@ -331,8 +331,23 @@ repository's nixpkgs pin.
   - `exact_ties_never_by_identity`: I on a three-way tie.
 
   The benchmark's comparison stays to be run outside the tree.
-- **Test 12** (seriate-tuto's ten C++ repositories) waits for
-  seriate-tuto.
+- **Test 12 passes** (seriate-tuto, 0008 S66, 2026-12-02), on the ten
+  C++ repositories `cpp-flat-all-jittered-s0` to `s9`:
+  - **the run:** `settle --phase highs --window none` alone, from the
+    dated start, with the tools at 2d1d07c4 (git-seriate-fdp
+    1c2a9aac…);
+  - **the score:** exactly tuto's construction, 0.9744 / 0.9740, paired
+    +0.0000 ± 0.0000 over the ten seeds, against today's sort at
+    0.9433;
+  - **the phase's counts, the same on every seed:**
+    - 656,134 arrows;
+    - one component with a cycle, 104 snapshots, 48 arrows dropped by
+      U in about 4 s;
+    - all 1,476 snapshots placed by an arrow;
+    - about 100 s per seed.
+
+  Not checked: whether the orders, not only the scores, are tuto's;
+  and the cycle's members.
 - **S16, the closure:** the `prototools` bundle's runtime closure
   gains one store path, `highs-1.14.0`: 8.1 MB, its library 5.4 MB.
   libstdc++ (`gcc-lib`) was already in it. 15 store paths against 14.
