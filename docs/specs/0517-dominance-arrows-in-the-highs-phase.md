@@ -345,4 +345,37 @@ answers).
 - **S15, as amended:** `lopsided_classes`,
   `counts_against_the_incoming_order` and
   `incomparable_files_are_counted` pass.
-- **Test 9** waits for seriate-tuto.
+- **Test 9** (seriate-tuto, 0008 S67, 2026-12-02, tools at cd59b9b3, its
+  Go bench as one lineage per half): **items 1, 2, 5 and 6 pass; item 3
+  passes on the scored pairs; item 4, the null, fails.**
+  1. **Decided pairs:** 3,243 / 2 / 77 on every seed, tuto's exactly.
+  2. **Scores:** 0.9927 / 0.9849, equal to tuto's on every seed.
+  3. **`deps` alone:** within streams, 0 wrong among the 3,091 scored
+     pairs. Strictly, 3 of about 118,000 dominance lines are wrong:
+     adjacent terraform-provider-google releases (v4.55.0 → v4.53.0,
+     v4.54.0 → v4.53.0, v7.28.0 → v7.27.0, supports 4, 4 and 2). Read as
+     the later release pinning older modules, not checked. So dominance
+     is not never wrong.
+  4. **The null fails.** Each module's versions were permuted across
+     the half's executables, one draw. 135 dominance arrows survive, all
+     between projects, with supports 2 to 18. Fixed at stage 1, they make
+     stage 2 drop 3,156 containment arrows, against 44 without dominance:
+     - decided 2,726 / 131 / 465, against 2,769 / 4 / 549;
+     - score 0.9422 against 0.9798, −0.0376 against a bound of 0.001.
+
+     **S6's precedence is unsafe** where two producers share few modules:
+     agreement by chance is likely there, and a fixed arrow overrules
+     every file. `--separate-producers` doesn't help: it cuts containment
+     only (S11). The remedy is open (see below).
+  5. **Contradictions:** dominance is right in both contradicted pairs
+     that tuto's reference scores.
+  6. **The wrong pairs:** two, each decided by one containment arrow
+     within vault (v2.0.2 → v2.0.0, v2.0.2 → v2.0.1).
+- **Open, after the null:** dominance between different producers (all
+  135 surviving arrows), as a spec decision. The candidates:
+  - no dominance arrow between different producers. Every snapshot
+    with dominance states has build info, so its producer is known;
+  - a floor on the common modules;
+  - dominance between producers left droppable at stage 2.
+
+  The default sources stay `containment` (N4) until it is settled.
