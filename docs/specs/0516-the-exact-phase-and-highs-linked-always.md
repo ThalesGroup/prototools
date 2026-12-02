@@ -343,7 +343,10 @@ repository's nixpkgs pin.
     - 656,134 arrows;
     - one component with a cycle, 104 snapshots, 48 arrows dropped by
       U in about 4 s;
-    - all 1,476 snapshots placed by an arrow;
+    - all 1,476 snapshots placed by an arrow: each is touched by a
+      kept arrow. That doesn't mean the arrows decide every pair: their
+      closure orders 832,605 of 1,088,550 unit pairs (76.5 %), and the
+      incoming order, the dates, decides the rest;
     - about 100 s per seed.
 
   Not checked: whether the orders, not only the scores, are tuto's;
