@@ -184,27 +184,27 @@ pub(crate) fn run(
     }
     let kept2 = break_cycles(m, &stage2, &rank, &units, settings, 2, &mut report);
     report.dropped = (first_contain..stage2.len()).filter(|&k| !kept2[k]).count();
-    // Arrows against the incoming order (S15): built, and kept.
+    // Arrows against the incoming order (S15): built, and kept; those
+    // between units of one build time apart, on a tie (S16). A unit's
+    // build time is its first member's, the one that ranks it.
+    let unit_time: Vec<i64> = units
+        .iter()
+        .map(|m| state.snaps[m[0] as usize].build_time)
+        .collect();
+    let on_tie = |a: &Arrow| unit_time[a.from] == unit_time[a.to];
     let backwards = |a: &Arrow| rank[a.from] > rank[a.to];
     let staged_kept: HashMap<(usize, usize), bool> = (first_contain..stage2.len())
         .map(|k| ((stage2[k].from, stage2[k].to), kept2[k]))
         .collect();
-    for a in contain_arrows.iter().filter(|a| backwards(a)) {
-        report.against.built += 1;
+    for a in &contain_arrows {
         // Kept: in stage 2 and kept there, or redundant beside a kept
         // dominance arrow.
-        if staged_kept.get(&(a.from, a.to)).copied().unwrap_or(true) {
-            report.against.kept += 1;
-        }
+        let kept = staged_kept.get(&(a.from, a.to)).copied().unwrap_or(true);
+        report.against.add(on_tie(a), backwards(a), kept);
     }
     if let Some(d) = report.dominance.as_mut() {
         for (k, a) in dom_arrows.iter().enumerate() {
-            if backwards(a) {
-                d.against.built += 1;
-                if kept1[k] {
-                    d.against.kept += 1;
-                }
-            }
+            d.against.add(on_tie(a), backwards(a), kept1[k]);
         }
     }
     if settings.exact_arrows {
@@ -262,8 +262,11 @@ pub(crate) fn run(
     // What the arrows decided (0516 S7): the unit pairs their closure
     // orders.
     report.unit_pairs = (m as u64) * (m as u64).saturating_sub(1) / 2;
-    (report.unit_pairs_ordered, report.unit_pairs_ordered_against) =
-        closure_pairs(m, &topo, &out, &rank);
+    (
+        report.unit_pairs_ordered,
+        report.unit_pairs_ordered_against,
+        report.unit_pairs_ordered_on_tie,
+    ) = closure_pairs(m, &topo, &out, &rank, &unit_time);
     report.placed_by_arrow = vec![false; n];
     for sid in 0..n {
         report.placed_by_arrow[state.snaps[sid].index] = touched[unit_of[sid]];
@@ -581,13 +584,21 @@ fn dominance_verdicts(state: &SortState, sources: Sources) -> (PairVerdicts, Dom
             if a_older == 0 && b_older == 0 {
                 continue;
             }
-            if a_older > 0 && b_older > 0 {
-                counts.pairs_both_ways += 1;
-            } else {
-                let (pa, pb) = (&state.snaps[a].producers, &state.snaps[b].producers);
-                if !pa.is_empty() && !pb.is_empty() && !pa.iter().any(|p| pb.contains(p)) {
+            // Within a producer only (S18): none between two known,
+            // different producers; those that would have ordered the pair
+            // counted (S20).
+            let (pa, pb) = (
+                &state.snaps[a].states.producers,
+                &state.snaps[b].states.producers,
+            );
+            if !pa.is_empty() && !pb.is_empty() && !pa.iter().any(|p| pb.contains(p)) {
+                if a_older == 0 || b_older == 0 {
                     counts.between_producers += 1;
                 }
+                continue;
+            }
+            if a_older > 0 && b_older > 0 {
+                counts.pairs_both_ways += 1;
             }
             verdicts.insert((a as u32, b as u32), (a_older, b_older));
         }
@@ -883,9 +894,16 @@ fn reaches(n: usize, arrows: &[Arrow], kept: &[bool], from: usize, to: usize) ->
 }
 
 /// The pairs of units ordered by the transitive closure of `out`, a DAG in
-/// topological order `topo` (bit sets, filled in reverse order), and of
-/// those, the pairs the incoming ranks have the other way.
-fn closure_pairs(m: usize, topo: &[usize], out: &[Vec<usize>], rank: &[u32]) -> (u64, u64) {
+/// topological order `topo` (bit sets, filled in reverse order); of those,
+/// the pairs of two units of one build time (S16), and among the others,
+/// those the incoming ranks have the other way (S15).
+fn closure_pairs(
+    m: usize,
+    topo: &[usize],
+    out: &[Vec<usize>],
+    rank: &[u32],
+    time: &[i64],
+) -> (u64, u64, u64) {
     let words = m.div_ceil(64);
     let mut reach = vec![vec![0u64; words]; m];
     for &u in topo.iter().rev() {
@@ -904,18 +922,20 @@ fn closure_pairs(m: usize, topo: &[usize], out: &[Vec<usize>], rank: &[u32]) -> 
         .sum();
     // Those the incoming order has the other way (S15): u before v by the
     // arrows, v before u by the ranks.
-    let mut against = 0;
+    let (mut against, mut on_tie) = (0, 0);
     for (u, row) in reach.iter().enumerate() {
         for (w, &bits) in row.iter().enumerate() {
             let mut bits = bits;
             while bits != 0 {
                 let v = w * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                if rank[v] < rank[u] {
+                if time[v] == time[u] {
+                    on_tie += 1;
+                } else if rank[v] < rank[u] {
                     against += 1;
                 }
             }
         }
     }
-    (ordered, against)
+    (ordered, against, on_tie)
 }

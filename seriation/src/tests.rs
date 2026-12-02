@@ -1215,6 +1215,7 @@ fn dom_snap(id: &str, items: &[(FileId, VersionId)], deps: &[(u32, u32)]) -> Sna
         states: States {
             deps: deps.to_vec(),
             pins: Vec::new(),
+            producers: Vec::new(),
         },
         ..exact_snap(id, items, &[])
     }
@@ -1358,8 +1359,43 @@ fn producers_cut_containment_only() {
     let (order, report) = exact_run(&snapshots, &mut texts, settings);
     assert_eq!(order, ["a", "b"]);
     assert_eq!(report.arrows, 0, "containment cut");
+    // The containment producers aren't dominance's (S19): with no
+    // dominance producers, the verdict is taken.
     let d = report.dominance.unwrap();
-    assert_eq!((d.built, d.between_producers), (1, 1));
+    assert_eq!((d.built, d.between_producers), (1, 0));
+}
+
+#[test]
+fn dominance_only_within_a_producer() {
+    // a (producer p), b (q), c (unknown): each module rank one higher.
+    // a-b: known and different, no verdict, counted; a-c, b-c: verdicts.
+    let mut snapshots = [
+        dom_snap("a", &[], &[(0, 0)]),
+        dom_snap("b", &[], &[(0, 1)]),
+        dom_snap("c", &[], &[(0, 2)]),
+    ];
+    snapshots[0].states.producers = vec!["p".into()];
+    snapshots[1].states.producers = vec!["q".into()];
+    let mut texts = growing(&[], 0);
+    let (order, report) = exact_run(
+        &snapshots,
+        &mut texts,
+        with_sources(vec![1, 0, 2], false, true),
+    );
+    let d = report.dominance.unwrap();
+    assert_eq!((d.built, d.between_producers), (2, 1));
+    // b and a stay in their incoming order; c after both.
+    assert_eq!(order, ["b", "a", "c"]);
+    // Intersecting sets are one producer.
+    snapshots[0].states.producers = vec!["p".into(), "r".into()];
+    snapshots[1].states.producers = vec!["q".into(), "r".into()];
+    let (_, report) = exact_run(
+        &snapshots,
+        &mut texts,
+        with_sources(vec![1, 0, 2], false, true),
+    );
+    let d = report.dominance.unwrap();
+    assert_eq!((d.built, d.between_producers), (3, 0));
 }
 
 #[test]
@@ -1427,25 +1463,72 @@ fn lopsided_classes() {
     assert_eq!(l.single, [1, 0, 1]);
 }
 
-#[test]
-fn counts_against_the_incoming_order() {
-    // Containment: a before b and b before c; the incoming order is c, b,
-    // a. One pair both ways: c-d, three files to one.
-    let snapshots = [
+/// Containment: a before b and b before c. One pair both ways: c-d, three
+/// files to one. Every build time 0.
+fn against_corpus() -> [Snapshot; 4] {
+    [
         exact_snap("a", &[(0, 0)], &[]),
         exact_snap("b", &[(0, 1), (1, 0)], &[]),
         exact_snap("c", &[(1, 1), (2, 0), (3, 0), (4, 0), (5, 1)], &[]),
         exact_snap("d", &[(2, 1), (3, 1), (4, 1), (5, 0)], &[]),
-    ];
+    ]
+}
+
+#[test]
+fn ties_are_counted_apart() {
+    // One build time for all: the incoming order is only a tie order, so
+    // nothing is against it, and everything is on a tie (S16).
+    let mut texts = growing(&[0, 1, 2, 3, 4, 5], 2);
+    let (_, report) = exact_run(
+        &against_corpus(),
+        &mut texts,
+        exact_settings(vec![2, 1, 0, 3]),
+    );
+    assert_eq!(
+        report.against,
+        Against {
+            on_tie_built: 2,
+            on_tie_kept: 2,
+            ..Against::default()
+        }
+    );
+    assert_eq!(
+        (
+            report.unit_pairs_ordered,
+            report.unit_pairs_ordered_against,
+            report.unit_pairs_ordered_on_tie
+        ),
+        (3, 0, 3)
+    );
+}
+
+#[test]
+fn counts_against_the_incoming_order() {
+    // The incoming order is c, b, a; build times all different.
+    let mut snapshots = against_corpus();
+    for (i, s) in snapshots.iter_mut().enumerate() {
+        s.build_time = i as i64;
+    }
     let mut texts = growing(&[0, 1, 2, 3, 4, 5], 2);
     let (order, report) = exact_run(&snapshots, &mut texts, exact_settings(vec![2, 1, 0, 3]));
     assert_eq!(order, ["a", "b", "c", "d"]);
     // a -> b, b -> c, against the incoming order; both kept. Ordered pairs:
     // a-b, b-c, a-c, all three against it.
-    assert_eq!(report.against, Against { built: 2, kept: 2 });
     assert_eq!(
-        (report.unit_pairs_ordered, report.unit_pairs_ordered_against),
-        (3, 3)
+        report.against,
+        Against {
+            built: 2,
+            kept: 2,
+            ..Against::default()
+        }
+    );
+    assert_eq!(
+        (
+            report.unit_pairs_ordered,
+            report.unit_pairs_ordered_against,
+            report.unit_pairs_ordered_on_tie
+        ),
+        (3, 3, 0)
     );
     assert_eq!(report.lopsided.pairs, [0, 0, 1]);
     assert_eq!(report.lopsided.single, [0, 0, 1]);

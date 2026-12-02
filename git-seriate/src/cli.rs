@@ -961,18 +961,27 @@ fn exact_stats(out: &mut String, p: &seriation::PhaseReport, x: &seriation::Exac
     let _ = writeln!(
         out,
         "  against the incoming order: containment arrows {} built, {} kept; unit pairs ordered \
-         by the arrows {} of {}",
-        x.against.built, x.against.kept, x.unit_pairs_ordered_against, x.unit_pairs_ordered
+         by the arrows {} of {}; on a tie of build times (not against): arrows {} built, {} \
+         kept, unit pairs {}",
+        x.against.built,
+        x.against.kept,
+        x.unit_pairs_ordered_against,
+        x.unit_pairs_ordered,
+        x.against.on_tie_built,
+        x.against.on_tie_kept,
+        x.unit_pairs_ordered_on_tie
     );
     if let Some(d) = &x.dominance {
         let _ = writeln!(
             out,
             "  dominance pairs both ways by the smaller side's share: snapshots {}; units {}; \
-             against the incoming order: arrows {} built, {} kept",
+             against the incoming order: arrows {} built, {} kept; on a tie: {} built, {} kept",
             lopsided(&d.lopsided),
             lopsided(&d.lopsided_units),
             d.against.built,
-            d.against.kept
+            d.against.kept,
+            d.against.on_tie_built,
+            d.against.on_tie_kept
         );
     }
     if x.exact_time_by_stage[0] > std::time::Duration::ZERO || x.dominance.is_some() {
@@ -1013,7 +1022,7 @@ fn exact_stats(out: &mut String, p: &seriation::PhaseReport, x: &seriation::Exac
         );
         let _ = writeln!(
             out,
-            "  dominance: {} snapshot pair(s) between different producers; {} snapshot(s) with no \
+            "  dominance: {} verdict(s) not taken between different producers; {} snapshot(s) with no \
              module; {} module(s) left out where deps and pins disagree",
             d.between_producers, d.snapshots_without_modules, d.left_out_between_sources
         );

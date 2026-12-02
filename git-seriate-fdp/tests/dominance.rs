@@ -64,14 +64,26 @@ fn git(repo: &Path, args: &[&str]) -> String {
 /// Snapshots `ids`, each a Go build whose `dep` lines are `deps`, a day
 /// apart in that order, holding the same descriptor.
 fn add(repo: &Path, snapshots: &[(&str, &[(&str, &str)])]) {
+    let with_no_main: Vec<(&str, Option<&str>, &[(&str, &str)])> = snapshots
+        .iter()
+        .map(|&(id, deps)| (id, None, deps))
+        .collect();
+    add_builds(repo, &with_no_main);
+}
+
+/// As [`add`], each build with its main module when given.
+fn add_builds(repo: &Path, snapshots: &[(&str, Option<&str>, &[(&str, &str)])]) {
     let r = gix::open(repo).unwrap();
-    for (i, (id, deps)) in snapshots.iter().enumerate() {
+    for (i, (id, main, deps)) in snapshots.iter().enumerate() {
         let deps: String = deps
             .iter()
             .map(|(p, v)| format!("- {{path: {p}, version: {v}}}\n"))
             .collect();
+        let main = main.map_or_else(String::new, |m| {
+            format!("main: {{path: {m}, version: v0.0.0}}\n")
+        });
         let record: serde_yaml::Value =
-            serde_yaml::from_str(&format!("path: example.com/app\ndeps:\n{deps}")).unwrap();
+            serde_yaml::from_str(&format!("path: example.com/app\n{main}deps:\n{deps}")).unwrap();
         store::add(
             &r,
             NewSnapshot {
@@ -170,6 +182,50 @@ fn settle_by_dep_lines() {
         &["log", "-1", "--format=%B", "refs/seriate/histories/main"],
     );
     assert!(message.contains(", sources deps\n"), "{message}");
+}
+
+#[test]
+fn dominance_only_within_a_producer() {
+    // r1 is example.com/x's; r2 and r3 example.com/y's, across a major
+    // version: one producer by main-major (spec 0517 S18). Without
+    // --separate-producers.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = new_repo(tmp.path());
+    add_builds(
+        &repo,
+        &[
+            ("r1", Some("example.com/x"), &[("example.com/a", "v1.0.0")]),
+            (
+                "r2",
+                Some("example.com/y/v2"),
+                &[("example.com/a", "v1.1.0")],
+            ),
+            ("r3", Some("example.com/y"), &[("example.com/a", "v1.2.0")]),
+        ],
+    );
+    let fdp = env!("CARGO_BIN_EXE_git-seriate-fdp");
+    let (ok, err) = run(
+        fdp,
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--dry-run",
+            "--phase",
+            "highs",
+            "--highs-sources",
+            "deps",
+            "--stats",
+        ],
+    );
+    assert!(ok, "{err}");
+    // r2-r3 alone; r1-r2 and r1-r3 not taken.
+    assert!(err.contains("  dominance: arrows 1 "), "{err}");
+    assert!(
+        err.contains("dominance: 2 verdict(s) not taken between different producers"),
+        "{err}"
+    );
 }
 
 #[test]

@@ -254,21 +254,22 @@ answers).
      rest, equal in content or kept apart by producers. One counter.
      Dominance has no incomparable module: every ranked pair is ordered.
 
-### Ties and the arrows file's lines (amendment, draft, 2026-12-02)
+### Ties and the arrows file's lines (amendment, 2026-12-02)
 
 On a downstream corpus, many snapshots share a build time (an archive's
 members carry the archive's). The incoming order between them is only a
 tie order, yet S15's items 2 and 3 counted them as "against" it. And a
 reader of `--highs-arrows-out` took its `contradicted` lines for pairs.
 
-- **S16. Ties counted apart.** In S15's items 2 and 3, a unit pair whose
-  two units have the same build time is counted as "on a tie" and not
-  as "against". A unit's build time is its first member's, the one that
-  ranks it. Both counts are printed.
+- **S16. Ties counted apart.** In S15's items 2 and 3, an arrow or an
+  ordered pair between two units of the same build time is counted as
+  "on a tie", whichever way it runs, and never as "against": the
+  direction of a tie order means nothing. A unit's build time is its
+  first member's, the one that ranks it. Both counts are printed.
 - **S17. The arrows file's help** says that a contradiction marks two
   lines, one per source, while `--stats` counts unit pairs.
 
-### Dominance within a producer (amendment, draft, 2026-12-02)
+### Dominance within a producer (amendment, 2026-12-02)
 
 Test 9's null failed: with each module's versions shuffled across
 executables, 135 dominance arrows survived, all between projects, and
@@ -420,11 +421,15 @@ rule, so a miss is to be explained, not assumed to be a defect.
   - those between the two sources, by `seriation`.
 - **S14, as amended:** `the_arrow_list_records_each_fate` (the library)
   and `highs_arrows_out_lists_every_arrow` (git seriate) pass.
-- **S16, S17:** draft; test `ties_are_counted_apart`.
-- **S18 to S21:** draft; tests `dominance_only_within_a_producer`
-  (two producers: no verdict, counted; intersecting sets and an unknown
-  producer: a verdict) and, at git-seriate-fdp, the producers attached
-  with the states whatever `--separate-producers` says.
+- **S16, S17** (2026-12-02): `ties_are_counted_apart` passes, and
+  `counts_against_the_incoming_order` now gives its snapshots distinct
+  build times. S17 is in the option's help.
+- **S18 to S21** (2026-12-02): `dominance_only_within_a_producer` passes
+  in `seriation` (different producers: no verdict, counted; intersecting
+  sets and an unknown producer: a verdict). It also passes in
+  git-seriate-fdp's `tests/dominance.rs`, end to end with no
+  `--separate-producers`, two main modules across a major version
+  being one producer. Test 10 is seriate-tuto's, after a rebuild.
 - **S15, as amended:** `lopsided_classes`,
   `counts_against_the_incoming_order` and
   `incomparable_files_are_counted` pass.

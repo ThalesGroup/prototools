@@ -70,6 +70,10 @@ pub struct States {
     pub deps: Vec<(u32, u32)>,
     /// From its copies' pins.
     pub pins: Vec<(u32, u32)>,
+    /// Its producers for dominance (spec 0517 S18, S19): two snapshots get
+    /// a dominance verdict unless both sets are non-empty and disjoint.
+    /// Compared only.
+    pub producers: Vec<String>,
 }
 
 /// The exact phase's sources of arrows (spec 0517 S10).
@@ -317,6 +321,10 @@ pub struct ExactReport {
     /// Of the unit pairs the kept arrows' closure orders, those the
     /// incoming order has the other way.
     pub unit_pairs_ordered_against: u64,
+    /// Of the unit pairs the kept arrows order, those of two units of the
+    /// same build time, either way; not in `unit_pairs_ordered_against`
+    /// (spec 0517 S16).
+    pub unit_pairs_ordered_on_tie: u64,
     /// Of the files of different versions compared (the phase's
     /// `comparisons`), those neither of whose versions extends the other;
     /// the ordering ones are its `signals` (spec 0517 S15).
@@ -401,6 +409,25 @@ impl Lopsided {
 pub struct Against {
     pub built: usize,
     pub kept: usize,
+    /// Arrows between two units of the same build time, either way, where
+    /// the incoming order is only a tie order (spec 0517 S16): built, and
+    /// kept. Not in `built` or `kept`.
+    pub on_tie_built: usize,
+    pub on_tie_kept: usize,
+}
+
+impl Against {
+    /// One arrow: on a tie, against the incoming order, or neither; kept or
+    /// not.
+    pub fn add(&mut self, on_tie: bool, backwards: bool, kept: bool) {
+        if on_tie {
+            self.on_tie_built += 1;
+            self.on_tie_kept += usize::from(kept);
+        } else if backwards {
+            self.built += 1;
+            self.kept += usize::from(kept);
+        }
+    }
 }
 
 /// One arrow of the exact phase, as built (spec 0517 S14): between units,
@@ -459,8 +486,8 @@ pub struct DominanceCounts {
     pub by_support: [usize; 3],
     pub contradictions_by_support: [usize; 3],
     pub files_overruled_by_support: [u64; 3],
-    /// Snapshot pairs with a dominance verdict between different producers
-    /// (when known): a count, never cut.
+    /// Snapshot pairs between different producers whose modules order them
+    /// one way: the verdicts not taken (spec 0517 S18, S20).
     pub between_producers: u64,
     /// Snapshots with no module; modules left out of a snapshot because
     /// its two sources give them at different versions.

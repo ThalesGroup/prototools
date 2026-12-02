@@ -342,10 +342,13 @@ fn attach_states(
         out
     };
     let mut left_out = 0;
-    for (snapshot, s) in snapshots.iter_mut().zip(&states) {
+    for ((snapshot, s), input) in snapshots.iter_mut().zip(&states).zip(inputs) {
         snapshot.states = seriation::States {
             deps: ranked(&s.deps),
             pins: ranked(&s.pins),
+            // Dominance within a producer, always main-major (spec 0517
+            // S18, S19), whatever --separate-producers says.
+            producers: Producer::MainMajor.of(&input.block.builds),
         };
         left_out += s.left_out;
     }
