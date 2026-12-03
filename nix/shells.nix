@@ -320,6 +320,7 @@ with open('pyrightconfig.json', 'w') as f:
     f.write(chr(10))
 "
         install -m 644 ${lintSettings.ruffToml} ruff.toml
+        export PROTOTOOLS_LINT_OUTSIDE="${builtins.concatStringsSep " " lintSettings.outside}"
       }
 
       _hook_cargo() {

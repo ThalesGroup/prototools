@@ -104,6 +104,11 @@ let
   # ---------------------------------------------------------------------------
   lintSettings = rec {
     header = "Generated from lintSettings in nix/python.nix: do not edit by hand.";
+    # The directories outside the Python lint scope, whose other bound is
+    # git: tracked files only, as every Nix source. pythonSrc takes it here;
+    # the dev shell exports it as PROTOTOOLS_LINT_OUTSIDE, for scripts/check
+    # to lint the same files from a checkout, where untracked ones lie too.
+    outside = [ "attic" "docs" ];
     pyright = {
       pythonVersion = "3.13";
       typeCheckingMode = "standard";
@@ -115,8 +120,10 @@ let
         # The grammar's Python module: a C extension known to pyright only
         # by its stub, like the pyo3 packages above (spec 0408 S4).
         "tree-sitter-textproto"
-        "docs/mockup"
-      ];
+        # For a bare pyright and the editor, which see the checkout: the
+        # scope's directories, and stash/, ignored scratch.
+        "stash"
+      ] ++ outside;
     };
     ruffExclude = [ "docs/mockup" ];
     # pyright's settings but extraPaths, which the shell's hook adds.
@@ -143,7 +150,7 @@ let
       root = ../.;
       fileset = fs.difference
         (fs.fileFilter (f: f.hasExt "py") ../.)
-        (fs.unions [ ../attic ../docs ]);
+        (fs.unions (map (d: ../. + "/${d}") lintSettings.outside));
     };
 
   # What that Python imports, and pyright's stubs for protobuf; the dev

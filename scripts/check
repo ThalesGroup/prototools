@@ -89,6 +89,14 @@ exec > >(tee "$log") 2>&1
 cd "$repo"
 start=$SECONDS
 
+# The repository's Python, as pythonSrc takes it (nix/python.nix): the
+# tracked files, lintSettings.outside's directories left out. What lies
+# untracked in the checkout (stash/, target/) is linted nowhere.
+python_files() {
+  local outside=${PROTOTOOLS_LINT_OUTSIDE?run inside the dev shell}
+  git ls-files "*.py" | grep -vE "^(${outside// /|})/"
+}
+
 # One step: its name, then its command. Checked on its own exit status,
 # not through `set -e` across a pipe (spec 0485 S6, the 0487 incident).
 step() {
@@ -120,8 +128,7 @@ mapfile -t steps < <(nix_steps)
 # The local checks, which a ci member or a workflow step runs much later,
 # then nix.yml's own cheap steps: those before its first nix-build.
 step "cargo fmt" cargo fmt --all -- --check
-# The repository's Python, as pythonRuff lints it: attic/ and docs/ left out.
-step "ruff" sh -c 'ruff check --no-cache $(git ls-files "*.py" | grep -vE "^(attic|docs)/")'
+step "ruff" eval 'ruff check --no-cache $(python_files)'
 step "nixfmt (staged recipes)" sh -c 'nixfmt --check $(git ls-files "nixpkgs/pkgs/*.nix")'
 step "reuse lint" sh -c 'reuse lint > /dev/null || reuse lint'
 i=0
@@ -150,7 +157,7 @@ case $mode in
     # The deployed extensions first, whatever shell runs this: Python never
     # tests Nix's build of them, which may be of older Rust.
     export PYTHONPATH="$repo/target/python:${PYTHONPATH:-}"
-    step "pyright" pyright
+    step "pyright" eval 'pyright $(python_files)'
     step "pytest" pytest -p no:cacheprovider -x prototext-pyo3/tests fdp-scan-pyo3/tests
     echo "== CHECK PASSED ($((SECONDS - start)) s)"
     ;;
