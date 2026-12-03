@@ -196,17 +196,18 @@ fn apply_rules(rules: &[Rule], name: &str, inside: bool) -> String {
 }
 
 /// `variant._EDITION_ORPHANS`: options every variant renders as orphans.
+/// Not `feature_support`: an ordinary option, rendered live (spec 0522).
 const EDITION_ORPHANS: &[(&str, &[&str])] = &[
-    ("EnumOptions", &["features", "feature_support"]),
-    ("EnumValueOptions", &["features", "feature_support"]),
+    ("EnumOptions", &["features"]),
+    ("EnumValueOptions", &["features"]),
     // Not `verification`: a proto2 option, rendered live (spec 0521 S2).
-    ("ExtensionRangeOptions", &["features", "feature_support"]),
-    ("FieldOptions", &["features", "feature_support"]),
-    ("FileOptions", &["features", "feature_support"]),
-    ("MessageOptions", &["features", "feature_support"]),
-    ("MethodOptions", &["features", "feature_support"]),
-    ("OneofOptions", &["features", "feature_support"]),
-    ("ServiceOptions", &["features", "feature_support"]),
+    ("ExtensionRangeOptions", &["features"]),
+    ("FieldOptions", &["features"]),
+    ("FileOptions", &["features"]),
+    ("MessageOptions", &["features"]),
+    ("MethodOptions", &["features"]),
+    ("OneofOptions", &["features"]),
+    ("ServiceOptions", &["features"]),
 ];
 
 /// `variant._merge_orphans`: the edition orphans, then the file's, each
@@ -631,9 +632,7 @@ mod test_variant {
                 .get(kind)
                 .is_some_and(|o| o.iter().any(|x| x == name))
         };
-        EDITION_KINDS
-            .iter()
-            .all(|k| has(k, "features") && has(k, "feature_support"))
+        EDITION_KINDS.iter().all(|k| has(k, "features"))
     }
 
     #[test]
@@ -647,6 +646,14 @@ mod test_variant {
         // `verification` is a proto2 option, rendered live (spec 0521 S2).
         assert!(
             !v.orphans["ExtensionRangeOptions"].contains(&"verification".to_string()),
+            "{:?}",
+            v.orphans
+        );
+        // `feature_support`, an ordinary option, rendered live (spec 0522).
+        assert!(
+            v.orphans
+                .values()
+                .all(|o| !o.contains(&"feature_support".to_string())),
             "{:?}",
             v.orphans
         );

@@ -107,4 +107,5 @@ googleapis has no editions file, hence no custom feature.
 - googleapis, rendered and recompiled: its 7,771 files compile; of its
   99,718 options messages set, 99,709 come back byte for byte. The other
   9 lack `feature_support`, a built-in orphan dropped by design (spec 0438
-  N3), set only on descriptor.proto's own feature fields.
+  N3), set only on descriptor.proto's own feature fields; rendered since
+  spec 0522.

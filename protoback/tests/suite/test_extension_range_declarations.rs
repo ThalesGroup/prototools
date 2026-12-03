@@ -9,8 +9,7 @@
 //! `protoc --retain_options` does. Those are rendered live and compile back
 //! to the same set; a set without them renders as before.
 
-use crate::common::{protoback, protoc, render_set, stock_include, tmp, tools};
-use std::path::Path;
+use crate::common::{protoc_set, render_set, render_to, stock_include, tmp, tools, without_option};
 
 /// Three declarations (one matching an `extend`, one repeated, one
 /// reserved) and a range with `verification` alone.
@@ -30,32 +29,6 @@ message M {
 extend M { optional int32 a = 100; }
 "#;
 
-/// `name` in `dir` compiled to `out`, source-retention options kept or not.
-fn compile(dir: &Path, name: &str, out: &Path, retain: bool) -> Vec<u8> {
-    let mut args = vec![
-        format!("-I{}", dir.display()),
-        format!("--descriptor_set_out={}", out.display()),
-    ];
-    if retain {
-        args.push("--retain_options".into());
-    }
-    args.push(name.into());
-    protoc(args);
-    std::fs::read(out).unwrap()
-}
-
-/// protoback run on `files` under `input`, into `output`; its stderr.
-fn render(input: &Path, output: &Path, files: &[&str]) -> String {
-    let mut args = vec![
-        format!("-I{}", input.display()),
-        format!("--proto-out={}", output.display()),
-    ];
-    args.extend(files.iter().map(|f| f.to_string()));
-    let run = protoback(&args);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    run.stderr
-}
-
 /// `source` compiled with the options retained, rendered, and the rendering
 /// compiled the same way: both sets, and the rendered text.
 fn round_trip(test: &str, source: &str) -> (Vec<u8>, Vec<u8>, String) {
@@ -64,10 +37,10 @@ fn round_trip(test: &str, source: &str) -> (Vec<u8>, Vec<u8>, String) {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::create_dir_all(&input).unwrap();
     std::fs::write(src.join("d.proto"), source).unwrap();
-    let before = compile(&src, "d.proto", &input.join("d.pb"), true);
-    render(&input, &output, &["d.pb"]);
+    let before = protoc_set(&src, "d.proto", &input.join("d.pb"), true);
+    render_to(&input, &output, &["d.pb"]);
     let text = std::fs::read_to_string(output.join("d.proto")).unwrap();
-    let after = compile(&output, "d.proto", &dir.join("again.pb"), true);
+    let after = protoc_set(&output, "d.proto", &dir.join("again.pb"), true);
     (before, after, text)
 }
 
@@ -126,8 +99,8 @@ fn test_a_stripped_set_renders_bare_ranges() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::create_dir_all(&input).unwrap();
     std::fs::write(src.join("d.proto"), DECLARED).unwrap();
-    compile(&src, "d.proto", &input.join("d.pb"), false);
-    render(&input, &output, &["d.pb"]);
+    protoc_set(&src, "d.proto", &input.join("d.pb"), false);
+    render_to(&input, &output, &["d.pb"]);
     let text = std::fs::read_to_string(output.join("d.proto")).unwrap();
     assert_eq!(
         text,
@@ -162,17 +135,17 @@ fn test_descriptor_proto_declarations() {
         let run = dir.join(if retain { "kept" } else { "stripped" });
         let (input, output) = (run.join("in"), run.join("out"));
         std::fs::create_dir_all(input.join("google/protobuf")).unwrap();
-        let before = compile(
+        let before = protoc_set(
             &stock_include(),
             name,
             &input.join("google/protobuf/descriptor.pb"),
             retain,
         );
-        render(&input, &output, &["google/protobuf/descriptor.pb"]);
+        render_to(&input, &output, &["google/protobuf/descriptor.pb"]);
         let text = std::fs::read_to_string(output.join(name)).unwrap();
         if retain {
             assert!(declarations(&before) > 0);
-            let after = compile(&output, name, &run.join("again.pb"), true);
+            let after = protoc_set(&output, name, &run.join("again.pb"), true);
             assert_eq!(declarations(&after), declarations(&before), "{text}");
             assert_eq!(
                 text.matches("declaration = {").count(),
@@ -185,33 +158,14 @@ fn test_descriptor_proto_declarations() {
     }
 }
 
-/// `source` without its `[declaration = {…}]` lists, and without the
-/// `declaration` field: a descriptor.proto older than the option.
-fn without_declarations(source: &str) -> String {
-    let mut out = String::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("declaration = {") {
-        let open = rest[..at].rfind('[').unwrap();
-        let close = at + rest[at..].find("];").unwrap();
-        out.push_str(rest[..open].trim_end());
-        out.push(';');
-        rest = &rest[close + 2..];
-    }
-    out.push_str(rest);
-    out.lines()
-        .filter(|l| !l.contains("repeated Declaration declaration = 2"))
-        .map(|l| format!("{l}\n"))
-        .collect()
-}
-
 /// S4: read against a descriptor.proto that lacks the field, the
 /// declarations are unknown fields, written as orphans with W22.
 #[test]
-fn test_a_descriptor_without_the_field() {
+fn test_a_descriptor_without_the_declaration_field() {
     if !tools(&["protoc"]) {
         return;
     }
-    let dir = tmp("test_a_descriptor_without_the_field");
+    let dir = tmp("test_a_descriptor_without_the_declaration_field");
     let (src, old, input, output) = (
         dir.join("src"),
         dir.join("old"),
@@ -223,16 +177,24 @@ fn test_a_descriptor_without_the_field() {
     std::fs::create_dir_all(old.join("google/protobuf")).unwrap();
     std::fs::create_dir_all(input.join("google/protobuf")).unwrap();
     std::fs::write(src.join("d.proto"), DECLARED).unwrap();
-    compile(&src, "d.proto", &input.join("d.pb"), true);
+    protoc_set(&src, "d.proto", &input.join("d.pb"), true);
     let stock = std::fs::read_to_string(stock_include().join(name)).unwrap();
-    std::fs::write(old.join(name), without_declarations(&stock)).unwrap();
-    compile(
+    std::fs::write(
+        old.join(name),
+        without_option(
+            &stock,
+            "declaration",
+            &["repeated Declaration declaration = 2"],
+        ),
+    )
+    .unwrap();
+    protoc_set(
         &old,
         name,
         &input.join("google/protobuf/descriptor.pb"),
         false,
     );
-    let stderr = render(&input, &output, &["d.pb", "google/protobuf/descriptor.pb"]);
+    let stderr = render_to(&input, &output, &["d.pb", "google/protobuf/descriptor.pb"]);
     if crate::via_text::on() {
         // protoc prints the option by its name, which the input's
         // descriptor.proto lacks: the text path skips it, with T4.

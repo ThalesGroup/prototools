@@ -69,7 +69,7 @@ options are proto2.
   is an ordinary proto2 option, stored at runtime retention, left out by
   association with `features` (spec 0028) and the only difference left
   in `descriptor.proto`'s round trip after this spec. It gets its own
-  spec.
+  spec, 0522.
 - **N3.** Supporting a protoc that predates extension declarations as
   the compiler of the output. A descriptor that holds the options came
   from a compiler that knew them.

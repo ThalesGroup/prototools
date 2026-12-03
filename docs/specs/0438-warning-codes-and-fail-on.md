@@ -56,6 +56,8 @@ by spec 0427) is ignored silently, so a stale variant looks meaningful.
 - **N2.** Changing what is warned about, beyond G4, G5 and W2's wording.
 - **N3.** The built-in orphans (`features`, `feature_support`,
   `verification`, `map_entry`), dropped by design: no code, no warning.
+  Since specs 0521 and 0522, `verification` and `feature_support` are
+  rendered live.
 - **N4.** A machine-readable warning file (`--warnings-json`): the codes
   on each line are enough for the downstream use that asked for 0438.
 

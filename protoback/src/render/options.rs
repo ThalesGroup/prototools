@@ -305,12 +305,12 @@ impl Scope<'_> {
 }
 
 /// `canonize_opt_name` for a built-in option: its short name, `None` for
-/// `features` and `feature_support` (rendered elsewhere, or not at all);
-/// an orphan when the variant lists it. The nine options messages,
+/// `features` (its own syntax, rendered elsewhere); an orphan when the
+/// variant lists it. `feature_support` is an ordinary option (spec 0522). The nine options messages,
 /// `OneofOptions` included.
 fn builtin_name(variant: &Variant, kind: Options, field: &Field) -> Option<(String, bool)> {
     let short = field.name().to_string();
-    if short == "features" || short == "feature_support" {
+    if short == "features" {
         return None;
     }
     let orphan = variant

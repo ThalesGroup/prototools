@@ -467,6 +467,88 @@ where
     }
 }
 
+/// `name` in `dir` compiled alone to `out`, source-retention options kept
+/// (`--retain_options`) or not; the set's bytes (specs 0521, 0522).
+pub fn protoc_set(dir: &Path, name: &str, out: &Path, retain: bool) -> Vec<u8> {
+    let mut args = vec![
+        format!("-I{}", dir.display()),
+        format!("--descriptor_set_out={}", out.display()),
+    ];
+    if retain {
+        args.push("--retain_options".into());
+    }
+    args.push(name.into());
+    protoc(args);
+    std::fs::read(out).unwrap()
+}
+
+/// protoback run on `files` under `input`, its output in `output`; its
+/// stderr, the run required to succeed.
+pub fn render_to(input: &Path, output: &Path, files: &[&str]) -> String {
+    let mut args = vec![
+        format!("-I{}", input.display()),
+        format!("--proto-out={}", output.display()),
+    ];
+    args.extend(files.iter().map(|f| f.to_string()));
+    let run = protoback(&args);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.stderr
+}
+
+/// A `.proto` source without the option `name`: each `name = {…}` entry of
+/// an options list dropped with its comma, a list left empty dropped, and
+/// the lines holding one of `fields` (the option's own definition): a
+/// descriptor.proto older than the option (specs 0521, 0522).
+pub fn without_option(source: &str, name: &str, fields: &[&str]) -> String {
+    let opening = format!("{name} = {{");
+    let mut s = source.to_string();
+    while let Some(start) = s.find(&opening) {
+        // The entry's closing brace, strings skipped.
+        let (mut depth, mut quoted, mut end) = (0, false, start);
+        for (i, c) in s[start..].char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                '{' if !quoted => depth += 1,
+                '}' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let after = s[end..].trim_start();
+        if let Some(rest) = after.strip_prefix(',') {
+            // Followed by another entry: the comma goes with it.
+            let rest = rest.trim_start().to_string();
+            s = format!("{}{rest}", &s[..start]);
+        } else {
+            // The last entry: the comma before it goes.
+            let head = s[..start].trim_end();
+            let head = head.strip_suffix(',').unwrap_or(head);
+            s = format!("{head}{after}");
+        }
+    }
+    // Lists left empty.
+    let mut from = 0;
+    while let Some(open) = s[from..].find('[').map(|o| from + o) {
+        if s[open + 1..].trim_start().starts_with(']') {
+            let close = open + 1 + s[open + 1..].find(']').unwrap();
+            let head = s[..open].trim_end().len();
+            s = format!("{}{}", &s[..head], &s[close + 1..]);
+            from = head;
+        } else {
+            from = open + 1;
+        }
+    }
+    s.lines()
+        .filter(|l| !fields.iter().any(|f| l.contains(f)))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 /// `files`, under `root`, compiled with their imports into the set `out`;
 /// the set's bytes.
 pub fn compile_set(root: &Path, files: &[&str], out: &Path) -> Vec<u8> {

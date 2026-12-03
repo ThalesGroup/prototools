@@ -38,6 +38,9 @@ user of `main`:
   options are rendered when the descriptor holds them, as a set written
   with `protoc --retain_options` does (spec 0521). They were left out, or
   written as `///` comments; output for other descriptors is unchanged.
+- protoback: `feature_support` (a feature field's or a feature value's
+  editions) is rendered (spec 0522). It was left out without a trace,
+  and a rendered feature set accepted uses its original refused.
 
 ## 0.4.0 — 2026-11-25
 

@@ -313,7 +313,8 @@ so `render_features_block` returns an empty block immediately, and no
 
 1. **`features` already suppressed by generic path.**  `canonize_opt_name`
    in `mappings.py` explicitly returns `''` for `features` and
-   `feature_support` field names.  `dump_option` short-circuits on empty
+   `feature_support` field names. (Since spec 0522, `features` only:
+   `feature_support` is an ordinary option, rendered by the generic path.)  `dump_option` short-circuits on empty
    name and returns an empty block.  No `exclude=` entry is needed in the
    generic path — the suppression is already in place.
 

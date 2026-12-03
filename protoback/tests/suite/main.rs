@@ -40,6 +40,7 @@ mod test_extension_field_options;
 mod test_extension_range_declarations;
 mod test_fdp_plugin;
 mod test_feature_resolution;
+mod test_feature_support;
 mod test_filter_config;
 mod test_instantiate;
 mod test_oneof_and_range_options;
