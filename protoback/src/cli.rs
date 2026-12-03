@@ -222,6 +222,13 @@ pub struct Cli {
     )]
     pub repair_skew: bool,
     #[arg(
+        long = "assume-feature",
+        value_name = "[EDITION:]FEATURE=VALUE",
+        help = "Where a file written as editions lacks the source-only feature FEATURE (one a compiler strips from what it embeds), write it with VALUE, in every edition where it exists or in EDITION alone (2024, 2026), marked `// assumed` and reported (W38); a feature the descriptor holds is kept (spec 0523). Repeatable. Meant to make the output compile: the most permissive values (enforce_naming_style=STYLE_LEGACY, default_symbol_visibility=EXPORT_ALL) lift the checks. A file that lacked the feature may then compile back with an empty file-level `features` its input had not, and an assumed visibility can make it more permissive than its source; without the option, the output compiles back to the input. The assumption is visible in the output, and nowhere after it.",
+        help_heading = "Rendering"
+    )]
+    pub assume_feature: Vec<String>,
+    #[arg(
         long = "no-builtin",
         help = "Do not fill in, from built-in copies, the well-known files and the descriptor.proto the input lacks.",
         help_heading = "Variant / Schema"

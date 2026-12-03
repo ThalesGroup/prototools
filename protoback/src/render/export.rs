@@ -60,13 +60,23 @@ pub fn exports(shared: &Shared<'_>, defaults: &VisibilityDefaults) -> Exports {
         let edition = super::file::file_edition(f);
         let visibility =
             written_as_editions && f.syntax() == b"editions" && edition >= EDITION_2024;
-        // The file's own default, else its edition's (its file-level
-        // feature is source-retained: descriptors seldom carry it).
+        // The file's own default, else the one assumed (spec 0523 S5),
+        // else its edition's (its file-level feature is source-retained:
+        // descriptors seldom carry it).
         let default = f
             .options()
             .and_then(|o| o.features())
             .filter(|fs| fs.has_default_symbol_visibility())
             .map(|fs| fs.default_symbol_visibility())
+            .or_else(|| {
+                visibility
+                    .then(|| {
+                        shared
+                            .assumptions
+                            .value("default_symbol_visibility", edition)
+                    })
+                    .flatten()
+            })
             .or_else(|| {
                 defaults
                     .iter()

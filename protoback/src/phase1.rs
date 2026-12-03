@@ -231,7 +231,7 @@ const OPTION_CARRIERS: &[&str] = &[
 ];
 
 /// The stock descriptor, the tools' embedded copy, decoded.
-fn stock_descriptor() -> Option<DynamicMessage> {
+pub(crate) fn stock_descriptor() -> Option<DynamicMessage> {
     use prototext_upb::descriptor_access::FileDescriptorSet;
     let def = Pool::vendored().get_message_by_name("google.protobuf.FileDescriptorSet")?;
     let set = DynamicMessage::decode(&def, crate::variant::stock_descriptor_pb()).ok()?;

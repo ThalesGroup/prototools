@@ -7,6 +7,7 @@
 
 mod affinity;
 mod alloc;
+mod assume;
 mod cli;
 mod complete;
 mod console;
@@ -298,6 +299,11 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
             "Invalid value for '--fail-on': unknown warning code '{code}'"
         ));
     }
+    // --assume-feature's form (spec 0523 S1); its features, once the
+    // descriptor is read.
+    if let Err(e) = assume::check_form(&cli.assume_feature) {
+        return usage(&e);
+    }
     // Spec 0447 S6: the profiles, under the command line: an option it
     // leaves at its default takes the profiles' value; lists accumulate.
     let mut profile_folders = Vec::new();
@@ -346,6 +352,16 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         }
         fail_on.append(&mut cli.fail_on);
         cli.fail_on = fail_on;
+        let mut assume_feature: Vec<String> = prof
+            .lists
+            .get("assume_feature")
+            .cloned()
+            .unwrap_or_default();
+        if let Err(e) = assume::check_form(&assume_feature) {
+            return usage(&e);
+        }
+        assume_feature.append(&mut cli.assume_feature);
+        cli.assume_feature = assume_feature;
         profile_folders = prof.folders;
     }
     // First: every warning from here on is counted (spec 0438 S4); the
@@ -609,6 +625,8 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         edition_defaults: Default::default(),
         edition_names: Default::default(),
         visibility_defaults: Default::default(),
+        features: Default::default(),
+        assumptions: Default::default(),
         seed_nodes: BTreeSet::new(),
         schema_db_extra_nodes: Vec::new(),
         plugin,
@@ -641,6 +659,19 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         }
         run.events.flush();
         return failed(&format!("Error: {}", fatal.message()), |m| eprintln!("{m}"));
+    }
+    // Spec 0523 S2: the declarations, against the descriptor read.
+    match assume::check(
+        &cli.assume_feature,
+        &run.features,
+        &run.edition_names,
+        run.variant.portable.is_some(),
+    ) {
+        Ok(a) => run.assumptions = a,
+        Err(e) => {
+            run.events.flush();
+            return usage(&e);
+        }
     }
     if let Some(failure) = run.plugin.as_ref().and_then(plugin::Plugin::failure) {
         run.events.flush();
@@ -783,6 +814,8 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         variant: &run.variant,
         edition_defaults: &run.edition_defaults,
         edition_names: &run.edition_names,
+        features: &run.features,
+        assumptions: &run.assumptions,
         exports: None,
         repairs: None,
         options_fqns: render::options_fqns(&run.db, &run.variant),

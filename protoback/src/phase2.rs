@@ -160,6 +160,17 @@ pub fn run(r: &mut Run, topo: &mut Topology) -> Result<(), DescriptorProtoError>
         r.db.file_by_name(&descriptor)
             .map(|f| visibility_defaults(&FileDescriptorProto(f.as_ref())))
             .unwrap_or_default();
+    // The features of the descriptor the output is compiled against: under
+    // --target portable, protoc's (spec 0523 S7).
+    r.features = if r.variant.portable.is_some() {
+        crate::phase1::stock_descriptor()
+            .map(|f| crate::assume::features(&FileDescriptorProto(f.as_ref())))
+            .unwrap_or_default()
+    } else {
+        r.db.file_by_name(&descriptor)
+            .map(|f| crate::assume::features(&FileDescriptorProto(f.as_ref())))
+            .unwrap_or_default()
+    };
     Ok(())
 }
 

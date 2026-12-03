@@ -18,6 +18,7 @@ mod via_text;
 
 mod test_aggregate_options;
 mod test_anomalies;
+mod test_assume_feature;
 mod test_blob_root_and_defaults;
 mod test_comments;
 mod test_completion_scripts;

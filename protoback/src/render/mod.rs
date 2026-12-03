@@ -55,6 +55,10 @@ pub struct Shared<'a> {
     pub edition_defaults: &'a EditionDefaults,
     /// The input's `Edition` names, for the edition line (spec 0457 S2).
     pub edition_names: &'a crate::phase2::EditionNames,
+    /// The descriptor's `FeatureSet` fields, and the features assumed
+    /// (spec 0523).
+    pub features: &'a crate::assume::Features,
+    pub assumptions: &'a crate::assume::Assumptions,
     /// `--export-used`: the symbols to write `export`, and those it can't
     /// (spec 0458).
     pub exports: Option<&'a export::Exports>,

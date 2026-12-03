@@ -48,7 +48,7 @@ const CHOICES: &[(&str, &[&str])] = &[
 ];
 const STRINGS: &[&str] = &["descriptor", "target", "editions"];
 const BOOLS: &[&str] = &["import_descriptor", "emit_descriptor"];
-const LISTS: &[&str] = &["builtin", "fail_on"];
+const LISTS: &[&str] = &["builtin", "fail_on", "assume_feature"];
 
 /// The profiles named, merged in order.
 #[derive(Debug, Default)]

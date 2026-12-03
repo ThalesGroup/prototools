@@ -247,11 +247,41 @@ fn portable_turns_protocs_naming_check_off_in_edition_2024_files() {
     );
     assert!(!read(&r.out.join("e23.proto")).contains(LINE));
     assert!(!read(&r.out.join("e24.proto")).contains(LINE));
+    // The target's own declaration (spec 0523 S7): the line marked.
+    assert!(read(&r.out.join("e.proto")).contains(&format!(
+        "{LINE}  // assumed: not in the descriptor (--target portable)"
+    )));
     // Only under portable.
     let r = run(&dir, &[]);
     assert_eq!(r.status, 0, "{}", r.stderr);
     assert!(!read(&r.out.join("e.proto")).contains(LINE));
     assert!(!r.stderr.contains("W30"), "{}", r.stderr);
+    // The caller's declaration for the feature replaces the target's: its
+    // value, W38, no W30.
+    let r = run(
+        &dir,
+        &[
+            "--target",
+            "portable",
+            "--assume-feature",
+            "enforce_naming_style=STYLE2024",
+        ],
+    );
+    assert_eq!(r.status, 0, "{}", r.stderr);
+    let e = read(&r.out.join("e.proto"));
+    assert!(!e.contains(LINE), "{e}");
+    assert!(
+        e.contains(
+            "option features.enforce_naming_style = STYLE2024;  \
+             // assumed: not in the descriptor (--assume-feature)"
+        ),
+        "{e}"
+    );
+    assert!(
+        !r.stderr.contains("W30") && r.stderr.contains("W38"),
+        "{}",
+        r.stderr
+    );
 }
 
 /// An extension in the vendor's range `980 to 989`, which protoc's

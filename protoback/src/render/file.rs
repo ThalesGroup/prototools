@@ -342,6 +342,41 @@ pub fn features_block(
             depth,
         ));
     }
+    // Spec 0523 S9: the descriptor's other features it holds, source-only
+    // ones among them when it kept them, by the descriptor's own FeatureSet.
+    const RESOLVED: [&str; 6] = [
+        "field_presence",
+        "enum_type",
+        "repeated_field_encoding",
+        "utf8_validation",
+        "message_encoding",
+        "json_format",
+    ];
+    for feature in ctx.shared.features {
+        if RESOLVED.contains(&feature.name.as_str()) {
+            continue;
+        }
+        if !fs.0.has_by_number(feature.number) {
+            continue;
+        }
+        let Some(prototext_upb::Value::Enum(v)) = fs.0.get_by_number(feature.number) else {
+            continue;
+        };
+        let value = feature
+            .values
+            .iter()
+            .find(|(_, &n)| n == v)
+            .map_or_else(|| v.to_string(), |(name, _)| name.clone());
+        let name = &feature.name;
+        out.push(Line::code(
+            if inline {
+                format!("features.{name} = {value},")
+            } else {
+                format!("option features.{name} = {value};")
+            },
+            depth,
+        ));
+    }
     // The custom features, the feature set's extensions (spec 0435): written
     // as custom options are, after `features.`, the feature set read again
     // where their extensions are known.
@@ -822,7 +857,7 @@ fn render_body(
     out.div_maybe(depth);
 
     let mut options = file_options(ctx, f, depth);
-    options.extend(legacy_naming_style(ctx, f, depth));
+    options.extend(assumed_features(ctx, f, depth));
     if !options.is_empty() {
         out.extend(options);
         out.div_maybe(depth);
@@ -1073,44 +1108,63 @@ fn render_body(
 
 /// `render_file_options`: the file's options, standalone; A3 when the pool
 /// refused the file, or when they cannot be rendered.
-/// Spec 0447, --target portable: protoc checks names from edition 2024
-/// on, a check a vendor's compiler may not have made, and no option of
-/// protoc's turns it off. An edition 2024 (or later) file written as
-/// editions, not setting `enforce_naming_style` itself, is written with
-/// `option features.enforce_naming_style = STYLE_LEGACY;` (W30). Its
-/// descriptor keeps the input's options.
-fn legacy_naming_style(
+/// Spec 0523: the source-only features the file's descriptor lacks, written
+/// as `--assume-feature` declares (S3, S4), each marked and reported (W38),
+/// in a file written as editions whose edition has the feature. Spec 0447
+/// S5b's naming rule is `--target portable`'s own declaration (S7), still
+/// reported as W30: protoc checks names from edition 2024 on, a check a
+/// vendor's compiler may not have made. The descriptor keeps the input's
+/// options (S6).
+fn assumed_features(
     ctx: &Ctx<'_, '_>,
     f: &prototext_upb::descriptor_access::FileDescriptorProto<'_>,
     depth: usize,
 ) -> Block {
-    // descriptor.proto's EDITION_2024.
-    const EDITION_2024: i32 = 1001;
     let mut out = Block::new();
-    let sets_it = f
-        .options()
-        .and_then(|o| o.features())
-        .is_some_and(|fs| fs.has_enforce_naming_style());
-    if ctx.shared.variant.portable.is_none()
-        || !ctx.editions_target()
-        || ctx.edition.is_none_or(|e| e < EDITION_2024)
-        || sets_it
-    {
+    let Some(edition) = ctx.edition.filter(|_| ctx.editions_target()) else {
         return out;
-    }
-    out.push(Line::code(
-        "option features.enforce_naming_style = STYLE_LEGACY;",
-        depth,
-    ));
+    };
+    let stored = f.options().and_then(|o| o.features());
     let file = ctx.file_name();
-    ctx.events.borrow_mut().push(RenderEvent::Squash(
-        "W30",
-        format!(
-            "'{file}': option features.enforce_naming_style = STYLE_LEGACY added: \
-             protoc checks names from edition 2024 on (--target portable)"
-        ),
-        serde_json::json!({ "file": file }),
-    ));
+    for a in ctx.shared.assumptions.for_edition(edition) {
+        let (name, value) = (&a.feature.name, &a.value);
+        if stored
+            .as_ref()
+            .is_some_and(|fs| fs.0.has_by_number(a.feature.number))
+        {
+            continue;
+        }
+        let by = if a.by_target {
+            "--target portable"
+        } else {
+            "--assume-feature"
+        };
+        out.push(Line::code(
+            format!("option features.{name} = {value};  // assumed: not in the descriptor ({by})"),
+            depth,
+        ));
+        let (code, message) = if a.by_target {
+            (
+                "W30",
+                format!(
+                    "'{file}': option features.{name} = {value} added: \
+                     protoc checks names from edition 2024 on (--target portable)"
+                ),
+            )
+        } else {
+            (
+                "W38",
+                format!(
+                    "'{file}': option features.{name} = {value} assumed: not in the descriptor"
+                ),
+            )
+        };
+        ctx.events.borrow_mut().push(RenderEvent::Squash(
+            code,
+            message,
+            serde_json::json!({ "file": file }),
+        ));
+    }
     out
 }
 

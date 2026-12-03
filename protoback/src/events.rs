@@ -125,6 +125,10 @@ pub const CODES: &[(&str, &str)] = &[
         "the Python protobuf imported is older than reproto's descriptor.proto",
     ),
     (
+        "W38",
+        "a source-only feature the descriptor lacks, written as --assume-feature declares (spec 0523)",
+    ),
+    (
         "T1",
         "text: a field by number declared nowhere, read as length-delimited",
     ),
@@ -148,7 +152,7 @@ pub fn is_code(code: &str) -> bool {
 /// most actionable first (spec 0041), then by code.
 const SQUASHED_ORDER: &[&str] = &[
     "W5", "W4", "W6", "W19", "W20", "W21", "W22", "W28", "W30", "W31", "W32", "W33", "W34", "W35",
-    "W36", "T1", "T2", "T3", "T4",
+    "W36", "W38", "T1", "T2", "T3", "T4",
 ];
 
 const KNOCK_ON: &str = "the descriptor pool refused its import '";

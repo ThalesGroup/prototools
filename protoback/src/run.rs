@@ -65,6 +65,10 @@ pub struct Run {
     pub edition_names: EditionNames,
     /// Its `default_symbol_visibility` defaults (spec 0458 S2).
     pub visibility_defaults: VisibilityDefaults,
+    /// Its `FeatureSet` fields, and `--assume-feature`'s declarations
+    /// checked against them (spec 0523).
+    pub features: crate::assume::Features,
+    pub assumptions: crate::assume::Assumptions,
     /// Phase 3's nodes, which phases 4 to 6 mark.
     pub graph: Graph,
     /// Phase 5's seeds.

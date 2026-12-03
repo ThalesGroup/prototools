@@ -41,6 +41,12 @@ user of `main`:
 - protoback: `feature_support` (a feature field's or a feature value's
   editions) is rendered (spec 0522). It was left out without a trace,
   and a rendered feature set accepted uses its original refused.
+- protoback: `--assume-feature [EDITION:]FEATURE=VALUE` (spec 0523): a
+  source-only feature a descriptor lacks (`enforce_naming_style`,
+  `default_symbol_visibility`), written as the caller declares, marked
+  `// assumed` and reported (W38), so that a file that set it compiles
+  again. Features a descriptor stores, source-only ones included, are now
+  all written. `--target portable`'s naming line is marked the same way.
 
 ## 0.4.0 — 2026-11-25
 
