@@ -134,9 +134,10 @@ let
 
   # workspaceSrc — all workspace crate sources + filtered fixture dirs, minus
   # target/ artefact trees.  Used by rustFmt, rustClippy, rustTests.
-  workspaceSrc = trackedSource {
-    root   = ./.;
-    fileset = pkgs.lib.fileset.difference
+  # The fileset, apart from the source: trackedSource gives a store path
+  # (spec 0520), which lib.fileset cannot take back, so cratesIoSrc and
+  # stagingSrc extend this instead.
+  workspaceFileset = pkgs.lib.fileset.difference
       (pkgs.lib.fileset.unions [
         (crane.fileset.commonCargoSources ./.)
         # cargo-hakari's settings, which rust.hakariCheck reads.
@@ -249,6 +250,10 @@ let
         # 0375 S1): its own Cargo project, built by its own derivation.
         (pkgs.lib.fileset.maybeMissing ./grehack2026/game)
       ]);
+
+  workspaceSrc = trackedSource {
+    root    = ./.;
+    fileset = workspaceFileset;
   };
 
   # NOTE: per-crate src isolation is not feasible with a single Cargo workspace
@@ -523,7 +528,7 @@ let
   cratesIoSrc = trackedSource {
     root    = ./.;
     fileset = pkgs.lib.fileset.unions [
-      (pkgs.lib.fileset.fromSource workspaceSrc)
+      workspaceFileset
       ./README.md
     ];
   };
@@ -863,7 +868,7 @@ let
     in trackedSource {
       root    = ./.;
       fileset = fs.unions [
-        (fs.fromSource workspaceSrc)
+        workspaceFileset
         (noPyc ./tree-sitter-textproto)
         (noPyc ./prototext-pyo3/tests)
         (noPyc ./fdp-scan-pyo3/tests)

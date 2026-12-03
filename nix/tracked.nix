@@ -25,8 +25,13 @@ let
     else fileset;
 in {
   inherit tracked;
-  toSource = { root, fileset }: lib.fileset.toSource {
+  # The filtered tree's store path, not the lib.fileset value: crane's
+  # mkDummySrc and vendorCargoDeps crawl a filtered source's origSrc, the
+  # checkout itself, for Cargo.toml and cargo config files, so an untracked
+  # crate in the checkout entered the dependencies' dummy source. A store
+  # path has no origin to crawl (spec 0520).
+  toSource = { root, fileset }: "${lib.fileset.toSource {
     inherit root;
     fileset = tracked fileset;
-  };
+  }}";
 }
