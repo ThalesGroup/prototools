@@ -6,6 +6,35 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased
+
+The corpus-lab branch, merged into `main`: git-seriate's work on
+sorting extracted descriptors (specs 0492 to 0519). What changes for a
+user of `main`:
+
+### Changed
+
+- git-seriate: the default comparator for descriptors is the element
+  comparator (spec 0513), on measurements. A sort can give a different
+  order than before; `--comparator text` gives the former comparator.
+- Build: seriation links HiGHS always (spec 0516 S13), found by
+  pkg-config, its headers read by bindgen with libclang. A downstream
+  build with its own recipe must provide `highs`, `pkg-config` and
+  bindgen's hook (nixpkgs' `rustPlatform.bindgenHook`); `default.nix`
+  and the dev shell do.
+
+### Added
+
+- git seriate-fdp: each Go input's build info recorded in its snapshot,
+  format 4 (spec 0514). Re-extracting a store extracted before is
+  optional; `settle --stats` says, per lineage, how many snapshots
+  record build info and how many Go snapshots lack it.
+- git-seriate: `settle --phase highs` (specs 0516 to 0518), an exact
+  phase that breaks the cycles of the sort's arrows at a minimum cost,
+  with its options (`--highs-sources`, `--highs-arrows-out`,
+  `--highs-verdicts-out`, …). Opt-in: the default phases are unchanged.
+  **Experimental:** the phase's name and its options may change.
+
 ## 0.4.0 — 2026-11-25
 
 ### Added

@@ -141,7 +141,8 @@ enum Command<E: Subcommand> {
         /// the order they run, each as often as listed: build-time, hints,
         /// containment, interleaving, highs, or none alone for none. The
         /// legacy order (build-time, containment, interleaving) by default;
-        /// highs (spec 0516) only when listed.
+        /// highs (spec 0516) only when listed. highs is experimental: its
+        /// name and its options may change.
         #[arg(
             long = "phase",
             value_name = "NAME",
@@ -150,10 +151,11 @@ enum Command<E: Subcommand> {
         phases: Vec<String>,
         /// The highs phase: the exact search's time per component with a
         /// cycle, in seconds, after which the greedy rule decides it. 120.
+        /// Experimental, as the phase.
         #[arg(long, value_name = "SECONDS")]
         highs_limit: Option<f64>,
         /// The highs phase: the minimum sets enumerated per component, past
-        /// which the greedy rule decides it. 64.
+        /// which the greedy rule decides it. 64. Experimental, as the phase.
         #[arg(long, value_name = "N")]
         highs_cap: Option<usize>,
         /// The highs phase: no arrow between snapshots of different
@@ -162,14 +164,14 @@ enum Command<E: Subcommand> {
         /// trailing /vN. For experiments: main, the main module path as
         /// recorded, which splits a project at each major version; path,
         /// the path line, which splits it at each command too. Off by
-        /// default.
+        /// default. Experimental, as the phase.
         #[arg(long, value_name = "DEFINITION", value_parser = ["main", "main-major", "path"])]
         separate_producers: Option<String>,
         /// The highs phase's sources of arrows, a comma list (spec 0517):
         /// containment (the files), deps (dominance over the dep lines of
         /// the build info), pins (dominance over the copies' pins). deps and
         /// pins need a front end that reads them (git seriate-fdp).
-        /// containment by default.
+        /// containment by default. Experimental, as the phase.
         #[arg(long, value_name = "LIST")]
         highs_sources: Option<String>,
         /// The highs phase: write every arrow it built, each lineage's under
@@ -178,7 +180,8 @@ enum Command<E: Subcommand> {
         /// dominance, hint), support, status (kept, redundant, dropped at
         /// stage 1 or 2), and contradicted or not; - for standard output
         /// (spec 0517 S14). A contradiction marks two lines, one per source,
-        /// where --stats counts it once per unit pair (S17).
+        /// where --stats counts it once per unit pair (S17). Experimental,
+        /// as the phase: the columns may change.
         #[arg(long, value_name = "FILE")]
         highs_arrows_out: Option<PathBuf>,
         /// The highs phase: write the comparator's verdict on each file of
@@ -187,12 +190,14 @@ enum Command<E: Subcommand> {
         /// identities in identity order (a, b), the file's path, and
         /// a-first, b-first or incomparable; - for standard output. Holds
         /// every comparison in memory until the phase ends, about 16 bytes
-        /// each (spec 0518).
+        /// each (spec 0518). Experimental, as the phase: the columns may
+        /// change.
         #[arg(long, value_name = "FILE")]
         highs_verdicts_out: Option<PathBuf>,
         /// With --highs-verdicts-out: list the pairs a --highs-arrows-out
         /// file names instead, both ways or not, a block's members taken
         /// one by one; only theirs are held in memory (spec 0518 S4).
+        /// Experimental, as the phase.
         #[arg(long, value_name = "FILE", requires = "highs_verdicts_out")]
         highs_verdicts_pairs: Option<PathBuf>,
         /// Start the sort from this order instead of the identities' byte

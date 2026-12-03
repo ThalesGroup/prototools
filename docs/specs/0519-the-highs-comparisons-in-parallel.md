@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0519 — the highs phase's comparisons in parallel
 
-Status: draft
+Status: draft (accepted by the user on 2026-12-02; not implemented)
 App: seriation, git-seriate, git-seriate-fdp
 Refs: docs/specs/0516-the-exact-phase-and-highs-linked-always.md (S2:
         the verdicts per pair),
