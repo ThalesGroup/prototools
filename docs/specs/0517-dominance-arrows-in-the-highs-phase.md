@@ -429,7 +429,7 @@ rule, so a miss is to be explained, not assumed to be a defect.
   sets and an unknown producer: a verdict). It also passes in
   git-seriate-fdp's `tests/dominance.rs`, end to end with no
   `--separate-producers`, two main modules across a major version
-  being one producer. Test 10 is seriate-tuto's, after a rebuild.
+  being one producer. Test 10 passes (below).
 - **S15, as amended:** `lopsided_classes`,
   `counts_against_the_incoming_order` and
   `incomparable_files_are_counted` pass.
@@ -467,3 +467,29 @@ rule, so a miss is to be explained, not assumed to be a defect.
   - dominance between producers left droppable at stage 2.
 
   The default sources stay `containment` (N4) until it is settled.
+
+  Settled by S18 to S21: no dominance verdict between different
+  producers.
+- **Test 10** (seriate-tuto, 0008 S70, 2026-12-02, tools at 8d479009,
+  the same bench, `containment,deps`): **both bounds pass on the
+  all-scored score; draw 1 of the null is outside on the same-line
+  score.**
+  1. **Real data:** 3,207 / 2 / 113 on all ten seeds (2 wrong, the
+     bound). Score 0.9922 / 0.9851 against 0.9927 / 0.9849, paired
+     −0.0005 ± 0.0007. Equal to tuto's construction of S68 to the
+     fourth decimal: the phase's own cycle rule makes no difference
+     here.
+  2. **Verdicts not taken between producers:** 33,891 and 121,306,
+     155,197 in all, exactly tuto's count of dominance arrows between
+     producers in S68. 123,488 dominance arrows kept.
+  3. **The null,** five draws: equal to containment alone in draws 0,
+     2, 3 and 4. In draw 1 one dominance arrow survives: 2,769 / 7 / 546
+     against 2,769 / 4 / 549: three pairs turn wrong, −0.0009 on the
+     all-scored score, within 0.003. The same-line score falls by
+     0.0050: outside the bound, not a pass. The bound was set on the
+     all-scored score without saying so. The surviving arrow (its
+     producer, its support, the three pairs it turns wrong) is not
+     looked at.
+
+  The default sources stay `containment` (N4); changing them is a
+  decision not taken here.
