@@ -294,7 +294,8 @@ All items below have been verified.  Full details in `docs/reproto/proto2-proto3
   both proto2 and proto3; renders via generic options path unchanged (findings
   Part XVIII).
 - **Extension range options** (`verification`, `declaration`) —
-  `RETENTION_SOURCE`; not stored; no rendering needed (findings Part VII).
+  `RETENTION_SOURCE`: absent from a binary's descriptors, present in a set
+  written with `--retain_options`; rendered when present (spec 0521).
 - **`import weak` in editions** — accepted; `weak_dependency` populated
   identically to proto2 (findings Part XVI).
 - **`message_set_wire_format` in editions** — accepted by protoc 32.1;

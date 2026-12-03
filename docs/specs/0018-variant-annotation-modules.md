@@ -163,7 +163,7 @@ always merges the following entries (they cannot be removed by a variant):
 |-------------------------|-----------------------------------------------|
 | `EnumOptions`           | `features`, `feature_support`                 |
 | `EnumValueOptions`      | `features`, `feature_support`                 |
-| `ExtensionRangeOptions` | `features`, `feature_support`, `verification` |
+| `ExtensionRangeOptions` | `features`, `feature_support` (`verification` until spec 0521) |
 | `FieldOptions`          | `features`, `feature_support`                 |
 | `FileOptions`           | `features`, `feature_support`                 |
 | `MessageOptions`        | `features`, `feature_support`                 |

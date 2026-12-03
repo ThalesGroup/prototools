@@ -199,10 +199,8 @@ fn apply_rules(rules: &[Rule], name: &str, inside: bool) -> String {
 const EDITION_ORPHANS: &[(&str, &[&str])] = &[
     ("EnumOptions", &["features", "feature_support"]),
     ("EnumValueOptions", &["features", "feature_support"]),
-    (
-        "ExtensionRangeOptions",
-        &["features", "feature_support", "verification"],
-    ),
+    // Not `verification`: a proto2 option, rendered live (spec 0521 S2).
+    ("ExtensionRangeOptions", &["features", "feature_support"]),
     ("FieldOptions", &["features", "feature_support"]),
     ("FileOptions", &["features", "feature_support"]),
     ("MessageOptions", &["features", "feature_support"]),
@@ -636,7 +634,6 @@ mod test_variant {
         EDITION_KINDS
             .iter()
             .all(|k| has(k, "features") && has(k, "feature_support"))
-            && has("ExtensionRangeOptions", "verification")
     }
 
     #[test]
@@ -647,6 +644,12 @@ mod test_variant {
         assert!(v.import_rules.is_empty());
         assert!(v.namespace_rules.is_empty());
         assert!(has_edition_orphans(&v), "{:?}", v.orphans);
+        // `verification` is a proto2 option, rendered live (spec 0521 S2).
+        assert!(
+            !v.orphans["ExtensionRangeOptions"].contains(&"verification".to_string()),
+            "{:?}",
+            v.orphans
+        );
     }
 
     /// The built-in variant: its root, its stem `google-protobuf`, its file

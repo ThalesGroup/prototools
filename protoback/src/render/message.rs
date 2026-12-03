@@ -994,7 +994,7 @@ fn reserved(ctx: &Ctx<'_, '_>, m: &DescriptorProto<'_>, depth: usize, scope: &st
             r.options().map(|o| o.0),
             true,
             depth + 1,
-            &["declaration"],
+            &[],
             scope,
         ) {
             Ok(t) => t,

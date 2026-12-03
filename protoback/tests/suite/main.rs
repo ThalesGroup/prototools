@@ -37,6 +37,7 @@ mod test_emit_extension_ranges;
 mod test_emit_scoring_graphs;
 mod test_entry_points;
 mod test_extension_field_options;
+mod test_extension_range_declarations;
 mod test_fdp_plugin;
 mod test_feature_resolution;
 mod test_filter_config;

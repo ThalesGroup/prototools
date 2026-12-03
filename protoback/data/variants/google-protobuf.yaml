@@ -18,7 +18,7 @@ namespace_rewrites: []
 orphans:
   EnumOptions:            [features, feature_support]
   EnumValueOptions:       [features, feature_support]
-  ExtensionRangeOptions:  [features, feature_support, verification]
+  ExtensionRangeOptions:  [features, feature_support]
   FieldOptions:           [features, feature_support]
   FileOptions:            [features, feature_support]
   MessageOptions:         [features, feature_support, map_entry]

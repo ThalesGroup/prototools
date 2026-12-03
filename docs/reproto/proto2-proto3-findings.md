@@ -375,8 +375,9 @@ metadata — it is **semantically required** for correct wire-level decoding.
 
 **Extension range options (f18):** `HasField("options") == False` for a
 plain `extensions 100 to 199;` declaration.  Range options (`verification`,
-`declaration`, `features`) are `RETENTION_SOURCE` — they do not survive
-into the descriptor.  No rendering needed.
+`declaration`) are `RETENTION_SOURCE`: a compiler's embedded descriptors
+lack them, a set written with `--retain_options` keeps them, and protoback
+renders them when present (spec 0521).
 
 ---
 

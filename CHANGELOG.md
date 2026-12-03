@@ -34,6 +34,10 @@ user of `main`:
   with its options (`--highs-sources`, `--highs-arrows-out`,
   `--highs-verdicts-out`, …). Opt-in: the default phases are unchanged.
   **Experimental:** the phase's name and its options may change.
+- protoback: an extension range's `declaration` and `verification`
+  options are rendered when the descriptor holds them, as a set written
+  with `protoc --retain_options` does (spec 0521). They were left out, or
+  written as `///` comments; output for other descriptors is unchanged.
 
 ## 0.4.0 — 2026-11-25
 
