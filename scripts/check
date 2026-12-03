@@ -8,10 +8,12 @@
 #                    the Rust tests, pyright and pytest, with ci's options
 #                    at `--profile quick`; the pyo3 extensions deployed
 #                    first when stale (scripts/deploy-extensions)
-#   check --nix      the quick world's CI, `nix-build -A ci-quick`, after
-#                    the preflight: the optimistic run before a push
+#   check --nix      the quick world's CI, after the preflight: ci-quick,
+#                    then its siblings pypi-quick and crates-io; a push is
+#                    decided on it (spec 0525)
 #   check --release  the release world's CI: nix.yml's Nix steps in
-#                    nix.yml's order, after the preflight (spec 0485 S6)
+#                    nix.yml's order, after the preflight (spec 0485 S6);
+#                    before a tagged release
 #
 # Usage:
 #   scripts/check [--nix | --release | --preflight] [--staging]
@@ -169,6 +171,11 @@ case $mode in
       printf '  %s\n' $untracked
     fi
     nix_step "nix-build -A ci-quick"
+    # ci's siblings in nix.yml, at the quick profile (spec 0525): the
+    # wheels, and the crates' packaging (no compilation: the same in both
+    # worlds). A push is decided here; --release is for a tagged release.
+    nix_step "nix-build -A pypi-quick"
+    nix_step "nix-build -A crates-io"
     echo "== CI-QUICK PASSED ($((SECONDS - start)) s)"
     ;;
   release)

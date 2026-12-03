@@ -1066,6 +1066,11 @@ builtins.mapAttrs
   # push, `scripts/check --nix`.
   ci-quick             = if cargoProfile == "quick" then ci
                          else (import ./default.nix (args // { cargoProfile = "quick"; })).ci;
+  # The wheels the same way, which `scripts/check --nix` builds after
+  # ci-quick: a push is decided on the quick world, ci's siblings included
+  # (spec 0525).
+  pypi-quick           = if cargoProfile == "quick" then pypi
+                         else (import ./default.nix (args // { cargoProfile = "quick"; })).pypi;
   full-tests           = full-tests;
   googleapis-pbs       = python.googleapisPbs;
   googleapis-db        = python.googleapisDb;
