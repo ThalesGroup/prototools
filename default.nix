@@ -563,10 +563,15 @@ let
     set -euo pipefail
     mkdir -p "$out"
 
-    # Compile WKT .proto files (from prototext/wkt/SOURCES) into one FDS.
+    # Compile WKT .proto files (from prototext/wkt/SOURCES) into one FDS,
+    # source-retention options kept: the decompiled copies users browse
+    # are then the official sources (descriptor.proto's extension
+    # declarations), not what generated code embeds. The scoring graph is
+    # the same either way (spec 0524).
     protoc \
       --descriptor_set_out="$out/wkt.desc" \
       --include_imports \
+      --retain_options \
       ${pkgs.lib.concatStringsSep " \\\n      " wktSources}
 
     # Build the Hopcroft scoring graph from the WKT descriptor.
