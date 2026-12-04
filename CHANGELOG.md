@@ -22,6 +22,9 @@ user of `main`:
   build with its own recipe must provide `highs`, `pkg-config` and
   bindgen's hook (nixpkgs' `rustPlatform.bindgenHook`); `default.nix`
   and the dev shell do.
+- Build: pyo3 0.29.3 and pyo3-stub-gen 0.23.3 in the lock (patch
+  releases, no manifest change), so that a downstream lock resolving the
+  latest ones agrees with ours: pyo3 allows one version per build.
 
 ### Added
 

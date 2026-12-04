@@ -26,8 +26,7 @@ either = { version = "1", features = ["use_std"] }
 foldhash = { version = "0.2" }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
 hashbrown = { version = "0.17" }
-itertools-582f2526e08bb6a0 = { package = "itertools", version = "0.14" }
-itertools-a6292c17cd707f01 = { package = "itertools", version = "0.11" }
+itertools = { version = "0.10" }
 libc = { version = "0.2" }
 memchr = { version = "2" }
 num-integer = { version = "0.1", features = ["i128"] }
@@ -53,7 +52,7 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 either = { version = "1", features = ["use_std"] }
 foldhash = { version = "0.2" }
 hashbrown = { version = "0.17" }
-itertools-a6292c17cd707f01 = { package = "itertools", version = "0.11" }
+itertools = { version = "0.10" }
 libc = { version = "0.2" }
 memchr = { version = "2" }
 num-integer = { version = "0.1", features = ["i128"] }
