@@ -122,8 +122,11 @@ but the list is one corpus's, and a line matching anywhere counts.
   - `retention --states`: per snapshot, machine-readable, read-only, one
     tab-separated line, every field present (`-` when empty): identity,
     state, the lineage holding it, the candidate count, the trace count,
-    and the first evidence (path, then the option: a built-in by its field
-    name, an extension by its full name with its number in parentheses);
+    the first evidence (path, then the option: a built-in by its field
+    name, an extension by its full name with its number in parentheses),
+    and, for a `keeps` snapshot, the count of its files lacking an option
+    that an element-equal copy elsewhere keeps (S3's case, per snapshot,
+    added at the consumer's suggestion after its ready check);
   - identities go to standard output only, which the caller asked for,
     about its own store; no option hides them.
 - **S7. The summary,** on standard error, counts only (0517 G4: no

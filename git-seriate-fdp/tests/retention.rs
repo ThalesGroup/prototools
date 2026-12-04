@@ -357,7 +357,7 @@ fn a_snapshot_keeping_one_option_and_lacking_another_is_keeps_and_counted() {
     );
     let v = s.verdict("mixed");
     assert_eq!(v.state, State::Keeps);
-    assert!(v.lacking);
+    assert_eq!(v.lacking, 1);
     let (_, summary) = s.run(None, false, false);
     assert!(
         summary.contains("keeps with a lacking candidate: 1"),
@@ -403,7 +403,7 @@ fn keeps_as_skips_the_stated_and_the_summary_counts_a_mixing_lineage() {
     // `--states`: tab-separated, every field present.
     let (out, _) = s.run(None, false, true);
     for line in out.lines() {
-        assert_eq!(line.split('\t').count(), 7, "{line:?}");
+        assert_eq!(line.split('\t').count(), 8, "{line:?}");
     }
     assert!(
         out.contains("gamma-stripped\tstrips\tmixed\t1\t-\t"),

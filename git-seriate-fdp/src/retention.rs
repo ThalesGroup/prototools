@@ -410,8 +410,9 @@ pub struct Verdict {
     pub traces: usize,
     /// The first evidence: a path, and the option (or the trace).
     pub evidence: Option<(String, String)>,
-    /// `keeps`, with a candidate file lacking an option another copy keeps.
-    pub lacking: bool,
+    /// `keeps`: its files lacking an option that an element-equal copy at
+    /// the same path elsewhere keeps (S3: counted, nothing concluded).
+    pub lacking: usize,
 }
 
 /// The whole store's verdicts, and the schema's disagreements.
@@ -502,13 +503,13 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
             }
         }
         let (state, evidence, lacking) = match keeps {
-            Some(e) => (State::Keeps, Some(e), !candidates.is_empty()),
+            Some(e) => (State::Keeps, Some(e), candidates.len()),
             None if !candidates.is_empty() || !traces.is_empty() => (
                 State::Strips,
                 candidates.first().or(traces.first()).cloned(),
-                false,
+                0,
             ),
-            None => (State::Unknown, None, false),
+            None => (State::Unknown, None, 0),
         };
         verdicts.push(Verdict {
             identity: identity.clone(),
@@ -562,7 +563,7 @@ pub fn run(repo: &gix::Repository, options: &Options) -> Result<(String, String)
                 }
             };
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 v.identity,
                 v.state.word(),
                 dash(v.lineage.as_deref()),
@@ -570,6 +571,7 @@ pub fn run(repo: &gix::Repository, options: &Options) -> Result<(String, String)
                 count(v.traces),
                 dash(v.evidence.as_ref().map(|e| e.0.as_str())),
                 dash(v.evidence.as_ref().map(|e| e.1.as_str())),
+                count(v.lacking),
             ));
         }
     }
@@ -613,7 +615,7 @@ pub fn summary(report: &Report, skipped: usize) -> String {
             .iter()
             .filter(|x| x.candidates == 0 && x.traces > 0)
             .count(),
-        v.iter().filter(|x| x.lacking).count(),
+        v.iter().filter(|x| x.lacking > 0).count(),
         mixing,
         skipped,
         report.disagreements,

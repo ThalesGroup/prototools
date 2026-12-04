@@ -103,7 +103,8 @@ enum Fdp {
         all: bool,
         /// Per snapshot, tab-separated, `-` for an empty field: identity,
         /// state, lineage, candidates, traces, the first evidence's path and
-        /// option.
+        /// option, and for a `keeps` snapshot its files lacking an option a
+        /// copy elsewhere keeps.
         #[arg(long)]
         states: bool,
     },
