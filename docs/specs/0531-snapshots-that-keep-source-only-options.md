@@ -185,6 +185,11 @@ them): no `keeps`. Implemented in `git-seriate-fdp/src/retention.rs`: a
 wire reader of its own, by field number, unknown fields and extensions
 included; no new dependency.
 
-To fill in from the consumer's own run (it offered a ready check of S7:
-mixing lineages 0 on its corpus today, 1 on its backup before its 27
-were moved), with the time a store of its size takes.
+On a downstream store of 220 snapshots (its ready check, 2026-12-04):
+46 keep, 146 strip (38 on one candidate only, none on traces alone), 28
+unknown; 9 keeps with a lacking candidate; no disagreement between
+copies. Mixing lineages 0 on the store as it stands, 1 on a copy with the
+statements from before its 27 were moved; there, `--keeps-as` proposed
+exactly the 27 it had stated by hand. The 73 executables, which its hand
+test only called "not keeping", read `strips` on candidates. About 90 s
+and 1.03 GB of memory per run.
