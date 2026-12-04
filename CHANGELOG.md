@@ -39,6 +39,14 @@ user of `main`:
 
 ### Added
 
+- git seriate-fdp: `retention` (spec 0531): which snapshots keep options
+  marked `retention = RETENTION_SOURCE`, which strip them (with their
+  evidence: an element-equal copy keeping one, or the empty `features {}`
+  protoc leaves), and which are unknown. Which options are source-only is
+  read from every `descriptor.proto` the store holds (package
+  `google.protobuf` or `proto2`) and ours. `--keeps-as LINEAGE` lists the
+  snapshots that keep, for `git seriate lineage set --from -`; `--states`,
+  every snapshot's state; a summary of counts goes to standard error.
 - git seriate-fdp: each Go input's build info recorded in its snapshot,
   format 4 (spec 0514). Re-extracting a store extracted before is
   optional; `settle --stats` says, per lineage, how many snapshots

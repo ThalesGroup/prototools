@@ -11,6 +11,7 @@ pub mod elements;
 pub mod extract;
 pub mod gobuild;
 pub mod hints;
+pub mod retention;
 pub mod rules;
 
 use std::path::{Path, PathBuf};

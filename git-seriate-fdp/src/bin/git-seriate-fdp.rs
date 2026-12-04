@@ -84,6 +84,29 @@ enum Fdp {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Which snapshots keep source-only options, and which strip them.
+    ///
+    /// Each snapshot of the store is `keeps` (a file sets an option marked
+    /// `retention = RETENTION_SOURCE`), `strips` (none does, and a copy at
+    /// the same path elsewhere, equal by elements, does, or a file shows the
+    /// empty `features {}` protoc leaves) or `unknown`. Only `keeps` is
+    /// stable: the others move as the store grows. Which options are
+    /// source-only is read from every descriptor.proto the store holds, and
+    /// ours (spec 0531). A summary of counts goes to standard error.
+    Retention {
+        /// The `keeps` snapshots as `<identity> <LINEAGE>` lines, for `git
+        /// seriate lineage set --from -`; only those in no lineage yet.
+        #[arg(long, value_name = "LINEAGE")]
+        keeps_as: Option<String>,
+        /// With --keeps-as: every `keeps` snapshot, stated or not.
+        #[arg(long, requires = "keeps_as")]
+        all: bool,
+        /// Per snapshot, tab-separated, `-` for an empty field: identity,
+        /// state, lineage, candidates, traces, the first evidence's path and
+        /// option.
+        #[arg(long)]
+        states: bool,
+    },
     /// What the history can't hold in one schema database, and which
     /// sources could fix it.
     Advise {
@@ -148,6 +171,22 @@ fn main() -> ExitCode {
                         line["file"] = file.display().to_string().into();
                         println!("{line}");
                     }
+                    return Ok(());
+                }
+                Fdp::Retention {
+                    keeps_as,
+                    all,
+                    states,
+                } => {
+                    git_seriate::cli::refuse_former_layout(repo, kit)?;
+                    let options = git_seriate_fdp::retention::Options {
+                        keeps_as,
+                        all,
+                        states,
+                    };
+                    let (out, summary) = git_seriate_fdp::retention::run(repo, &options)?;
+                    print!("{out}");
+                    eprint!("{summary}");
                     return Ok(());
                 }
                 Fdp::Advise {
