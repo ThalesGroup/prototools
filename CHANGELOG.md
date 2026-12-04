@@ -50,6 +50,15 @@ user of `main`:
   `// assumed` and reported (W38), so that a file that set it compiles
   again. Features a descriptor stores, source-only ones included, are now
   all written. `--target portable`'s naming line is marked the same way.
+- Nix: crates of another repository built on our quick workspace (spec
+  0526). `default.nix`, imported with `{ cargoProfile = "quick"; }`,
+  exports `consumerArtifacts` (the compiled workspace), `mkConsumer` (a
+  consumer's crates built on it, none of our crates compiled again, which a
+  guard fails on) and `consumerLock` (the script that makes the consumer's
+  lock from ours). A new unpublished crate, `consumer-features`, holds the
+  features consumers need on crates we use; it has none yet.
+  `scripts/check --nix --announce` roots the quick world it built against
+  garbage collection.
 
 ## 0.4.0 — 2026-11-25
 

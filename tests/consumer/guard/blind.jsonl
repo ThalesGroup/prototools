@@ -1,0 +1,2 @@
+{"reason":"compiler-artifact","package_id":"path+file:///build/source/consumers/fixture/app#consumer-fixture-app@0.1.0","manifest_path":"/build/source/consumers/fixture/app/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"consumer_fixture_app"},"profile":{"test":false},"features":[],"filenames":[],"executable":null,"fresh":false}
+{"reason":"build-finished","success":true}

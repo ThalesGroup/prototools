@@ -249,6 +249,9 @@ let
         # grehack2026/game, the GreHack 2026 game of life, likewise (spec
         # 0375 S1): its own Cargo project, built by its own derivation.
         (pkgs.lib.fileset.maybeMissing ./grehack2026/game)
+        # The consumers ci-quick builds on the workspace (spec 0526): Cargo
+        # projects of their own, which mkConsumer takes apart.
+        ./tests/consumer
       ]);
 
   workspaceSrc = trackedSource {
@@ -514,6 +517,128 @@ let
     inherit pkgs protoc crane pythonPkgs pythonBin pythonExecutable
             depsSrc workspaceSrc buf cargoProfile;
   };
+
+  # Crates of another repository built on our workspace (spec 0526).
+  consumer = import ./nix/consumer.nix {
+    inherit pkgs crane rust workspaceSrc cargoProfile;
+  };
+
+  # The consumers ci-quick builds on the workspace (spec 0526, test plan),
+  # under tests/consumer/: their locks are ours with their own entries
+  # appended (Cargo compares locks parsed under --locked, so the order does
+  # not matter), and their URL for us is our public one.
+  consumerTests =
+    let
+      lib = pkgs.lib;
+      url = "https://github.com/ThalesGroup/prototools.git";
+      fixtureSrc = dir: trackedSource {
+        root    = ./tests/consumer + "/${dir}";
+        fileset = ./tests/consumer + "/${dir}";
+      };
+      lockWith = entry: builtins.readFile ./Cargo.lock + "\n" + entry;
+      fixture = command: consumer.mkConsumer {
+        name = "fixture";
+        src  = fixtureSrc "fixture";
+        gitUrls = [ url ];
+        inherit command;
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-fixture-app"
+          version = "0.1.0"
+          dependencies = [
+           "fdp_scan_lib",
+           "prototext",
+           "prototext-core",
+           "prototext-upb",
+           "tempfile",
+          ]
+        '';
+      };
+      drift = consumer.mkConsumer {
+        name = "drift";
+        src  = fixtureSrc "drift";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-drift"
+          version = "0.1.0"
+          dependencies = [
+           "prototext-core",
+           "serde_json",
+          ]
+        '';
+      };
+      ourLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+      # An eval-time expectation, as a check.
+      expect = name: ok: what: pkgs.runCommand name { } (
+        if ok then "touch $out" else "echo ${lib.escapeShellArg what} >&2; exit 1");
+      # Our lock with one package at another version.
+      moved = ourLock // { package = map (p:
+        if p.name == "serde_json" then p // { version = "1.0.0"; } else p) ourLock.package; };
+      movedProblems = consumer.lockProblems ourLock moved;
+      strayProblems = consumer.stubProblems
+        { dependencies = { no-such-crate = "1"; workspace-hack = { path = "x"; }; }; }
+        ourLock;
+    in {
+      # 2, 3: each command, the guard passing.
+      consumer-fixture-build  = fixture "build";
+      consumer-fixture-test   = fixture "test";
+      consumer-fixture-clippy = fixture "clippy";
+      # 2: another command refused at evaluation.
+      consumer-command-refused = expect "consumer-command-refused"
+        (!(builtins.tryEval (fixture "doc").drvPath).success)
+        "mkConsumer accepted the command doc (spec 0526 S3)";
+      # 4: a feature our build lacks, caught and named.
+      consumer-fixture-feature-drift = pkgs.runCommand "consumer-fixture-feature-drift" {
+        # Its dependencies' layer: the drift is a dependency's feature, so
+        # the guard stops it there.
+        failed = pkgs.testers.testBuildFailure drift.deps;
+      } ''
+        log=$failed/testBuildFailure.log
+        for want in "compiled again" "Likely cause: serde_json" raw_value \
+                    "consumer-features/Cargo.toml"; do
+          grep -qF "$want" $log || {
+            echo "the drift build failed, but its log lacks '$want' (spec 0526 S4):" >&2
+            tail -40 $log >&2; exit 1; }
+        done
+        touch $out
+      '';
+      # 1: the guard's clauses, on recorded messages.
+      consumer-guard-clauses = pkgs.runCommand "consumer-guard-clauses" {
+        nativeBuildInputs = [ pkgs.jq ];
+        CONSUMER_GUARD_JQ = ./nix/consumer-guard.jq;
+      } ''
+        cp -r --no-preserve=mode ${./tests/consumer/guard} guard
+        cd guard
+        source ${./nix/consumer-guard.sh}
+        check() {
+          local case=$1 expected=$2 want=$3
+          cargoWithProfile() { cat $case.jsonl; [ ! -f $case.stderr ] || cat $case.stderr >&2; }
+          if (consumer_guard "$case" args.json build) 2> $case.err; then got=pass; else got=fail; fi
+          if [ $got != $expected ] || { [ -n "$want" ] && ! grep -qF "$want" $case.err; }; then
+            echo "consumer-guard $case: expected $expected with '$want', got $got:" >&2
+            cat $case.err >&2; exit 1
+          fi
+        }
+        check from-git     fail "comes from the consumer's URL"
+        check patch-unused fail "was not used"
+        check blind        fail "no unit fresh"
+        check again        fail "Likely cause: serde_json"
+        check passes       pass ""
+        grep -qx "false consumer-fixture-app /build/source/target/quick/consumer-fixture-app" \
+          $TMPDIR/consumer-execs
+        touch $out
+      '';
+      # 5: a package of ours moved in the consumer's lock, named.
+      consumer-lock-subset = expect "consumer-lock-subset"
+        (builtins.any (p: lib.hasPrefix "serde_json 1.0.149: missing" p) movedProblems
+         && consumer.lockProblems ourLock ourLock == [ ])
+        "lockProblems: ${builtins.toJSON movedProblems}";
+      # 6: S5's check refuses a crate we don't use.
+      consumer-features-stray = expect "consumer-features-stray"
+        (builtins.any (lib.hasPrefix "no-such-crate:") strayProblems)
+        "stubProblems: ${builtins.toJSON strayProblems}";
+    };
 
   python = import ./nix/python.nix {
     inherit pkgs pythonPkgs pythonBin protoc;
@@ -835,7 +960,27 @@ let
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.
     nixpkgsStagingCheck
-  ];
+    # Spec 0526: the stub's check, and prototext's build script paths (S5, S6).
+    consumer.consumerFeaturesCheck prototextBuildPaths
+  ]
+  # The consumers, built on the quick workspace only (spec 0526 N1).
+  ++ pkgs.lib.optionals (cargoProfile == "quick") (builtins.attrValues consumerTests);
+
+  # prototext's build script names its inputs relative to its package
+  # (spec 0526 S6): an absolute path would have a moved tree, or a
+  # consumer's build on ours, run it and compile prototext again.
+  prototextBuildPaths = pkgs.runCommand "prototext-build-paths" {
+    nativeBuildInputs = [ pkgs.zstd ];
+  } ''
+    zstd -dc ${rust.workspaceArtifacts}/target.tar.zst | tar -x --wildcards '*/build/prototext-*/output'
+    outputs=$(find . -regextype egrep -regex '.*/build/prototext-[0-9a-f]+/output')
+    [ -n "$outputs" ] || { echo "prototext's build script output not found" >&2; exit 1; }
+    if grep -H 'rerun-if-changed=/' $outputs >&2; then
+      echo "prototext's build script prints absolute paths (spec 0526 S6)" >&2
+      exit 1
+    fi
+    touch $out
+  '';
 
   ci = pkgs.linkFarmFromDrvs "ci" ciMembers;
 
@@ -1071,6 +1216,19 @@ builtins.mapAttrs
   # (spec 0525).
   pypi-quick           = if cargoProfile == "quick" then pypi
                          else (import ./default.nix (args // { cargoProfile = "quick"; })).pypi;
+  # Spec 0526: crates of another repository built on our workspace. The
+  # compiled quick workspace (S1), the function that builds a consumer's
+  # crates on it (S3), the script that makes the consumer's lock (S2).
+  consumerArtifacts    = if cargoProfile == "quick" then consumer.consumerArtifacts
+                         else throw "consumerArtifacts: quick only; import with { cargoProfile = \"quick\"; } (spec 0526 N1)";
+  inherit (consumer) mkConsumer consumerLock;
+  # What `scripts/check --nix --announce` roots (S7), and the consumers
+  # ci-quick builds, one at a time: nix-build -A consumer-tests.consumer-fixture-test
+  consumer-artifacts-quick = let q = if cargoProfile == "quick" then consumer.consumerArtifacts
+                                     else (import ./default.nix (args // { cargoProfile = "quick"; })).consumerArtifacts;
+                             in pkgs.linkFarm "consumer-artifacts" q;
+  consumer-tests       = if cargoProfile == "quick" then consumerTests
+                         else (import ./default.nix (args // { cargoProfile = "quick"; })).consumer-tests;
   full-tests           = full-tests;
   googleapis-pbs       = python.googleapisPbs;
   googleapis-db        = python.googleapisDb;

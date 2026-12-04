@@ -33,6 +33,7 @@ members = [
     "seriation",
     "git-seriate",
     "git-seriate-fdp",
+    "consumer-features",
     "workspace-hack",
 ]
 

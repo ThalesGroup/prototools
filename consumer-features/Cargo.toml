@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name        = "consumer-features"
+version.workspace = true
+edition     = "2021"
+description = "Features consumers built on this workspace turn on, so that our build has them too (spec 0526 S5)"
+license     = "MIT"
+publish     = false
+
+# Feature lines on crates this workspace already uses: the union of what
+# the crates built on our quick workspace (`mkConsumer`, default.nix)
+# resolve on them. hakari folds them into workspace-hack, so every build
+# of ours, and nixpkgs', carries them; a consumer then compiles none of
+# our units again. A line comes in, or goes, at a consumer's request, by
+# note, with the user's approval and a changelog line naming no consumer.
+# `consumer-features-check` (nix/consumer.nix) fails on a crate no other
+# package of ours depends on.
+[dependencies]
+workspace-hack = { version = "0.1", path = "../workspace-hack" }

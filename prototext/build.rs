@@ -29,12 +29,16 @@ const FIXTURES: [&str; 4] = [
 #[cfg(feature = "wkt-db")]
 const WKT_GRAPH: [&str; 2] = ["wkt.rkyv", "wkt_index.rkyv"];
 
-fn copy_all(from: &Path, names: &[&str], out_dir: &Path) {
+/// Copies `dir`'s `names` (`dir` relative to the package root) into
+/// `out_dir`. The rerun paths stay relative, as Cargo reads them against
+/// the package root: an absolute one would make a tree moved elsewhere, or
+/// a consumer's build on ours (spec 0526 S6), run the script again.
+fn copy_all(manifest_dir: &Path, dir: &str, names: &[&str], out_dir: &Path) {
     for name in names {
-        let src = from.join(name);
+        let src = manifest_dir.join(dir).join(name);
         std::fs::copy(&src, out_dir.join(name))
             .unwrap_or_else(|e| panic!("failed to copy {}: {e}", src.display()));
-        println!("cargo:rerun-if-changed={}", src.display());
+        println!("cargo:rerun-if-changed={dir}/{name}");
     }
 }
 
@@ -43,9 +47,9 @@ fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
     let (out_dir, manifest_dir) = (Path::new(&out_dir), Path::new(&manifest_dir));
 
-    copy_all(&manifest_dir.join("fixtures/prebuilt"), &FIXTURES, out_dir);
+    copy_all(manifest_dir, "fixtures/prebuilt", &FIXTURES, out_dir);
     #[cfg(feature = "wkt-db")]
-    copy_all(&manifest_dir.join("wkt/prebuilt"), &WKT_GRAPH, out_dir);
+    copy_all(manifest_dir, "wkt/prebuilt", &WKT_GRAPH, out_dir);
 
     println!("cargo:rerun-if-changed=build.rs");
 }

@@ -1,0 +1,354 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+# nix/consumer.nix — crates of another repository built on our workspace
+# (spec 0526): in quick, on our compiled artifacts, none of our units
+# compiled again, which a guard checks.
+#
+#   consumerArtifacts.{build,test,clippy}  (S1) our quick workspace, compiled
+#   mkConsumer { … }                       (S3) a consumer's crates, built
+#   consumerLock { … }                     (S2) the script that makes the
+#                                          consumer's lock
+#
+# Nothing here names a consumer: what is a consumer's is an argument (G2).
+#
+# The overlay: our workspace source, the consumer's under
+# consumers/<name>/, its crates added to our members, a [patch] for each
+# of its URLs for our repository mapping our crates it names to our
+# members, and its lock, made on that overlay from ours (S2). Built at
+# /build/source, as ours, in three layers:
+#
+#   consumerArtifacts.<command> (quick) | depsCache (release)
+#     └─ the overlay, the consumer's crates dummies: its dependencies
+#          └─ the overlay: its crates
+#
+# Each with the same cargo arguments as our layers (`--workspace
+# --no-default-features`, its crates' default features asked for by name),
+# so that Cargo resolves our crates' features as our build did and finds
+# them fresh.
+
+{ pkgs
+, crane
+, rust            # nix/rust.nix's outputs
+, workspaceSrc
+, cargoProfile
+}:
+
+let
+  lib = pkgs.lib;
+
+  root = lib.importTOML ../Cargo.toml;
+  ourLockText = builtins.readFile ../Cargo.lock;
+  ourLock = builtins.fromTOML ourLockText;
+
+  # Our crates, by name, with their directories.
+  ourDirs = builtins.listToAttrs (map (dir: {
+    name  = (lib.importTOML (../. + "/${dir}/Cargo.toml")).package.name;
+    value = dir;
+  }) root.workspace.members);
+  ourCrates = builtins.attrNames ourDirs;
+
+  # ── S2: the lock ─────────────────────────────────────────────────────
+  # Every package of our lock, in the consumer's, with the same name,
+  # version, source and checksum. Dependency lines are not compared: Cargo
+  # rewrites `name` to `name version` when the consumer brings a second
+  # version of a crate.
+  lockKey = p: "${p.name} ${p.version}";
+  lockProblems = ours: theirs:
+    let
+      theirIndex = builtins.listToAttrs
+        (map (p: { name = lockKey p; value = p; }) (theirs.package or [ ]));
+      versionsOf = name: map (p: p.version)
+        (builtins.filter (p: p.name == name) (theirs.package or [ ]));
+      field = p: f: p.${f} or "none";
+    in lib.concatMap (p:
+      let t = theirIndex.${lockKey p} or null; in
+      if t == null then
+        [ "${lockKey p}: missing from the consumer's lock (there: ${
+            let vs = versionsOf p.name; in
+            if vs == [ ] then "none" else lib.concatStringsSep ", " vs})" ]
+      else lib.concatMap (f:
+        lib.optional (field p f != field t f)
+          "${lockKey p}: ${f} ${field t f} in the consumer's lock, ${field p f} in ours")
+        [ "source" "checksum" ])
+      (ours.package or [ ]);
+
+  # ── S5: the stub ─────────────────────────────────────────────────────
+  # Each crate consumer-features names must have, in our lock, a dependent
+  # other than the stub and workspace-hack, at the version the stub's line
+  # selects.
+  stubProblems = stub: lock:
+    let
+      apart = [ "consumer-features" "workspace-hack" ];
+      deps = builtins.removeAttrs (stub.dependencies or { }) [ "workspace-hack" ];
+      named = lib.mapAttrsToList
+        (key: spec: if builtins.isAttrs spec then spec.package or key else key) deps;
+      parse = entry:
+        let parts = lib.splitString " " entry; in {
+          name    = builtins.head parts;
+          version = if builtins.length parts > 1 then builtins.elemAt parts 1 else null;
+        };
+      versionsOf = name: map (p: p.version)
+        (builtins.filter (p: p.name == name) lock.package);
+      resolve = entry:
+        let d = parse entry; vs = versionsOf d.name; in
+        if d.version != null then d.version
+        else if builtins.length vs == 1 then builtins.head vs
+        else null;
+      entriesOf = name: p: builtins.filter (e: (parse e).name == name) (p.dependencies or [ ]);
+      usedBy = name: lib.unique (lib.concatMap (p: map resolve (entriesOf name p))
+        (builtins.filter (p: !(builtins.elem p.name apart)) lock.package));
+      stubPackage = lib.findFirst (p: p.name == "consumer-features") { } lock.package;
+      stubVersion = name: lib.findFirst (_: true) null (map resolve (entriesOf name stubPackage));
+    in lib.concatMap (name:
+      let used = usedBy name; v = stubVersion name; in
+      if used == [ ] then
+        [ "${name}: no package of ours but the stub depends on it: a crate we don't use needs no line" ]
+      else lib.optional (!(builtins.elem v used))
+        "${name}: the stub selects ${toString v}, ours use ${lib.concatStringsSep ", " used}")
+      named;
+
+  # A check: a derivation that fails with the problems, or succeeds.
+  problemsCheck = name: intro: problems: pkgs.runCommand name { } (
+    if problems == [ ] then "touch $out"
+    else ''
+      echo ${lib.escapeShellArg intro} >&2
+      ${lib.concatMapStrings (p: "echo ${lib.escapeShellArg "  ${p}"} >&2\n") problems}
+      exit 1
+    '');
+
+  consumerFeaturesCheck = problemsCheck "consumer-features-check"
+    "consumer-features/Cargo.toml names crates our lock does not resolve for another package of ours (spec 0526 S5):"
+    (stubProblems (lib.importTOML ../consumer-features/Cargo.toml) ourLock);
+
+  # ── S1: our compiled workspace ───────────────────────────────────────
+  # Those ci builds: the workspace's `cargo build`, `cargo test` (which
+  # installs its target after the tests) and `cargo clippy`.
+  consumerArtifacts = {
+    build  = rust.workspaceArtifacts;
+    test   = rust.rustTests;
+    clippy = rust.rustClippy;
+  };
+
+  # Variables our build scripts and layers read: a consumer changing one
+  # would have ours compiled again (S3).
+  reserved = [
+    "PROTOC" "PYO3_PYTHON" "PYO3_ENVIRONMENT_SIGNATURE" "LIBCLANG_PATH"
+    "BINDGEN_EXTRA_CLANG_ARGS" "CARGO_PROFILE" "CARGO_BUILD_RUSTFLAGS"
+    "RUSTFLAGS" "CARGO_TARGET_DIR"
+  ];
+
+  commands = {
+    build  = { sub = "build"; extra = [ ]; };
+    test   = { sub = "test"; extra = [ "--no-run" ]; };
+    clippy = { sub = "clippy"; extra = [ ]; };
+  };
+
+  # The consumer's manifests, read at evaluation: its crates, their names,
+  # their default features, and the crates of ours they name by URL.
+  readConsumer = { src, gitUrls }:
+    let
+      rootManifest = lib.importTOML (src + "/Cargo.toml");
+      isWorkspace = rootManifest ? workspace;
+      members =
+        if !isWorkspace then [ "." ]
+        else if rootManifest ? package then
+          throw "mkConsumer: ${src}/Cargo.toml is both a package and a workspace; give a virtual workspace, or one crate (spec 0526 S3)"
+        else if rootManifest.workspace ? dependencies || rootManifest.workspace ? package then
+          throw "mkConsumer: ${src}/Cargo.toml has [workspace.dependencies] or [workspace.package], which our workspace would answer for in the overlay; write them in the crates' manifests (spec 0526 S3)"
+        else map (m:
+          if lib.hasInfix "*" m
+          then throw "mkConsumer: ${src}/Cargo.toml: member ${m}: no globs, name each crate (spec 0526 S3)"
+          else m) rootManifest.workspace.members;
+      manifestOf = m: lib.importTOML (src + "/${m}/Cargo.toml");
+      depTables = mf:
+        [ (mf.dependencies or { }) (mf.dev-dependencies or { }) (mf.build-dependencies or { }) ]
+        ++ lib.concatMap (t: [ (t.dependencies or { }) (t.dev-dependencies or { }) (t.build-dependencies or { }) ])
+             (builtins.attrValues (mf.target or { }));
+      viaUrl = mf: lib.concatMap (table: lib.mapAttrsToList (key: spec:
+          if builtins.isAttrs spec && builtins.elem (spec.git or null) gitUrls
+          then { url = spec.git; crate = spec.package or key; }
+          else null) table) (depTables mf);
+      named = builtins.filter (x: x != null) (lib.concatMap (m: viaUrl (manifestOf m)) members);
+    in {
+      inherit isWorkspace members;
+      packages = map (m: (manifestOf m).package.name) members;
+      withDefault = map (m: (manifestOf m).package.name)
+        (builtins.filter (m: (manifestOf m).features or { } ? default) members);
+      inherit named;
+    };
+
+  # The overlay's source, named as our workspaceSrc is ("source"), so that
+  # both build at /build/source.
+  overlay = { name, consumerSrc, consumer, lockFile ? null }:
+    let
+      dir = "consumers/${name}";
+      memberLines = lib.concatMapStrings
+        (m: "    \"${if m == "." then dir else "${dir}/${m}"}\",\\n") consumer.members;
+      byUrl = lib.groupBy (x: x.url) consumer.named;
+      patchText = lib.concatStrings (lib.mapAttrsToList (url: xs: ''
+
+        [patch."${url}"]
+        ${lib.concatMapStrings (crate:
+          if ourDirs ? ${crate} then "${crate} = { path = \"${ourDirs.${crate}}\" }\n"
+          else throw "mkConsumer: ${name} names ${crate} at ${url}, which is not a crate of our workspace")
+          (lib.unique (map (x: x.crate) xs))}'') byUrl);
+    in pkgs.runCommand "source" { } ''
+      cp -r ${workspaceSrc} $out
+      chmod -R u+w $out
+      mkdir -p $out/consumers
+      cp -r ${consumerSrc} $out/${dir}
+      chmod -R u+w $out/${dir}
+      rm -rf $out/${dir}/Cargo.lock $out/${dir}/.cargo $out/${dir}/target
+      ${lib.optionalString consumer.isWorkspace "rm $out/${dir}/Cargo.toml"}
+      awk -v lines=${lib.escapeShellArg memberLines} '
+        { print }
+        /^members = \[/ { printf "%s", lines }' $out/Cargo.toml > Cargo.toml.new
+      grep -qF ${lib.escapeShellArg "\"${dir}"} Cargo.toml.new || {
+        echo "mkConsumer: no 'members = [' line in our Cargo.toml" >&2; exit 1; }
+      mv Cargo.toml.new $out/Cargo.toml
+      cat >> $out/Cargo.toml <<'EOF'
+      ${patchText}
+      EOF
+      ${lib.optionalString (lockFile != null) "cp ${lockFile} $out/Cargo.lock"}
+    '';
+
+  mkConsumer =
+    { name
+    , src
+    , cargoLock ? null          # the consumer's lock, a file
+    , cargoLockContents ? null  # or its text
+    , gitUrls
+    , command ? "build"
+    , nativeBuildInputs ? [ ]
+    , buildInputs ? [ ]
+    , env ? { }
+    }:
+    let
+      lockText =
+        if cargoLockContents != null then cargoLockContents
+        else if cargoLock != null then builtins.readFile cargoLock
+        else throw "mkConsumer ${name}: give cargoLock or cargoLockContents (spec 0526 S2)";
+      lock = builtins.fromTOML lockText;
+      cmd = commands.${command} or
+        (throw "mkConsumer ${name}: command ${command}: build, test or clippy (spec 0526 S3)");
+      badEnv = builtins.filter (v: builtins.elem v reserved) (builtins.attrNames env);
+      consumer = readConsumer { inherit src gitUrls; };
+      quick = cargoProfile == "quick";
+
+      lockCheck = problemsCheck "consumer-${name}-lock-check"
+        "mkConsumer ${name}: the consumer's lock does not hold ours as it is (spec 0526 S2); make it again with consumerLock:"
+        (lockProblems ourLock lock);
+
+      guardArgs = pkgs.writeText "consumer-${name}-guard-args.json" (builtins.toJSON {
+        mode     = if quick then "quick" else "release";
+        ours     = ourCrates;
+        urls     = gitUrls;
+        consumer = consumer.packages;
+        locked   = map (p: "${p.name}@${p.version}") ourLock.package;
+      });
+
+      cargoArgs = lib.concatStringsSep " " ([ "--locked" "--no-default-features" "--workspace" ]
+        ++ lib.optional (consumer.withDefault != [ ])
+             "--features ${lib.concatMapStringsSep "," (p: "${p}/default") consumer.withDefault}"
+        ++ cmd.extra
+        ++ lib.optionals (command == "clippy") [ "--" "-D" "warnings" ]);
+
+      common = rust.protocArgs // rust.profileArgs // {
+        pname   = "consumer-${name}";
+        version = "0";
+        cargoLockContents = lockText;
+        cargoVendorDir = crane.vendorCargoDeps { cargoLockContents = lockText; };
+        nativeBuildInputs = rust.protocArgs.nativeBuildInputs
+          ++ [ pkgs.jq ]
+          ++ lib.optional (command == "clippy") pkgs.clippy
+          ++ nativeBuildInputs;
+        buildInputs = rust.protocArgs.buildInputs ++ buildInputs;
+        env = rust.protocArgs.env // env;
+        # The lock checked first, in seconds.
+        inherit lockCheck;
+        CONSUMER_GUARD_JQ = ./consumer-guard.jq;
+      };
+
+      guarded = who: ''
+        source ${./consumer-guard.sh}
+        consumer_guard ${lib.escapeShellArg who} ${guardArgs} ${cmd.sub} ${cargoArgs}
+      '';
+
+      deps = crane.mkCargoDerivation (common // {
+        pname = "consumer-${name}-deps";
+        src = overlay {
+          inherit name consumer;
+          consumerSrc = crane.mkDummySrc { src = src; };
+        };
+        cargoArtifacts = if quick then consumerArtifacts.${command} else rust.depsCache;
+        buildPhaseCargoCommand = guarded "${name}'s dependencies";
+        doInstallCargoArtifacts = true;
+      });
+
+      crates = crane.mkCargoDerivation (common // {
+        src = overlay { inherit name consumer; consumerSrc = src; };
+        # The layers below, and the lock check: the guard stops whichever
+        # layer compiles a unit of ours again, the dependencies' first.
+        passthru = { inherit deps lockCheck; };
+        cargoArtifacts = deps;
+        doInstallCargoArtifacts = false;
+        buildPhaseCargoCommand = guarded "${name}'s crates";
+        installPhaseCommand =
+          if command == "build" then ''
+            mkdir -p $out/bin
+            while read -r test package path; do
+              [ "$test" = false ] && cp "$path" $out/bin/
+            done < "$TMPDIR/consumer-execs"
+          ''
+          else if command == "test" then ''
+            # The consumer's test binaries, each in its crate's directory, as
+            # cargo test runs them. (Its doctests are not run: `cargo test
+            # --doc` would select our crates' too.)
+            mkdir -p $out
+            while read -r test package path; do
+              [ "$test" = true ] || continue
+              dir=$(jq -r --arg p "$package" \
+                '.packages[] | select(.name == $p) | .manifest_path' \
+                <(cargo metadata --offline --no-deps --format-version 1) | xargs dirname)
+              echo "running $path" | tee -a $out/tests.log
+              (cd "$dir" && "$path") 2>&1 | tee -a $out/tests.log
+            done < "$TMPDIR/consumer-execs"
+          ''
+          else "touch $out";
+      });
+    in
+    if badEnv != [ ] then
+      throw "mkConsumer ${name}: env sets ${lib.concatStringsSep ", " badEnv}, which our build scripts read: our crates would compile again (spec 0526 S3)"
+    else crates;
+
+  # S2: a script that writes the consumer's lock, made on the same overlay
+  # from ours. Run outside the sandbox: Cargo completes the lock from the
+  # registry. It leaves our entries as they are, which mkConsumer's lock
+  # check verifies.
+  consumerLock = { name, src, gitUrls }:
+    let consumer = readConsumer { inherit src gitUrls; }; in
+    pkgs.writeShellApplication {
+      name = "consumer-lock";
+      runtimeInputs = [ pkgs.cargo ];
+      text = ''
+        out=''${1:?usage: consumer-lock <path of the lock to write>}
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        cp -r ${overlay {
+          inherit name consumer;
+          consumerSrc = src;
+          lockFile = ../Cargo.lock;
+        }} "$work/source"
+        chmod -R u+w "$work/source"
+        (cd "$work/source" && cargo metadata --format-version 1 > /dev/null)
+        cp "$work/source/Cargo.lock" "$out"
+        echo "consumer-lock: wrote $out"
+      '';
+    };
+
+in {
+  inherit consumerArtifacts mkConsumer consumerLock consumerFeaturesCheck
+    lockProblems stubProblems;
+}

@@ -805,8 +805,11 @@ in {
     pyprojectVersion
     workspaceVersion
     commonArgs
+    protocArgs
+    profileArgs
     pyo3EnvironmentSignature
     depsCache
+    workspaceArtifacts
     rustFmt
     rustClippy
     rustTests

@@ -38,3 +38,4 @@ fdp-scan-pyo3/fdp_scan_lib/__pycache__/
 fdp-scan-pyo3/tests/__pycache__/
 prototext-pyo3/tests/__pycache__/
 release/
+/.gcroots/

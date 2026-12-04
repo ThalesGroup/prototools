@@ -11,16 +11,22 @@
 #   check --nix      the quick world's CI, after the preflight: ci-quick,
 #                    then its siblings pypi-quick and crates-io; a push is
 #                    decided on it (spec 0525)
+#   check --nix --announce
+#                    the same, then roots what it built under
+#                    .gcroots/announced/ (spec 0526 S7), replacing the
+#                    previous announcement's: before offering a revision to
+#                    downstream pins
 #   check --release  the release world's CI: nix.yml's Nix steps in
 #                    nix.yml's order, after the preflight (spec 0485 S6);
 #                    before a tagged release
 #
 # Usage:
-#   scripts/check [--nix | --release | --preflight] [--staging]
+#   scripts/check [--nix [--announce] | --release | --preflight] [--staging]
 #                 [--target ci|ci-no-clippy] [--max-jobs N] [--cores N]
 #   scripts/check --release --list-steps
 #
 #   --preflight   the preflight alone: seconds, no build
+#   --announce    with --nix, root the quick world it built (spec 0526 S7)
 #   --staging     with --release, also build the staged nixpkgs recipes
 #   --target      with --release, the ci target (nix.yml's
 #                 matrix.ci-target), default ci
@@ -53,13 +59,14 @@ nix-build -A crates-io
 STEPS
 }
 
-mode=loop staging=0 target=ci max_jobs=2 cores=6
+mode=loop staging=0 announce=0 target=ci max_jobs=2 cores=6
 while [ $# -gt 0 ]; do
   case $1 in
     --nix)        mode=nix ;;
     --release)    mode=release ;;
     --preflight)  mode=preflight ;;
     --staging)    staging=1 ;;
+    --announce)   announce=1 ;;
     --target)     target=${2:?--target needs a value}; shift ;;
     --max-jobs)   max_jobs=${2:?--max-jobs needs a value}; shift ;;
     --cores)      cores=${2:?--cores needs a value}; shift ;;
@@ -69,6 +76,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$announce" = 1 ] && [ "$mode" != nix ]; then
+  echo "scripts/check: --announce goes with --nix (spec 0526 S7)" >&2
+  exit 2
+fi
 
 if [ "${NIXSHELL_REPO:-}" != "$repo" ]; then
   echo "scripts/check: run it inside this repository's dev shell, whose tools it uses:" >&2
@@ -177,6 +189,20 @@ case $mode in
     nix_step "nix-build -A pypi-quick"
     nix_step "nix-build -A crates-io"
     echo "== CI-QUICK PASSED ($((SECONDS - start)) s)"
+    if [ "$announce" = 1 ]; then
+      # The announced revision's quick world, rooted against garbage
+      # collection (spec 0526 S7): built above, so store hits. Only after
+      # every step passed, so that a failing run unroots nothing; a plain
+      # --nix run roots nothing, so a check of unfinished work never
+      # unroots what was announced. A consumer pinned to another revision
+      # roots its own pin.
+      for attr in ci-quick pypi-quick consumer-artifacts-quick; do
+        step "root $attr" nix-build -A "$attr" --max-jobs "$max_jobs" --cores "$cores" \
+          --out-link ".gcroots/announced/$attr"
+      done
+      git rev-parse HEAD > .gcroots/announced/revision
+      echo "== ANNOUNCED $(cat .gcroots/announced/revision): roots in .gcroots/announced/"
+    fi
     ;;
   release)
     # ── The release world's CI: nix.yml's remaining steps, in its order ──

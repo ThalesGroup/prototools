@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-fixture-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+prototext      = { git = "https://github.com/ThalesGroup/prototools.git" }
+prototext-core = { git = "https://github.com/ThalesGroup/prototools.git" }
+prototext-upb  = { git = "https://github.com/ThalesGroup/prototools.git" }
+fdp_scan_lib   = { git = "https://github.com/ThalesGroup/prototools.git" }
+
+[dev-dependencies]
+tempfile = "3"

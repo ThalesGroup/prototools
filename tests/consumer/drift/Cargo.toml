@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-drift"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+prototext-core = { git = "https://github.com/ThalesGroup/prototools.git" }
+# A feature our build lacks, on a crate we lock: what the guard catches.
+serde_json     = { version = "1", features = ["raw_value"] }

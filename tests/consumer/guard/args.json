@@ -1,0 +1,7 @@
+{
+  "mode": "quick",
+  "ours": ["prototext-core", "prototext-upb", "workspace-hack"],
+  "urls": ["https://github.com/ThalesGroup/prototools.git"],
+  "consumer": ["consumer-fixture-app"],
+  "locked": ["serde@1.0.228", "serde_json@1.0.149"]
+}
