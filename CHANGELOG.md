@@ -39,6 +39,18 @@ user of `main`:
 
 ### Added
 
+- Nix: release consumers on our release workspace (spec 0534), under the
+  same checks as quick, failing in release too. No mixed library unit
+  (a library both rlib and cdylib, staticlib or dylib, which under thin
+  LTO gives its whole closure another unit identity): a consumer's own is
+  refused at evaluation (make it rlib-only, maturin adding the cdylib), a
+  third-party one whose closure meets ours by the unit check, which now
+  compares cargo's LTO modes. Ours: invariant 0004.
+- Build: tree-sitter-highlight 0.26.11 vendored with `crate-type =
+  ["lib"]` (upstream adds `staticlib`), patched in (spec 0534 S3): its
+  closure (regex, memchr…) is no longer compiled again by maturin's
+  release builds of our extensions. A consumer remakes its lock with
+  `consumerLock` at its bump.
 - Nix: one resolution for us and our consumers (spec 0533). `consumerLock`
   resolves a consumer's crates with our lock pinned, so its lock is ours
   plus its additions; it reports additions the pins held back, and fails at

@@ -16,7 +16,7 @@
 #   fresh <count>                  the end of the run, with the number of
 #                                  units found fresh
 #
-# Arguments (--argjson): $mode ("quick" or "release"), $ours (our crate
+# Arguments (--argjson): $ours (our crate
 # names), $urls (the consumer's URLs for our repository), $consumer (its
 # package names), $locked ("name@version" of every package in our lock).
 
@@ -43,7 +43,7 @@ label $stop
         | (if $m.fresh then .fresh += 1 else . end)
         | if ($m | fromours) then
             .out += ["git \($m.package_id)"] | .stop = true
-          elif ($m.fresh | not) and $mode == "quick" and member($ours; $n) then
+          elif ($m.fresh | not) and member($ours; $n) then
             .out += ["again \($n) \($v) \($m.target.kind | join(",")) \($m.features | tojson)"]
             | .stop = true
           else . end

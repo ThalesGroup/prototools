@@ -18,7 +18,7 @@
 #   crates would then come from git, compiled again;
 # - on a run that found no unit fresh: it would not see one compiled again
 #   (spec 0491 S4).
-# <args.json> holds the jq arguments ($mode, $ours, $urls, $consumer,
+# <args.json> holds the jq arguments ($ours, $urls, $consumer,
 # $locked). The consumer's executables are left in $TMPDIR/consumer-execs,
 # one "<test> <package> <path>" per line, and every file its packages
 # built in $TMPDIR/consumer-artifacts, one "<kinds> <package> <path>" per
@@ -31,7 +31,6 @@ consumer_guard() {
   set +e
   cargoWithProfile "$sub" --message-format json-render-diagnostics "$@" 2> "$stderr" \
     | jq -n -r \
-        --argjson mode "$(jq '.mode' "$args")" \
         --argjson ours "$(jq '.ours' "$args")" \
         --argjson urls "$(jq '.urls' "$args")" \
         --argjson consumer "$(jq '.consumer' "$args")" \

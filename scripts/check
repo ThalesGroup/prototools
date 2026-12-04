@@ -18,7 +18,8 @@
 #                    downstream pins
 #   check --release  the release world's CI: nix.yml's Nix steps in
 #                    nix.yml's order, after the preflight (spec 0485 S6);
-#                    before a tagged release
+#                    before a tagged release; roots our release workspace
+#                    for consumers in .gcroots/release/ (spec 0534 S4)
 #
 # Usage:
 #   scripts/check [--nix [--announce] | --release | --preflight | --budget] [--staging]
@@ -296,5 +297,13 @@ case $mode in
       nix_step "nix-build -A nixpkgs-staging"
     fi
     echo "== CI PASSED ($((SECONDS - start)) s)"
+    # Our release workspace, rooted for consumers' release builds (spec 0534
+    # S4): built by ci above (its consumer tests), so a store hit. Replaces
+    # the previous release's root; between tagged releases a consumer's
+    # first release build after a bump builds it once, and roots its own.
+    mkdir -p .gcroots/release
+    step "root consumer-artifacts-release" nix-build -A consumer-artifacts-release \
+      --max-jobs "$max_jobs" --cores "$cores" --out-link .gcroots/release/consumer-artifacts-release
+    git rev-parse HEAD > .gcroots/release/revision
     ;;
 esac

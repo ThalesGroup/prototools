@@ -121,7 +121,14 @@ def merge(paths):
 #   units-check <ours.json> <root> <theirs.json> <root> <our crate>…
 #       the units of our crates in theirs, with their dependency closure,
 #       each equal to a unit of ours, as cargo prints it, paths normalized
-#       (S2); prints the first that isn't, exits 1
+#       (S2), LTO mode included (spec 0534 S2); refuses a mixed unit (spec
+#       0534 S3) whose closure meets theirs; prints the first problem,
+#       exits 1
+#   mixed-check <graph.json>…
+#       our invariant (docs/invariants/0004-no-mixed-library-unit.md): no
+#       mixed unit in our graphs
+#   lto-modes <graph.json>
+#       each unit's LTO mode, as cargo derives it (spec 0534 S2)
 #   units-fragment <generated workspace-hack> <our Cargo.lock> <triple>
 #                  <theirs.json> <baseline.json>…
 #       hakari's lines on crates of our lock whose units in theirs, on the
@@ -141,11 +148,96 @@ def package(pkg_id):
     return name, version, url
 
 
-def graph(path):
+def whole(path):
     g = json.load(open(path))
     if g.get("version") != 1:
         sys.exit(f"unit graph {path}: version {g.get('version')}, not 1: cargo's format changed (spec 0532 S1)")
-    return g["units"]
+    return g
+
+
+def graph(path):
+    return whole(path)["units"]
+
+
+# Spec 0534 S2: the LTO mode cargo derives for each unit, which enters the
+# unit's identity but not the unit graph. A transcription of cargo's
+# core/compiler/lto.rs (cargo 0.96: `generate`, `calculate`, the merge),
+# with crate_type.rs's `can_lto` (LINKED) and `is_dynamic` (DYNAMIC).
+LINKED = {"bin", "staticlib", "cdylib"}
+DYNAMIC = {"dylib", "cdylib", "proc-macro"}
+
+
+def for_host(target):
+    return "proc-macro" in target.get("crate_types", []) or "custom-build" in target.get("kind", [])
+
+
+def needs_object(types):
+    return any(t in LINKED or t in DYNAMIC for t in types)
+
+
+def when_needs_object(types):
+    return "object-only" if all(t == "dylib" for t in types) else "object-and-bitcode"
+
+
+def profile_lto(unit):
+    """The profile's lto as cargo prints it: "false", "off", "true" or a
+    name; "run" for the last two."""
+    return {"false": "object-only", "off": "off"}.get(str(unit["profile"]["lto"]), "run")
+
+
+def mixed(unit):
+    """A target-side unit that needs object code and doesn't run LTO: it
+    gives its dependencies its own mode (spec 0534 S3)."""
+    types = unit["target"].get("crate_types", [])
+    return (not for_host(unit["target"]) and unit.get("mode") not in ("test", "doctest")
+            and needs_object(types) and not all(t in LINKED for t in types))
+
+
+def lto_modes(g):
+    units, modes = g["units"], {}
+
+    def calculate(i, parent):
+        u = units[i]
+        types = ["bin"] if u.get("mode") in ("test", "doctest") else u["target"].get("crate_types", [])
+        if for_host(u["target"]):
+            lto = "object-only"
+        elif all(t in LINKED for t in types):
+            lto = profile_lto(u)
+        else:
+            obj = needs_object(types)
+            if parent == "run" and not obj:
+                lto = "bitcode-only"
+            elif obj and parent in ("run", "bitcode-only"):
+                lto = when_needs_object(types)
+            elif parent == "off":
+                lto = "off"
+            else:
+                lto = parent
+        old = modes.get(i)
+        if old is not None:
+            pair = {lto, old}
+            lto = (lto if len(pair) == 1 else "run" if "run" in pair else "off" if "off" in pair
+                   else "object-and-bitcode")
+            if lto == old:
+                return
+        modes[i] = lto
+        for d in u.get("dependencies", []):
+            calculate(d["index"], lto)
+
+    for r in g["roots"]:
+        u = units[r]
+        types = u["target"].get("crate_types", [])
+        p = profile_lto(u)
+        if p in ("object-only", "off"):
+            root = p
+        elif for_host(u["target"]):
+            root = "object-only"
+        elif needs_object(types):
+            root = when_needs_object(types)
+        else:
+            root = "bitcode-only"
+        calculate(r, root)
+    return [modes.get(i) for i in range(len(units))]
 
 
 def source(url, root):
@@ -156,9 +248,10 @@ def source(url, root):
     return url.split("?")[0]
 
 
-def keyed(units, root):
+def keyed(units, root, modes):
     """Each unit's canonical key, a digest of the unit as cargo prints it,
-    paths normalized, its dependencies by their own keys (S2)."""
+    paths normalized, its dependencies by their own keys (S2), and its LTO
+    mode (spec 0534 S2)."""
     keys: list[str | None] = [None] * len(units)
 
     def key(i: int) -> str:
@@ -176,6 +269,7 @@ def keyed(units, root):
             package=[name, version, source(url, root)],
             target=target,
             features=sorted(u.get("features", [])),
+            lto_mode=modes[i],
             dependencies=sorted(
                 [d.get("extern_crate_name", ""), key(d["index"])] for d in u.get("dependencies", [])
             ),
@@ -193,11 +287,40 @@ def ident(u, root):
     return (name, version, t.get("name"), tuple(t.get("kind", [])), u.get("mode"), u.get("platform"))
 
 
+def closure(units, c):
+    """Unit c's dependencies, transitively, c excluded."""
+    stack, seen = [d["index"] for d in units[c].get("dependencies", [])], set()
+    while stack:
+        k = stack.pop()
+        if k in seen:
+            continue
+        seen.add(k)
+        stack.extend(d["index"] for d in units[k].get("dependencies", []))
+    return seen
+
+
+def causes(units, i):
+    """The mixed units (spec 0534 S3) whose dependency closure holds unit i."""
+    return [c for c, u in enumerate(units) if mixed(u) and i in closure(units, c)]
+
+
+def mixed_check(*paths):
+    """Spec 0534 S3, our invariant: no mixed unit in our graphs."""
+    bad = sorted({(package(u["pkg_id"])[0], u["target"].get("name"), tuple(u["target"].get("crate_types", [])))
+                  for p in paths for u in graph(p) if mixed(u)})
+    for name, target, types in bad:
+        print(f"  {name}, target {target}, crate types {list(types)}: a library that needs object code "
+              "without running LTO (docs/invariants/0004-no-mixed-library-unit.md)")
+    return 1 if bad else 0
+
+
 def units_check(ours_path, ours_root, theirs_path, theirs_root, crates):
-    ours, theirs = graph(ours_path), graph(theirs_path)
-    our_keys = set(keyed(ours, ours_root))
-    their_keys = keyed(theirs, theirs_root)
-    mine = {ident(u, ours_root): u for u in ours}
+    ours_g, theirs_g = whole(ours_path), whole(theirs_path)
+    ours, theirs = ours_g["units"], theirs_g["units"]
+    our_modes, their_modes = lto_modes(ours_g), lto_modes(theirs_g)
+    our_keys = set(keyed(ours, ours_root, our_modes))
+    their_keys = keyed(theirs, theirs_root, their_modes)
+    mine = {ident(u, ours_root): j for j, u in enumerate(ours)}
     crates = set(crates)
     problems = []
     # Ours must come from our members, not from git or the consumer's tree.
@@ -226,6 +349,25 @@ def units_check(ours_path, ours_root, theirs_path, theirs_root, crates):
 
     for i in start:
         visit(i)
+    # Spec 0534 S3: a mixed unit whose closure meets ours, in either profile
+    # (in quick, where every unit is object only, it would bite at the
+    # first release build).
+    for c, u in enumerate(theirs):
+        if not mixed(u):
+            continue
+        # Only target-side units take its mode; host ones are object only.
+        shared = sorted({package(theirs[k]["pkg_id"])[0] for k in closure(theirs, c) & seen
+                         if theirs[k].get("platform") and not for_host(theirs[k]["target"])})
+        if shared:
+            name, version, _ = package(u["pkg_id"])
+            print(f"  {name} {version}, target {u['target'].get('name')}, crate types "
+                  f"{u['target'].get('crate_types')}: a library that needs object code without running "
+                  f"LTO, whose dependencies include {', '.join(shared[:5])} of our build: in release, "
+                  "they and every unit of ours above them would compile again (spec 0534 S3)")
+            print("  A crate of yours: make its library rlib-only and have maturin add the cdylib "
+                  "(mkExtension, our form since spec 0477); dropping rlib alone would leave the "
+                  "crate unusable from Rust. A third-party crate: tell us, by note.")
+            return 1
     for i in order:
         if their_keys[i] in our_keys:
             continue
@@ -233,9 +375,20 @@ def units_check(ours_path, ours_root, theirs_path, theirs_root, crates):
         name, version, _ = package(u["pkg_id"])
         side = u.get("platform") or "host"
         what = f"{name} {version} ({u['target'].get('name')}, {','.join(u['target'].get('kind', []))}, {u.get('mode')}, {side})"
-        twin = mine.get(ident(u, theirs_root))
-        if twin is None:
+        j = mine.get(ident(u, theirs_root))
+        if j is None:
             print(f"  {what}: no such unit in our build (spec 0532 S2)")
+            return 1
+        twin = ours[j]
+        if their_modes[i] != our_modes[j] and u.get("features") == twin.get("features") \
+                and u.get("profile") == twin.get("profile"):
+            print(f"  {what}: LTO mode {their_modes[i]} here, {our_modes[j]} in ours (spec 0534 S2)")
+            for c in causes(theirs, i):
+                cu = theirs[c]
+                n, v, _ = package(cu["pkg_id"])
+                print(f"  from {n} {v}, target {cu['target'].get('name')}, crate types "
+                      f"{cu['target'].get('crate_types')}: it needs object code without running LTO, "
+                      "and gives that to its dependencies")
         else:
             a, b = set(u.get("features", [])), set(twin.get("features", []))
             diffs = []
@@ -306,6 +459,13 @@ if __name__ == "__main__":
         merge(args)
     elif command == "units-check":
         sys.exit(units_check(args[0], args[1], args[2], args[3], args[4:]))
+    elif command == "lto-modes":
+        g = whole(args[0])
+        for name, target, mode in sorted({(package(u["pkg_id"])[0], u["target"].get("name"), m)
+                                          for u, m in zip(g["units"], lto_modes(g))}):
+            print(name, target, mode)
+    elif command == "mixed-check":
+        sys.exit(mixed_check(*args))
     elif command == "units-fragment":
         units_fragment(*args)
     else:

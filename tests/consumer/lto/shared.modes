@@ -1,0 +1,4 @@
+c-api c_api object-and-bitcode
+memchr memchr object-and-bitcode
+prototext-core prototext_core bitcode-only
+x consumer_x bitcode-only

@@ -128,3 +128,15 @@ SPDX-FileCopyrightText = [
   "2017-2019 visjs contributors, https://github.com/visjs",
 ]
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# tree-sitter-highlight 0.26.11, the crates.io package, vendored with its
+# crate types reduced to "lib" in Cargo.toml (spec 0534 S3).
+[[annotations]]
+path = [
+  "vendor/tree-sitter-highlight/**",
+]
+SPDX-FileCopyrightText = [
+  "Max Brunsfeld",
+  "Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)",
+]
+SPDX-License-Identifier = "MIT"

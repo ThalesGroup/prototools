@@ -229,6 +229,9 @@ let
         # editions fixtures its tests load.
         ./prototext-upb/vendor
         ./prototext-upb/src/shim.c
+        # tree-sitter-highlight, vendored for its crate types (spec 0534
+        # S3), taken wholesale: its lib.rs include_str!s its README.md.
+        ./vendor/tree-sitter-highlight
         (fixtureFilter ./prototext-upb/tests/fixtures)
         # The text forms of two of those sets, as protoc --decode prints
         # them, which the text-format tests parse (spec 0424 S5).
@@ -527,7 +530,12 @@ let
   # under tests/consumer/: their locks are ours with their own entries
   # appended (Cargo compares locks parsed under --locked, so the order does
   # not matter), and their URL for us is our public one.
-  consumerTests =
+  # The consumers' tests: `quick` in ci-quick (evaluation, recorded graphs,
+  # and builds on the quick workspace), `release` in the release ci, which
+  # `check --release` runs (spec 0534, test plan 4, 5).
+  consumerTests = consumerTestSets.quick;
+  consumerReleaseTests = consumerTestSets.release;
+  consumerTestSets =
     let
       lib = pkgs.lib;
       url = "https://github.com/ThalesGroup/prototools.git";
@@ -728,6 +736,33 @@ let
         gitUrls = [ url ];
         cargoLockContents = ownFeatureLock;
       };
+      # Spec 0534: a library both cdylib and rlib over a crate of ours.
+      mixed = extra: consumer.mkConsumer ({
+        name = "mixed";
+        src  = fixtureSrc "mixed";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-mixed"
+          version = "0.1.0"
+          dependencies = [
+           "prototext-core",
+           "workspace-hack",
+          ]
+        '';
+      } // extra);
+      # Spec 0534: units-check on hand-written release graphs, expected to
+      # pass or to fail with these words.
+      ltoCase = name: graph: expected: want: pkgs.runCommand name {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        if python3 -I ${./nix/consumer-hakari.py} units-check ${./tests/consumer/lto/ours.json} /build/source/ \
+            ${./tests/consumer/lto + "/${graph}.json"} /build/source/ prototext-core > out; then got=pass; else got=fail; fi
+        if [ $got != ${expected} ] || { [ -n ${lib.escapeShellArg want} ] && ! grep -qF ${lib.escapeShellArg want} out; }; then
+          echo "${name}: expected ${expected} with '${want}', got $got:" >&2; cat out >&2; exit 1
+        fi
+        touch $out
+      '';
       split = consumer.mkConsumer {
         name = "split";
         src  = fixtureSrc "split";
@@ -758,7 +793,7 @@ let
           ]
         '';
       };
-    in {
+    in { quick = {
       # 2, 3: each command, the guard passing.
       consumer-fixture-build  = fixture "build";
       consumer-fixture-test   = fixture "test";
@@ -998,6 +1033,53 @@ let
             name = "collision"; src = fixtureSrc "collision"; gitUrls = [ url ];
             cargoLockContents = builtins.readFile ./Cargo.lock; }))
         "mkExtension accepted a reserved variable, or mkConsumer a crate named workspace-hack (spec 0527)";
+      # Spec 0534, test plan 1: a mixed library target refused at
+      # evaluation; the crate-type rule, cargo's: a dylib alone refused, a
+      # staticlib alone or a cdylib alone allowed, proc macros exempt.
+      consumer-mixed-refused = expect "consumer-mixed-refused"
+        (refused (mixed { })
+         && consumer.isMixed [ "cdylib" "rlib" ] && consumer.isMixed [ "lib" "staticlib" ]
+         && consumer.isMixed [ "dylib" ]
+         && !(consumer.isMixed [ "staticlib" ]) && !(consumer.isMixed [ "cdylib" ])
+         && !(consumer.isMixed [ "cdylib" "staticlib" ]) && !(consumer.isMixed [ "lib" ])
+         && !(consumer.isMixed [ "proc-macro" ]))
+        "mkConsumer accepted a mixed library target, or isMixed departs from cargo's rule (spec 0534 S3)";
+      # 2: a third-party mixed unit whose closure meets ours, refused; one
+      # whose closure is its own, passing; cargo's modes on the first.
+      consumer-lto-shared = ltoCase "consumer-lto-shared" "shared" "fail" "c-api 1.0.0, target c_api";
+      consumer-lto-disjoint = ltoCase "consumer-lto-disjoint" "disjoint" "pass" "";
+      consumer-lto-modes = pkgs.runCommand "consumer-lto-modes" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        python3 -I ${./nix/consumer-hakari.py} lto-modes ${./tests/consumer/lto/shared.json} \
+          | diff - ${./tests/consumer/lto/shared.modes}
+        touch $out
+      '';
+      # 3: our invariant's check, failing on a graph with a mixed unit.
+      no-mixed-library-unit-fails = pkgs.runCommand "no-mixed-library-unit-fails" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        if python3 -I ${./nix/consumer-hakari.py} mixed-check ${./tests/consumer/lto/shared.json} > out; then
+          echo "mixed-check passed a graph with a mixed unit" >&2; exit 1
+        fi
+        grep -qF c_api out
+        touch $out
+      '';
+    };
+    # Spec 0534, test plan 4, 5: on our release workspace.
+    release = {
+      # 4: each command, the guard passing: none of ours compiled.
+      consumer-release-fixture-build  = fixture "build";
+      consumer-release-fixture-test   = fixture "test";
+      consumer-release-fixture-clippy = fixture "clippy";
+      # The cdylib-alone extension and the rlib-only wheel through
+      # maturin (form 1), none of ours compiled.
+      consumer-release-extension-build = extension;
+      consumer-release-extension-wheel = imports "consumer-release-extension-wheel" (wheelOf extension "wheel/");
+      # 5: the mixed fixture, its check skipped: the guard stops it.
+      consumer-release-agreement-mixed = guardStops "consumer-release-agreement-mixed"
+        (mixed { skipCheckForTests = true; });
+    };
     };
 
   python = import ./nix/python.nix {
@@ -1323,8 +1405,12 @@ let
     # Spec 0526: the stub's check, and prototext's build script paths (S5, S6).
     consumer.consumerFeaturesCheck consumer.consumerFeaturesMerged prototextBuildPaths
   ]
-  # The consumers, built on the quick workspace only (spec 0526 N1).
-  ++ pkgs.lib.optionals (cargoProfile == "quick") (builtins.attrValues consumerTests);
+  # Spec 0534 S3: our invariant, in either profile (nothing compiled).
+  ++ [ consumer.noMixedLibraryUnit ]
+  # The consumers: their quick tests in ci-quick, their release ones in the
+  # release ci (spec 0534).
+  ++ (if cargoProfile == "quick" then builtins.attrValues consumerTests
+      else builtins.attrValues consumerReleaseTests);
 
   # prototext's build script names its inputs relative to its package
   # (spec 0526 S6): an absolute path would have a moved tree, or a
@@ -1579,8 +1665,8 @@ builtins.mapAttrs
   # Spec 0526: crates of another repository built on our workspace. The
   # compiled quick workspace (S1), the function that builds a consumer's
   # crates on it (S3), the script that makes the consumer's lock (S2).
-  consumerArtifacts    = if cargoProfile == "quick" then consumer.consumerArtifacts
-                         else throw "consumerArtifacts: quick only; import with { cargoProfile = \"quick\"; } (spec 0526 N1)";
+  # In either profile (spec 0534 S1).
+  consumerArtifacts    = consumer.consumerArtifacts;
   inherit (consumer) mkConsumer consumerLock jointLock;
   # What `scripts/check --nix --announce` roots (S7), and the consumers
   # ci-quick builds, one at a time: nix-build -A consumer-tests.consumer-fixture-test
@@ -1589,6 +1675,15 @@ builtins.mapAttrs
                              in pkgs.linkFarm "consumer-artifacts" q;
   consumer-tests       = if cargoProfile == "quick" then consumerTests
                          else (import ./default.nix (args // { cargoProfile = "quick"; })).consumer-tests;
+  # What `scripts/check --release` roots (spec 0534 S4), and the release
+  # consumers, one at a time: nix-build -A consumer-tests-release.<name>
+  consumer-artifacts-release = let r = if cargoProfile == "release" then consumer.consumerArtifacts
+                                       else (import ./default.nix (args // { cargoProfile = "release"; })).consumerArtifacts;
+                               in pkgs.linkFarm "consumer-artifacts-release" r;
+  # Invariant 0004 (spec 0534 S3), on our graphs of this profile.
+  no-mixed-library-unit = consumer.noMixedLibraryUnit;
+  consumer-tests-release = if cargoProfile == "release" then consumerReleaseTests
+                           else (import ./default.nix (args // { cargoProfile = "release"; })).consumer-tests-release;
   full-tests           = full-tests;
   googleapis-pbs       = python.googleapisPbs;
   googleapis-db        = python.googleapisDb;

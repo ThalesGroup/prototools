@@ -48,6 +48,7 @@ members = [
 exclude = [
     "demo/bobapp",
     "grehack2026/game",
+    "vendor/tree-sitter-highlight",
 ]
 
 # One version for every crate and Python package (spec 0405 S5). The
@@ -71,6 +72,17 @@ fdp-scan            = { path = "fdp-scan", version = "0.4.0" }
 seriation           = { path = "seriation", version = "0.4.0" }
 git-seriate         = { path = "git-seriate", version = "0.4.0" }
 tree-sitter-textproto = { path = "tree-sitter-textproto", version = "0.4.0" }
+
+# Spec 0534 S3: tree-sitter-highlight as published, but for its crate types,
+# "lib" only (upstream adds "staticlib"). A library target mixing rlib with
+# staticlib gives its whole closure (regex, memchr…) object code and bitcode
+# under release's LTO, a mode maturin's build of one extension doesn't
+# derive: every unit above them compiled again. Excluded above, so that it
+# isn't made a member. At a bump of tree-sitter-highlight: vendor the new
+# version the same way, or drop this once upstream makes the staticlib
+# optional.
+[patch.crates-io]
+tree-sitter-highlight = { path = "vendor/tree-sitter-highlight" }
 
 [profile.release]
 codegen-units   = 1

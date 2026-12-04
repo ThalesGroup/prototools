@@ -62,7 +62,9 @@ in pkgs.stdenv.mkDerivation (commonArgs // {
   # After the vendored deps hook sets up the registry replacement, inject
   # [patch.crates-io] entries for workspace-local crates so cargo can satisfy
   # their version requirements during packaging validation without needing them
-  # in the vendor directory.
+  # in the vendor directory. tree-sitter-highlight too: our lock takes it from
+  # vendor/ (spec 0534 S3), so the vendored registry lacks it; the packages
+  # still require it from crates.io.
   postConfigure = ''
     cat >> "$CARGO_HOME/config.toml" <<EOF
 
@@ -79,6 +81,7 @@ fdp-scan         = { path = "$PWD/fdp-scan" }
 seriation        = { path = "$PWD/seriation" }
 git-seriate      = { path = "$PWD/git-seriate" }
 workspace-hack   = { path = "$PWD/workspace-hack" }
+tree-sitter-highlight = { path = "$PWD/vendor/tree-sitter-highlight" }
 EOF
   '';
 

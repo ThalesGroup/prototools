@@ -15,9 +15,9 @@
 #       fails when maturin's log shows a crate compiled other than the
 #       named ones, naming it, and when it shows nothing compiled at all (a
 #       maturin whose output changed would make it blind). A crate of ours
-#       among the names is refused. In release (spec 0527 S4), reports
-#       and fails nothing.
-# Reads $CONSUMER_GUARD_ARGS (the guard's JSON arguments: mode, ours).
+#       among the names is refused. In release as in quick (spec 0534
+#       S2).
+# Reads $CONSUMER_GUARD_ARGS (the guard's JSON arguments: ours).
 
 consumerMaturin() {
   local -a ours
@@ -39,16 +39,15 @@ consumerMaturin() {
     if ! python3 -I "$CONSUMER_HAKARI_TOOL" units-check "$CONSUMER_OUR_GRAPH" /build/source/ \
         "$TMPDIR/maturin-graph.json" /build/source/ "${crates[@]}" >&2; then
       echo "consumerMaturin: a unit of ours would compile again in maturin's build of $manifest (spec 0532 S1)" >&2
-      [ "$(jq -r '.mode' "$CONSUMER_GUARD_ARGS")" = quick ] && return 1
+      return 1
     fi
   fi
   env -u _PYTHON_HOST_PLATFORM maturin build "${ours[@]}" "$@"
 }
 
 consumerMaturinCheck() {
-  local log=$1 mode compiled name
+  local log=$1 compiled name
   shift
-  mode=$(jq -r '.mode' "$CONSUMER_GUARD_ARGS")
   for name in "$@"; do
     if jq -e --arg n "$name" 'any(.ours[]; . == $n)' "$CONSUMER_GUARD_ARGS" > /dev/null; then
       echo "consumerMaturinCheck: $name is a crate of ours, which maturin must not compile (spec 0527 S1)" >&2
@@ -61,8 +60,7 @@ consumerMaturinCheck() {
     echo "consumerMaturinCheck: maturin's log shows nothing compiled, its own crate included:" \
          "its output is not what this check reads any more, and it would not see a crate" \
          "compiled again (spec 0527 S1). Fix the check (nix/consumer-maturin.sh)." >&2
-    [ "$mode" = quick ] && return 1
-    return 0
+    return 1
   fi
   local again=() c
   for c in $compiled; do
@@ -71,7 +69,7 @@ consumerMaturinCheck() {
   if [ ${#again[@]} -gt 0 ]; then
     echo "consumerMaturinCheck: maturin compiled ${again[*]} again, beside ${*:-nothing named}:" \
          "its resolution differs from our layers' (spec 0527 S3)." >&2
-    [ "$mode" = quick ] && return 1
+    return 1
   fi
   return 0
 }

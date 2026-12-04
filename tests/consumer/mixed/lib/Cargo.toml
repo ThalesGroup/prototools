@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-mixed"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A library both cdylib and rlib, over a crate of ours: refused at
+# evaluation; built in release with the check skipped, the guard stops it,
+# since every unit of ours under it compiles again (spec 0534, tests 1, 5).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prototext-core = { git = "https://github.com/ThalesGroup/prototools.git" }

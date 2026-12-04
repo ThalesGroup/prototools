@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: MIT
 
 # nix/consumer.nix — crates of another repository built on our workspace
-# (spec 0526): in quick, on our compiled artifacts, none of our units
-# compiled again, which a guard checks.
+# (spec 0526): on our compiled artifacts, in quick and in release (spec
+# 0534), none of our units compiled again, which a guard checks.
 #
-#   consumerArtifacts.{build,test,clippy}  (S1) our quick workspace, compiled
+#   consumerArtifacts.{build,test,clippy}  (S1) our workspace, compiled
 #   mkConsumer { … }                       (S3) a consumer's crates, built
 #   consumerLock { … }                     (S2) the script that makes the
 #                                          consumer's lock
@@ -19,7 +19,8 @@
 # members, and its lock, made on that overlay from ours (S2). Built at
 # /build/source, as ours, in three layers:
 #
-#   consumerArtifacts.<command> (quick) | depsCache (release)
+#   consumerArtifacts.<command>  (our workspace compiled, in either profile:
+#                                 spec 0534 S1)
 #     └─ the overlay, the consumer's crates dummies: its dependencies
 #          └─ the overlay: its crates
 #
@@ -233,6 +234,24 @@ let
     clippy = { sub = "clippy"; extra = [ ]; };
   };
 
+  # Spec 0534 S3: crate types that need object code without running LTO
+  # (cargo's lto.rs; consumer-hakari.py's `mixed`): under release's LTO, a
+  # target with them gives its whole closure, ours included, a mode our
+  # build doesn't have. Proc macros are host units, exempt.
+  isMixed = types:
+    !(builtins.elem "proc-macro" types)
+    && builtins.any (t: builtins.elem t [ "bin" "staticlib" "cdylib" "dylib" ]) types
+    && !(builtins.all (t: builtins.elem t [ "bin" "staticlib" "cdylib" ]) types);
+
+  # Our invariant (docs/invariants/0004-no-mixed-library-unit.md): no mixed
+  # unit in our graphs, for any command.
+  noMixedLibraryUnit = pkgs.runCommand "no-mixed-library-unit" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    python3 -I ${hakariTool} mixed-check ${ourGraphs}/build.json ${ourGraphs}/test.json ${ourGraphs}/clippy.json
+    touch $out
+  '';
+
   # The consumer's manifests, read at evaluation: its crates, their names,
   # their default features, and the crates of ours they name by URL.
   readConsumer = { src, gitUrls }:
@@ -260,6 +279,12 @@ let
           else null) table) (depTables mf);
       named = builtins.filter (x: x != null) (lib.concatMap (m: viaUrl (manifestOf m)) members);
       packages = map (m: (manifestOf m).package.name) members;
+      targetsOf = m: let mf = manifestOf m; in
+        [ { target = mf.lib.name or (builtins.replaceStrings [ "-" ] [ "_" ] mf.package.name);
+            types = mf.lib.crate-type or [ "lib" ]; } ]
+        ++ map (e: { target = e.name or "example"; types = e.crate-type or [ "bin" ]; }) (mf.example or [ ]);
+      mixed = lib.concatMap (m: map (t: "${(manifestOf m).package.name} (target ${t.target}, crate types ${builtins.toJSON t.types})")
+        (builtins.filter (t: isMixed t.types) (targetsOf m))) members;
       # Spec 0527 S3: the members not naming our workspace-hack at one of
       # gitUrls, to which the overlay adds it.
       namesHack = m: builtins.any (x: x != null && x.crate == "workspace-hack")
@@ -272,7 +297,7 @@ let
       hackless = builtins.filter (m: !(namesHack m)) members;
       withDefault = map (m: (manifestOf m).package.name)
         (builtins.filter (m: (manifestOf m).features or { } ? default) members);
-      inherit named;
+      inherit named mixed;
     };
 
   # A member's directory in the overlay, and the path from it back to the
@@ -360,14 +385,12 @@ let
       foreignInputs = builtins.filter (x: !(builtins.elem x.outPath ourInputs)) buildInputs;
       consumer = readConsumer { inherit src gitUrls; };
       consumerName = name;
-      quick = cargoProfile == "quick";
 
       lockCheck = problemsCheck "consumer-${name}-lock-check"
         "mkConsumer ${name}: the consumer's lock does not hold ours as it is (spec 0526 S2); make it again with consumerLock:"
         (lockProblems ourLock lock);
 
       guardArgs = pkgs.writeText "consumer-${name}-guard-args.json" (builtins.toJSON {
-        mode     = if quick then "quick" else "release";
         ours     = ourCrates;
         urls     = gitUrls;
         consumer = consumer.packages;
@@ -450,7 +473,7 @@ let
       } "python3 -I ${hakariTool} units-fragment ${hakariOverlay}/generated.toml ${../Cargo.lock} ${triple} ${hakariOverlay}/graph.json ${baselineGraphs}/build.json ${baselineGraphs}/test.json ${baselineGraphs}/clippy.json > $out";
 
       # S4: our workspace-hack covers the consumer, and no feature of ours
-      # is turned on that our build never has. In release, reported only.
+      # is turned on that our build never has. In release too (spec 0534 S2).
       hakariCheck = pkgs.runCommand "consumer-${name}-hakari-check" {
         nativeBuildInputs = [ pkgs.python3 ];
       } ''
@@ -462,7 +485,7 @@ let
             echo "Send us this fragment (its passthru.stubFragment), by note:" >&2
             cat ${stubFragment} >&2
           fi
-          ${if quick then "exit 1" else ''echo "(release: reported, not failed; spec 0530 S4)" >&2''}
+          exit 1
         fi
         touch $out
       '';
@@ -520,7 +543,7 @@ let
           inherit name consumer;
           consumerSrc = crane.mkDummySrc { src = src; };
         };
-        cargoArtifacts = if quick then consumerArtifacts.${command} else rust.depsCache;
+        cargoArtifacts = consumerArtifacts.${command};
         buildPhaseCargoCommand = guarded "${name}'s dependencies";
         doInstallCargoArtifacts = true;
       });
@@ -565,7 +588,10 @@ let
           else "cp $TMPDIR/consumer-artifacts $out";
       });
     in
-    if badFeatures != [ ] then
+    if consumer.mixed != [ ] && !skipCheckForTests then
+      throw ("mkConsumer ${name}: ${lib.concatStringsSep "; " consumer.mixed}: a library that needs object code without running LTO, which in release gives its whole closure, our crates included, a mode our build doesn't have: they would all compile again (spec 0534 S3). "
+        + "Make the library rlib-only, and have maturin add the cdylib (mkExtension, our form since spec 0477). Dropping rlib alone would leave the crate unusable from Rust (its tests, its binaries, other crates).")
+    else if badFeatures != [ ] then
       throw "mkConsumer ${name}: features ${lib.concatStringsSep ", " badFeatures}: give \"<crate>/<feature>\" for crates of the consumer's, not ours (spec 0529)"
     else if allTargets && command != "clippy" then
       throw "mkConsumer ${name}: allTargets is for command clippy (spec 0529)"
@@ -616,6 +642,7 @@ let
 
 in {
   inherit consumerArtifacts mkConsumer consumerLock jointLock consumerFeaturesCheck
+    isMixed noMixedLibraryUnit
     consumerFeaturesMerged
     ourGraphs
     lockProblems stubProblems;
