@@ -11,9 +11,8 @@
 # Runs `cargoWithProfile <subcommand> --message-format … <arguments>`,
 # reads its messages with consumer-guard.jq (next to this file, path in
 # CONSUMER_GUARD_JQ), and fails:
-# - on a unit of ours compiled again (quick), naming it and the likely
-#   cause: the first crate of our lock compiled again, with its features
-#   here and in the layers below, which name the missing stub line (S5);
+# - on a unit of ours compiled again (quick), naming it; what hakari can
+#   see, mkConsumer's hakari check has caught before (spec 0530 S6);
 # - on a package fetched from one of the consumer's URLs for our
 #   repository, and on Cargo's warning that a [patch] was not used: our
 #   crates would then come from git, compiled again;
@@ -48,26 +47,13 @@ consumer_guard() {
   last=$(tail -n 1 "$verdicts")
   case $last in
     again\ *)
-      local name version kinds features
-      read -r _ name version kinds features <<< "$last"
-      echo "$who compiled again $name $version ($kinds), which our workspace" \
-           "had compiled (spec 0526 G1), and was stopped there." >&2
-      local cause
-      cause=$(grep -m1 '^cause ' "$verdicts" || true)
-      if [ -n "$cause" ]; then
-        local cname cversion cfeatures
-        read -r _ cname cversion cfeatures <<< "$cause"
-        echo "Likely cause: $cname $cversion, compiled again first, here with the features" >&2
-        echo "  $cfeatures" >&2
-        echo "and in the layers below with:" >&2
-        consumer_guard_features "$cname" "$cfeatures" >&2
-        echo "A feature line on $cname in consumer-features/Cargo.toml (spec 0526 S5)," \
-             "asked of oss-prototools by note, would have our build compile it alike." >&2
-      else
-        echo "No crate of our lock was compiled again before it: its flags or environment" \
-             "differ from our layers'. Rebuild with" \
-             "CARGO_LOG=cargo::core::compiler::fingerprint=info to see why." >&2
-      fi
+      local name version kinds
+      read -r _ name version kinds _ <<< "$last"
+      echo "$who compiled again $name $version ($kinds), which our workspace had" \
+           "compiled (spec 0526 G1), and was stopped there. The hakari check passed" \
+           "(spec 0530 S4), so this is what hakari does not model: a flag, an" \
+           "environment variable or a source path differing from our layers'." \
+           "Rebuild with CARGO_LOG=cargo::core::compiler::fingerprint=info to see why." >&2
       return 1 ;;
     git\ *)
       echo "$who: ${last#git } comes from the consumer's URL for our repository," \
@@ -88,13 +74,4 @@ consumer_guard() {
          "compilation redone. Fix the guard (nix/consumer-guard.sh)." >&2
     return 1
   fi
-}
-
-# The feature sets <name>'s units were compiled with, as the fingerprints
-# in the target directory record them, the one given (this run's) left out.
-consumer_guard_features() {
-  local name=$1 ours=$2 target=${CARGO_TARGET_DIR:-target}
-  find "$target" -path "*/.fingerprint/$name-*" -name '*.json' -print0 2> /dev/null \
-    | xargs -0 -r jq -c '.features | fromjson? // empty' 2> /dev/null \
-    | sort -u | grep -vxF "$ours" | sed 's/^/  /' || true
 }

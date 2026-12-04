@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scripts/consumer-features-merge — writes consumer-features/Cargo.toml's
+# dependency tables from consumer-features/fragments/*.toml (spec 0530 S3):
+# per crate and section, the union of the fragments' features. Then run
+# `cargo hakari generate && cargo hakari manage-deps`. ci's
+# consumer-features-merged fails when the stub is not this merge.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+stub=$repo/consumer-features/Cargo.toml
+{
+  sed '/^# BEGIN FRAGMENTS/q' "$stub"
+  python3 -I "$repo/nix/consumer-hakari.py" merge "$repo"/consumer-features/fragments/*.toml
+} > "$stub.new"
+grep -q '^# BEGIN FRAGMENTS' "$stub.new" || { echo "$stub: no '# BEGIN FRAGMENTS' line" >&2; exit 1; }
+mv "$stub.new" "$stub"
+echo "consumer-features-merge: $stub written; now cargo hakari generate && cargo hakari manage-deps"

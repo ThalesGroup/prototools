@@ -82,6 +82,15 @@ user of `main`:
 - Nix: `mkConsumer` takes `features` (`"<crate>/<feature>"`, the
   consumer's crates only) and, for clippy, `allTargets` (the consumer's
   crates alone, every target) (spec 0529).
+- Nix: consumers under hakari (spec 0530). `mkConsumer` runs hakari over
+  the overlay before any build (`passthru.hakariCheck`): it fails when a
+  consumer turns on a feature our build never has, on a crate we lock (with
+  the fragment to send us, `passthru.stubFragment`) or on a crate of ours.
+  `consumer-features` is now the merge of hakari-computed fragments
+  (`consumer-features/fragments/`, `scripts/consumer-features-merge`),
+  never hand-written: the first consumer's fragment replaces its 14 lines
+  and adds `simd-adler32` (`std`), `rand_chacha` (build) and `simdutf8`.
+  The guard no longer guesses a cause.
 - `scripts/check --nix`/`--release`: build limits from a budget shared
   with the other checks running, of this repository or of another
   implementing the same protocol (spec 0528): the CPUs, the load and the

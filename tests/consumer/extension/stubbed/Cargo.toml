@@ -17,3 +17,5 @@ crate-type = ["cdylib"]
 [dependencies]
 prototext-core = { git = "https://github.com/ThalesGroup/prototools.git" }
 pyo3           = { version = "0.29", features = ["extension-module"] }
+# As real extensions have it (spec 0530, test plan 4): hakari-clean.
+pyo3-stub-gen  = { version = "0.23" }

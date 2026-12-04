@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[dependencies]
+flate2 = { version = "1", features = ["zlib-rs"] }
+sha1 = { version = "0.10", default-features = false, features = ["oid"] }

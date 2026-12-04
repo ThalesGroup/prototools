@@ -186,6 +186,27 @@ let
     postHook="''${postHook:-}"$'\n'"populateBindgenStableEnv"$'\n'
   '');
 
+  # Cargo's fingerprints record each vendored crate's source path, and
+  # crane's vendor directory is a store path that depends on the whole lock:
+  # a consumer whose lock has one crate more than ours (spec 0526) got
+  # another, and every third-party crate, then ours, compiled again
+  # (PathToSourceChanged, measured 2026-12-04, spec 0530 S8). Cargo reads
+  # the vendored sources through one fixed path instead, a link to the
+  # lock's vendor directory, so that the recorded paths are the same
+  # whatever the lock. After crane's vendoring hook (preConfigure).
+  cargoVendorStableHook = pkgs.makeSetupHook {
+    name = "cargo-vendor-stable-hook";
+  } (pkgs.writeText "cargo-vendor-stable-hook.sh" ''
+    stableCargoVendor() {
+      [ -n "''${cargoVendorDir:-}" ] && [ -f "''${CARGO_HOME:-}/config.toml" ] || return 0
+      local fixed="$NIX_BUILD_TOP/cargo-vendor"
+      ln -sfn "$cargoVendorDir" "$fixed"
+      sed -i "s|$cargoVendorDir|$fixed|g" "$CARGO_HOME/config.toml"
+      echo "cargo reads the vendored sources through $fixed (spec 0530 S8)"
+    }
+    postConfigureHooks+=(stableCargoVendor)
+  '');
+
   # commonArgs omits src — each derivation sets its own focused src.
   # The crane derivations build the whole workspace, prototext's release.
   commonArgs = {
@@ -199,7 +220,8 @@ let
     # nixpkgs', found by pkg-config; bindgen (highs-sys) reads its headers
     # with libclang. No CMake anywhere, so highs-sys's bundled fallback
     # cannot run: a HiGHS not found fails the build.
-    nativeBuildInputs = [ pkgs.cargo pkgs.rustc pythonBin pkgs.pkg-config bindgenStableHook ];
+    nativeBuildInputs = [ pkgs.cargo pkgs.rustc pythonBin pkgs.pkg-config bindgenStableHook
+                          cargoVendorStableHook ];
     buildInputs       = [ pythonBin pkgs.highs ];
     env.PYO3_PYTHON   = pythonExecutable;
     env.PYO3_ENVIRONMENT_SIGNATURE = pyo3EnvironmentSignature;

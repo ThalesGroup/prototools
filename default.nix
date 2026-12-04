@@ -589,6 +589,7 @@ let
         dependencies = [
          "prototext-core",
          "pyo3",
+         "pyo3-stub-gen",
          "workspace-hack",
         ]
 
@@ -643,6 +644,62 @@ let
         touch $out
       '';
       refused = x: !(builtins.tryEval (builtins.seq x.drvPath true)).success;
+      # Spec 0530: a consumer's hakari check, expected to fail with these
+      # words in its log.
+      hakariFails = name: x: wants: pkgs.runCommand name {
+        failed = pkgs.testers.testBuildFailure x.passthru.hakariCheck;
+      } ''
+        for want in ${lib.escapeShellArgs wants}; do
+          grep -qF "$want" $failed/testBuildFailure.log || {
+            echo "${name}: the hakari check failed, but its log lacks '$want':" >&2
+            cat $failed/testBuildFailure.log >&2; exit 1; }
+        done
+        touch $out
+      '';
+      ownFeature = consumer.mkConsumer {
+        name = "own-feature";
+        src  = fixtureSrc "own-feature";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-own-feature"
+          version = "0.1.0"
+          dependencies = [
+           "prototools-affinity",
+           "workspace-hack",
+          ]
+        '';
+      };
+      split = consumer.mkConsumer {
+        name = "split";
+        src  = fixtureSrc "split";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "arrayvec"
+          version = "0.7.9"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+          [[package]]
+          name = "consumer-split-a"
+          version = "0.1.0"
+          dependencies = [
+           "arrayvec",
+           "prototext-core",
+           "workspace-hack",
+          ]
+
+          [[package]]
+          name = "consumer-split-b"
+          version = "0.1.0"
+          dependencies = [
+           "arrayvec",
+           "prototext-core",
+           "workspace-hack",
+          ]
+        '';
+      };
     in {
       # 2, 3: each command, the guard passing.
       consumer-fixture-build  = fixture "build";
@@ -671,19 +728,26 @@ let
       consumer-command-refused = expect "consumer-command-refused"
         (!(builtins.tryEval (fixture "doc").drvPath).success)
         "mkConsumer accepted the command doc (spec 0526 S3)";
-      # 4: a feature our build lacks, caught and named.
-      consumer-fixture-feature-drift = pkgs.runCommand "consumer-fixture-feature-drift" {
-        # Its dependencies' layer: the drift is a dependency's feature, so
-        # the guard stops it there.
-        failed = pkgs.testers.testBuildFailure drift.deps;
+      # Spec 0530, test plan 1: a feature our build lacks, on a crate we
+      # lock: the hakari check fails before any build, naming it and the
+      # fragment to send us.
+      consumer-hakari-check-drift = hakariFails "consumer-hakari-check-drift"
+        drift [ "serde_json" "raw_value" "Send us this fragment" ];
+      # 2: a feature of one of our crates that our build never has.
+      consumer-hakari-check-own-feature = hakariFails "consumer-hakari-check-own-feature"
+        ownFeature [ "prototools-affinity" "sysfs-override" "no stub line fixes" ];
+      # 3: two consumer crates splitting a crate only they use: covered (N2),
+      # and the layers compile none of ours.
+      consumer-split-features = split;
+      # 5: two fragments sharing crates merge to the union.
+      consumer-features-merge = pkgs.runCommand "consumer-features-merge" {
+        nativeBuildInputs = [ pkgs.python3 ];
       } ''
-        log=$failed/testBuildFailure.log
-        for want in "compiled again" "Likely cause: serde_json" raw_value \
-                    "consumer-features/Cargo.toml"; do
-          grep -qF "$want" $log || {
-            echo "the drift build failed, but its log lacks '$want' (spec 0526 S4):" >&2
-            tail -40 $log >&2; exit 1; }
-        done
+        python3 -I ${./nix/consumer-hakari.py} merge ${./tests/consumer/fragments}/a.toml \
+          ${./tests/consumer/fragments}/b.toml > merged
+        cat merged
+        grep -qx 'flate2 = { version = "1", features = \["rust_backend", "zlib-rs"\] }' merged
+        grep -qx 'sha1 = { version = "0.10", default-features = false, features = \["compress", "oid"\] }' merged
         touch $out
       '';
       # 1: the guard's clauses, on recorded messages.
@@ -706,7 +770,7 @@ let
         check from-git     fail "comes from the consumer's URL"
         check patch-unused fail "was not used"
         check blind        fail "no unit fresh"
-        check again        fail "Likely cause: serde_json"
+        check again        fail "compiled again workspace-hack"
         check passes       pass ""
         grep -qx "false consumer-fixture-app /build/source/target/quick/consumer-fixture-app" \
           $TMPDIR/consumer-execs
@@ -1088,7 +1152,7 @@ let
     # more full Rust builds would weigh on every CI run. The check stays.
     nixpkgsStagingCheck
     # Spec 0526: the stub's check, and prototext's build script paths (S5, S6).
-    consumer.consumerFeaturesCheck prototextBuildPaths
+    consumer.consumerFeaturesCheck consumer.consumerFeaturesMerged prototextBuildPaths
   ]
   # The consumers, built on the quick workspace only (spec 0526 N1).
   ++ pkgs.lib.optionals (cargoProfile == "quick") (builtins.attrValues consumerTests);

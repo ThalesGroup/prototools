@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-split-b"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Two consumer crates splitting the features of a crate only they use
+# (spec 0530 N2, test plan 3): hakariCheck passes, none of ours compiled.
+[dependencies]
+prototext-core = { git = "https://github.com/ThalesGroup/prototools.git" }
+arrayvec       = { version = "0.7" }

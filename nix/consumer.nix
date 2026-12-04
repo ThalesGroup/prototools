@@ -81,7 +81,12 @@ let
   stubProblems = stub: lock:
     let
       apart = [ "consumer-features" "workspace-hack" ];
-      deps = builtins.removeAttrs (stub.dependencies or { }) [ "workspace-hack" ];
+      # Every section (spec 0530 S5): fragments carry build and
+      # per-target lines as hakari puts them.
+      tables = [ (stub.dependencies or { }) (stub.build-dependencies or { }) ]
+        ++ lib.concatMap (t: [ (t.dependencies or { }) (t.build-dependencies or { }) ])
+             (builtins.attrValues (stub.target or { }));
+      deps = builtins.removeAttrs (lib.foldl' (a: b: a // b) { } tables) [ "workspace-hack" ];
       named = lib.mapAttrsToList
         (key: spec: if builtins.isAttrs spec then spec.package or key else key) deps;
       parse = entry:
@@ -121,6 +126,50 @@ let
   consumerFeaturesCheck = problemsCheck "consumer-features-check"
     "consumer-features/Cargo.toml names crates our lock does not resolve for another package of ours (spec 0526 S5):"
     (stubProblems (lib.importTOML ../consumer-features/Cargo.toml) ourLock);
+
+  # ── Spec 0530: hakari, the authority ─────────────────────────────────
+  # cargo metadata's resolution of our workspace, as our layers build it
+  # (`--no-default-features`, every member): the features our build
+  # resolves (S4). And of the baseline: our members alone, workspace-hack
+  # generated without the stub, against which a consumer's fragment is
+  # computed, so that it doesn't change once adopted (S2). Offline, on our
+  # vendored lock; nothing compiled.
+  hakariTool = ./consumer-hakari.py;
+  metadataOf = { pname, prepare ? "" }: crane.mkCargoDerivation (rust.commonArgs // {
+    inherit pname;
+    src = workspaceSrc;
+    cargoArtifacts = null;
+    doInstallCargoArtifacts = false;
+    nativeBuildInputs = rust.commonArgs.nativeBuildInputs ++ [ pkgs.cargo-hakari ];
+    buildPhaseCargoCommand = prepare + ''
+      cargo metadata --offline --format-version 1 --no-default-features > $TMPDIR/metadata.json
+    '';
+    installPhaseCommand = "mkdir -p $out && cp $TMPDIR/metadata.json $out/";
+  });
+  ourMetadata = metadataOf { pname = "our-metadata"; };
+  baselineMetadata = metadataOf {
+    pname = "baseline-metadata";
+    prepare = ''
+      sed -i '/^    "consumer-features",$/d' Cargo.toml
+      rm -rf consumer-features
+      cargo hakari generate
+    '';
+  };
+
+  # S3: the stub is the fragments' merge (scripts/consumer-features-merge):
+  # this fails when the committed stub is not.
+  consumerFeaturesMerged = pkgs.runCommand "consumer-features-merged" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    sed '/^# BEGIN FRAGMENTS/q' ${../consumer-features/Cargo.toml} > stub
+    python3 -I ${hakariTool} merge ${../consumer-features/fragments}/*.toml >> stub
+    if ! diff -u ${../consumer-features/Cargo.toml} stub >&2; then
+      echo "consumer-features/Cargo.toml is not its fragments' merge (spec 0530 S3):" \
+           "run scripts/consumer-features-merge" >&2
+      exit 1
+    fi
+    touch $out
+  '';
 
   # ── S1: our compiled workspace ───────────────────────────────────────
   # Those ci builds: the workspace's `cargo build`, `cargo test` (which
@@ -299,7 +348,7 @@ let
         ++ cmd.extra
         ++ lib.optionals (command == "clippy") [ "--" "-D" "warnings" ]);
 
-      common = rust.protocArgs // rust.profileArgs // {
+      commonBase = rust.protocArgs // rust.profileArgs // {
         pname   = "consumer-${name}";
         version = "0";
         cargoLockContents = lockText;
@@ -314,6 +363,64 @@ let
         inherit lockCheck;
         CONSUMER_GUARD_JQ = ./consumer-guard.jq;
       };
+      # Every layer waits for the hakari check (spec 0530 S4).
+      common = commonBase // { inherit hakariCheck; };
+
+      # Spec 0530 S1: hakari over the overlay, offline, nothing built on it.
+      # The overlay's metadata first, as the layers resolve it (with the
+      # committed workspace-hack); then `hakari generate`, whose manifest is
+      # only read.
+      hakariOverlay = crane.mkCargoDerivation (commonBase // {
+        pname = "consumer-${name}-hakari";
+        src = overlay { inherit name consumer; consumerSrc = src; };
+        cargoArtifacts = null;
+        doInstallCargoArtifacts = false;
+        nativeBuildInputs = commonBase.nativeBuildInputs ++ [ pkgs.cargo-hakari ];
+        buildPhaseCargoCommand = ''
+          cargo metadata --offline --locked --format-version 1 --no-default-features \
+            ${lib.optionalString (featureList != [ ]) "--features ${lib.concatStringsSep "," featureList}"} \
+            > $TMPDIR/metadata.json
+          cargo hakari generate
+          cp workspace-hack/Cargo.toml $TMPDIR/generated.toml
+        '';
+        installPhaseCommand = ''
+          mkdir -p $out
+          cp $TMPDIR/{generated.toml,metadata.json} $out/
+        '';
+      });
+
+      # S2: what the consumer sends us, by note.
+      stubFragment = pkgs.runCommand "consumer-${name}-stub-fragment" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } "python3 -I ${hakariTool} fragment ${hakariOverlay}/generated.toml ${baselineMetadata}/metadata.json ${../Cargo.lock} > $out";
+
+      # S4: our workspace-hack covers the consumer, and no feature of ours
+      # is turned on that our build never has. In release, reported only.
+      hakariCheck = pkgs.runCommand "consumer-${name}-hakari-check" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        status=0
+        python3 -I ${hakariTool} check ${hakariOverlay}/generated.toml \
+          ${ourMetadata}/metadata.json ${../Cargo.lock} > lines || status=1
+        python3 -I ${hakariTool} features ${hakariOverlay}/metadata.json \
+          ${ourMetadata}/metadata.json ${lib.escapeShellArgs ourCrates} > features || status=1
+        if [ $status -ne 0 ]; then
+          echo "mkConsumer ${name}: our workspace-hack does not cover this consumer (spec 0530 S4)." >&2
+          if [ -s lines ]; then
+            echo "hakari over the overlay turns on features our build never does:" >&2
+            cat lines >&2
+            echo "Send us this fragment (its passthru.stubFragment), by note:" >&2
+            cat ${stubFragment} >&2
+          fi
+          if [ -s features ]; then
+            echo "Features of our crates turned on here, which our build never has (no stub line fixes" \
+                 "this: ours to decide whether our build turns them on):" >&2
+            cat features >&2
+          fi
+          ${if quick then "exit 1" else ''echo "(release: reported, not failed; spec 0530 S4)" >&2''}
+        fi
+        touch $out
+      '';
 
       guarded = who: ''
         source ${./consumer-guard.sh}
@@ -373,7 +480,7 @@ let
         src = overlay { inherit name consumer; consumerSrc = src; };
         # The layers below, and the lock check: the guard stops whichever
         # layer compiles a unit of ours again, the dependencies' first.
-        passthru = { inherit deps lockCheck mkExtension; };
+        passthru = { inherit deps lockCheck mkExtension hakariCheck stubFragment; };
         cargoArtifacts = deps;
         doInstallCargoArtifacts = false;
         buildPhaseCargoCommand = guarded "${name}'s crates";
@@ -444,5 +551,6 @@ let
 
 in {
   inherit consumerArtifacts mkConsumer consumerLock consumerFeaturesCheck
+    consumerFeaturesMerged
     lockProblems stubProblems;
 }

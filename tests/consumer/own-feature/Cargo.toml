@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-own-feature"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Turns on a feature of one of our crates that our build never has (spec
+# 0530 S4, test plan 2): hakariCheck fails, naming the crate and the feature.
+[dependencies]
+prototools-affinity = { git = "https://github.com/ThalesGroup/prototools.git", features = ["sysfs-override"] }

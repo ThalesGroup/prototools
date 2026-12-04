@@ -10,27 +10,42 @@ description = "Features consumers built on this workspace turn on, so that our b
 license     = "MIT"
 publish     = false
 
-# Feature lines on crates this workspace already uses: the union of what
-# the crates built on our quick workspace (`mkConsumer`, default.nix)
-# resolve on them. hakari folds them into workspace-hack, so every build
-# of ours, and nixpkgs', carries them; a consumer then compiles none of
-# our units again. A line comes in, or goes, at a consumer's request, by
-# note, with the user's approval and a changelog line naming no consumer.
-# `consumer-features-check` (nix/consumer.nix) fails on a crate no other
-# package of ours depends on.
+# Feature lines on crates this workspace already uses (spec 0530): hakari's
+# output over a consumer's overlay, filtered to the crates of our lock whose
+# features our baseline (our members, workspace-hack without this stub)
+# never turns on. One fragment per consumer, consumer-features/fragments/
+# <opaque hash>.toml, sent by the consumer (mkConsumer's
+# passthru.stubFragment) and approved by the user; never written by hand.
+# The tables below are their merge: scripts/consumer-features-merge, which
+# ci's consumer-features-merged checks; then cargo hakari generate. A
+# consumer leaving: its fragment removed, merged again.
+# BEGIN FRAGMENTS (written by scripts/consumer-features-merge)
+[build-dependencies]
+rand_chacha = { version = "0.3" }
+
 [dependencies]
-criterion      = { version = "0.5.1", features = ["html_reports"] }
-flate2         = { version = "1.1.11", features = ["zlib-rs"] }
-gix            = { version = "0.76.0", default-features = false, features = ["blob-diff", "tree-editor"] }
-gix-diff       = { version = "0.56.0", default-features = false, features = ["blob"] }
-gix-pack       = { version = "0.63.0", features = ["object-cache-dynamic"] }
-gix-packetline = { version = "0.20.0", features = ["blocking-io"] }
-gix-tempfile   = { version = "20.0.1" }
-log            = { version = "0.4.33", default-features = false, features = ["std"] }
-once_cell      = { version = "1.21.4" }
-rand           = { version = "0.8.6", features = ["small_rng"] }
-rand_chacha    = { version = "0.3.1" }
-sha1           = { version = "0.10.7", features = ["compress", "oid"] }
-tar            = { version = "0.4.46" }
-zlib-rs        = { version = "0.6.8", default-features = false, features = ["std"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
+criterion = { version = "0.5", features = ["html_reports"] }
+flate2 = { version = "1", features = ["zlib-rs"] }
+gix = { version = "0.76", default-features = false, features = ["blob-diff", "tree-editor"] }
+gix-diff = { version = "0.56", default-features = false, features = ["blob"] }
+gix-pack = { version = "0.63", features = ["object-cache-dynamic"] }
+gix-packetline = { version = "0.20", features = ["blocking-io"] }
+gix-tempfile = { version = "20" }
+rand_chacha = { version = "0.3" }
+sha1 = { version = "0.10", features = ["compress", "oid"] }
+simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+tar = { version = "0.4" }
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
+
+[target.aarch64-apple-darwin.dependencies]
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
+
+[target.aarch64-unknown-linux-gnu.dependencies]
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
+
+[target.x86_64-apple-darwin.dependencies]
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
+
+[target.x86_64-unknown-linux-gnu.dependencies]
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }

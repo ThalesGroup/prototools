@@ -6,10 +6,6 @@
 #                                  a file the consumer's packages built
 #                                  (spec 0527 S1, S2): <kinds> their crate
 #                                  types, comma-separated
-#   cause <name> <version> <features>
-#                                  the first unit of a crate we lock
-#                                  compiled again: what made ours compile
-#                                  again, most likely (quick only)
 #   again <name> <version> <kinds> <features>
 #                                  a unit of ours compiled again (quick
 #                                  only): the last line
@@ -39,7 +35,7 @@ def member($list; $x): any($list[]; . == $x);
 
 label $stop
 | foreach ((inputs | select(.reason == "compiler-artifact")), null) as $m (
-    {fresh: 0, cause: false, stop: false, out: []};
+    {fresh: 0, stop: false, out: []};
     .out = []
     | if $m == null then .out = ["fresh \(.fresh)"]
       else
@@ -50,9 +46,6 @@ label $stop
           elif ($m.fresh | not) and $mode == "quick" and member($ours; $n) then
             .out += ["again \($n) \($v) \($m.target.kind | join(",")) \($m.features | tojson)"]
             | .stop = true
-          elif ($m.fresh | not) and $mode == "quick" and (.cause | not)
-               and member($locked; "\($n)@\($v)") and (member($consumer; $n) | not) then
-            .out += ["cause \($n) \($v) \($m.features | tojson)"] | .cause = true
           else . end
         | if member($consumer; $n) and $m.executable != null and (.stop | not) then
             .out += ["exec \($m.profile.test) \($n) \($m.executable)"]
