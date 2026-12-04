@@ -62,6 +62,24 @@ let
       versionsOf = name: map (p: p.version)
         (builtins.filter (p: p.name == name) (theirs.package or [ ]));
       field = p: f: p.${f} or "none";
+      # Spec 0533 S2: a package's dependencies, normalized to name -> the
+      # versions they resolve to in `lock` (a bare `name` to the one version
+      # that lock holds; cargo writes `name version` when it holds several).
+      edges = lock: p:
+        let
+          versions = name: map (q: q.version) (builtins.filter (q: q.name == name) (lock.package or [ ]));
+          resolve = entry:
+            let parts = lib.splitString " " entry; name = builtins.head parts; in {
+              inherit name;
+              version = (if builtins.length parts > 1 then builtins.elemAt parts 1
+                         else lib.concatStringsSep "|" (versions name))
+                # the source, where the lock writes it (two sources, one name
+                # and version: spec 0533 S2)
+                + lib.optionalString (builtins.length parts > 2)
+                    " ${lib.concatStringsSep " " (lib.drop 2 parts)}";
+            };
+        in lib.foldl' (acc: d: acc // { ${d.name} = lib.unique ((acc.${d.name} or [ ]) ++ [ d.version ]); })
+             { } (map resolve (p.dependencies or [ ]));
     in lib.concatMap (p:
       let t = theirIndex.${lockKey p} or null; in
       if t == null then
@@ -71,8 +89,18 @@ let
       else lib.concatMap (f:
         lib.optional (field p f != field t f)
           "${lockKey p}: ${f} ${field t f} in the consumer's lock, ${field p f} in ours")
-        [ "source" "checksum" ])
-      (ours.package or [ ]);
+        [ "source" "checksum" ]
+      ++ (let mine = edges ours p; theirs' = edges theirs t; in
+          lib.concatMap (d:
+            lib.optional ((theirs'.${d} or [ ]) != mine.${d})
+              "${lockKey p} -> ${d}: ${lib.concatStringsSep ", " (theirs'.${d} or [ "none" ])} in the consumer's lock, ${lib.concatStringsSep ", " mine.${d}} in ours")
+            (builtins.attrNames mine)))
+      (ours.package or [ ])
+    # Spec 0533 S2: the same lock format; no patch left unused.
+    ++ lib.optional ((theirs.version or 0) != (ours.version or 0))
+         "lock format version ${toString (theirs.version or "none")} in the consumer's lock, ${toString (ours.version or "none")} in ours"
+    ++ lib.optional ((theirs.patch.unused or [ ]) != [ ])
+         "the consumer's lock has [[patch.unused]] (${lib.concatMapStringsSep ", " (u: u.name or "?") theirs.patch.unused}): a [patch] to our members did not apply";
 
   # ── S5: the stub ─────────────────────────────────────────────────────
   # Each crate consumer-features names must have, in our lock, a dependent
@@ -551,29 +579,43 @@ let
   # from ours. Run outside the sandbox: Cargo completes the lock from the
   # registry. It leaves our entries as they are, which mkConsumer's lock
   # check verifies.
-  consumerLock = { name, src, gitUrls }:
+  # Spec 0533: one resolution for us and our consumers, run outside the
+  # sandbox (cargo reads the registry) by nix/consumer-lock.py.
+  lockTool = ./consumer-lock.py;
+  lockScript = { scriptName, name, src, gitUrls, usage, run }:
     let consumer = readConsumer { inherit src gitUrls; }; in
     pkgs.writeShellApplication {
-      name = "consumer-lock";
-      runtimeInputs = [ pkgs.cargo ];
+      name = scriptName;
+      runtimeInputs = [ pkgs.cargo pkgs.rustc pkgs.python3 ];
       text = ''
-        out=''${1:?usage: consumer-lock <path of the lock to write>}
+        out=''${1:?usage: ${scriptName} ${usage}}
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
-        cp -r ${overlay {
-          inherit name consumer;
-          consumerSrc = src;
-          lockFile = ../Cargo.lock;
-        }} "$work/source"
-        chmod -R u+w "$work/source"
-        (cd "$work/source" && cargo metadata --format-version 1 > /dev/null)
-        cp "$work/source/Cargo.lock" "$out"
-        echo "consumer-lock: wrote $out"
+        cp -r ${overlay { inherit name consumer; consumerSrc = src; }} "$work/overlay"
+        cp -r ${workspaceSrc} "$work/ours"
+        chmod -R u+w "$work/overlay" "$work/ours"
+        ${run}
       '';
     };
 
+  # S1: the consumer's lock, ours verbatim plus its additions; fails when
+  # a dependency of its needs one of ours to move.
+  consumerLock = args: lockScript (args // {
+    scriptName = "consumer-lock";
+    usage = "<path of the lock to write>";
+    run = ''python3 -I ${lockTool} consumer ${../Cargo.lock} "$work/overlay" "$out"'';
+  });
+
+  # S3: the joint determination, for when consumerLock asks for it: the
+  # consumer's lock, our part and the moved set, in a directory.
+  jointLock = args: lockScript (args // {
+    scriptName = "joint-lock";
+    usage = "<directory to write the consumer's lock, our part and moved.txt into>";
+    run = ''python3 -I ${lockTool} joint ${../Cargo.lock} "$work/overlay" "$work/ours" "$out"'';
+  });
+
 in {
-  inherit consumerArtifacts mkConsumer consumerLock consumerFeaturesCheck
+  inherit consumerArtifacts mkConsumer consumerLock jointLock consumerFeaturesCheck
     consumerFeaturesMerged
     ourGraphs
     lockProblems stubProblems;

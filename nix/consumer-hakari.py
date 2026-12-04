@@ -244,9 +244,18 @@ def units_check(ours_path, ours_root, theirs_path, theirs_root, crates):
             if u.get("profile") != twin.get("profile"):
                 diffs.append("profile")
             if not diffs:
-                diffs.append("its dependencies or another field")
+                def by_extern(unit, units):
+                    out = {}
+                    for d in unit.get("dependencies", []):
+                        n, v, _ = package(units[d["index"]]["pkg_id"])
+                        out[d.get("extern_crate_name", n)] = (n, v)
+                    return out
+                here, there = by_extern(u, theirs), by_extern(twin, ours)
+                moved = [f"{here[e][0]} {here[e][1]} here, {there[e][1]} in ours"
+                         for e in sorted(here) if e in there and here[e] != there[e]]
+                diffs.append("dependency " + "; ".join(moved) if moved else "its dependencies or another field")
             print(f"  {what}: {'; '.join(diffs)}, where our build has {sorted(b) or 'no features'}")
-            if name in crates:
+            if name in crates and a != b:
                 print("  a crate of ours: no stub line fixes this; ours to decide whether our build turns it on (spec 0532 S2)")
         return 1
     return 0

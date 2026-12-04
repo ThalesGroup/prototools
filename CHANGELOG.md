@@ -39,6 +39,14 @@ user of `main`:
 
 ### Added
 
+- Nix: one resolution for us and our consumers (spec 0533). `consumerLock`
+  resolves a consumer's crates with our lock pinned, so its lock is ours
+  plus its additions; it reports additions the pins held back, and fails at
+  once, naming why, when a dependency needs one of ours to move. A new
+  `jointLock` then moves as little of ours as it must (unpinning what cargo
+  names, then a pin-back pass) and writes our part for us to adopt. The lock
+  check compares our packages' dependency edges, the lock format and
+  `[[patch.unused]]`.
 - Nix: the consumer check on cargo's unit graphs (spec 0532): every unit
   of ours in a consumer's build, with its dependency closure, must equal
   ours, side, features, profile and source included; `mkConsumer` checks it

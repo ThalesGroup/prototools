@@ -864,6 +864,43 @@ let
         fi
         touch $out
       '';
+      # Spec 0533, test plan 1: one of our edges moved in a consumer's lock
+      # (bindgen's itertools, as cargo moved it on 2026-12-04), named.
+      consumer-lock-edge-moved = let
+        edgeMoved = ourLock // { package = map (p:
+          if p.name == "bindgen" then p // { dependencies = map (d:
+            if d == "itertools 0.10.5" then "itertools 0.11.0" else d) p.dependencies; }
+          else p) ourLock.package; };
+        problems = consumer.lockProblems ourLock edgeMoved;
+        # A patch that did not apply, and another lock format.
+        unused = consumer.lockProblems ourLock (ourLock // { patch.unused = [ { name = "prototext-core"; version = "0.4.0"; } ]; });
+        format = consumer.lockProblems ourLock (ourLock // { version = 3; });
+      in expect "consumer-lock-edge-moved"
+        (problems == [ "bindgen 0.72.1 -> itertools: 0.11.0 in the consumer's lock, 0.10.5 in ours" ]
+         && builtins.any (lib.hasInfix "[[patch.unused]]") unused
+         && builtins.any (lib.hasPrefix "lock format version 3") format)
+        "lockProblems: ${builtins.toJSON [ problems unused format ]}";
+      # Spec 0533, test plan 1 to 5: the resolutions, on the fixture
+      # registry, offline: a whim refused, a necessary move and the joint
+      # determination, the consumer's own conflict, a second version, the
+      # pin-back pass.
+      consumer-lock-cases = pkgs.runCommand "consumer-lock-cases" {
+        nativeBuildInputs = [ pkgs.cargo pkgs.rustc pkgs.python3 ];
+      } ''
+        cp -r --no-preserve=mode ${./tests/consumer/registry} registry
+        bash ${./tests/consumer/lock-cases.sh} ${./nix/consumer-lock.py} $PWD/registry $TMPDIR/cases
+        touch $out
+      '';
+      # 3: the unit check names a dependency that moved, with both versions.
+      consumer-units-dependency-message = pkgs.runCommand "consumer-units-dependency-message" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        ! python3 -I ${./nix/consumer-hakari.py} units-check ${./tests/consumer/units/dep-ours.json} /build/source/ \
+            ${./tests/consumer/units/dep-theirs.json} /build/source/ prototext-core > out
+        grep -qF "dependency itertools 0.11.0 here, 0.10.5 in ours" out
+        ! grep -qF "no stub line fixes" out
+        touch $out
+      '';
       # S5: build inputs ours lacks, refused at evaluation.
       consumer-buildinputs-refused = expect "consumer-buildinputs-refused"
         (refused (fixtureWith { command = "build"; buildInputs = [ pkgs.zlib ]; }))
@@ -1544,7 +1581,7 @@ builtins.mapAttrs
   # crates on it (S3), the script that makes the consumer's lock (S2).
   consumerArtifacts    = if cargoProfile == "quick" then consumer.consumerArtifacts
                          else throw "consumerArtifacts: quick only; import with { cargoProfile = \"quick\"; } (spec 0526 N1)";
-  inherit (consumer) mkConsumer consumerLock;
+  inherit (consumer) mkConsumer consumerLock jointLock;
   # What `scripts/check --nix --announce` roots (S7), and the consumers
   # ci-quick builds, one at a time: nix-build -A consumer-tests.consumer-fixture-test
   consumer-artifacts-quick = let q = if cargoProfile == "quick" then consumer.consumerArtifacts

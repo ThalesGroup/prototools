@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "fixture-f"
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "A fixture crate for spec 0533's tests: no code"
+
+[dependencies]
