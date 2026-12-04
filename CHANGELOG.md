@@ -79,6 +79,9 @@ user of `main`:
   with `consumerLock`).
 - Cargo: `.cargo/config.toml` has new lock entries take the newest version
   our rustc can build (spec 0527 S5).
+- Nix: `mkConsumer` takes `features` (`"<crate>/<feature>"`, the
+  consumer's crates only) and, for clippy, `allTargets` (the consumer's
+  crates alone, every target) (spec 0529).
 - `scripts/check --nix`/`--release`: build limits from a budget shared
   with the other checks running, of this repository or of another
   implementing the same protocol (spec 0528): the CPUs, the load and the

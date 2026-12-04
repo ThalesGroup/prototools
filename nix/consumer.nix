@@ -250,6 +250,8 @@ let
     , nativeBuildInputs ? [ ]
     , buildInputs ? [ ]
     , env ? { }
+    , features ? [ ]            # spec 0529: "<consumer crate>/<feature>", beyond the defaults
+    , allTargets ? false        # spec 0529: clippy on the consumer's tests, benches, examples
     }:
     let
       lockText =
@@ -276,9 +278,24 @@ let
         locked   = map (p: "${p.name}@${p.version}") ourLock.package;
       });
 
-      cargoArgs = lib.concatStringsSep " " ([ "--locked" "--no-default-features" "--workspace" ]
-        ++ lib.optional (consumer.withDefault != [ ])
-             "--features ${lib.concatMapStringsSep "," (p: "${p}/default") consumer.withDefault}"
+      # Spec 0529: the features asked for, "<consumer crate>/<feature>": a
+      # consumer crate's only, since one of ours would compile it again.
+      badFeatures = builtins.filter (f:
+        let crate = builtins.head (lib.splitString "/" f); in
+        !(lib.hasInfix "/" f) || !(builtins.elem crate consumer.packages)) features;
+
+      # Our layers' arguments: the workspace, no default features, the
+      # consumer's crates' defaults asked for by name, plus `features`.
+      # With allTargets (spec 0529), clippy on the consumer's crates alone,
+      # every target: their workspace-hack (0527 S3) has Cargo resolve our
+      # crates' features as our build does, so ours stay fresh, and our own
+      # tests and benches are not linted here.
+      featureList = map (p: "${p}/default") consumer.withDefault ++ features;
+      cargoArgs = lib.concatStringsSep " " (
+        (if allTargets
+         then [ "--locked" ] ++ map (p: "-p ${p}") consumer.packages ++ [ "--all-targets" ]
+         else [ "--locked" "--no-default-features" "--workspace" ])
+        ++ lib.optional (featureList != [ ]) "--features ${lib.concatStringsSep "," featureList}"
         ++ cmd.extra
         ++ lib.optionals (command == "clippy") [ "--" "-D" "warnings" ]);
 
@@ -388,10 +405,15 @@ let
               (cd "$dir" && "$path") 2>&1 | tee -a $out/tests.log
             done < "$TMPDIR/consumer-execs"
           ''
-          else "touch $out";
+          # clippy: what was linted, the consumer's files (spec 0529).
+          else "cp $TMPDIR/consumer-artifacts $out";
       });
     in
-    if badEnv != [ ] then
+    if badFeatures != [ ] then
+      throw "mkConsumer ${name}: features ${lib.concatStringsSep ", " badFeatures}: give \"<crate>/<feature>\" for crates of the consumer's, not ours (spec 0529)"
+    else if allTargets && command != "clippy" then
+      throw "mkConsumer ${name}: allTargets is for command clippy (spec 0529)"
+    else if badEnv != [ ] then
       throw "mkConsumer ${name}: env sets ${lib.concatStringsSep ", " badEnv}, which our build scripts read: our crates would compile again (spec 0526 S3)"
     else crates;
 

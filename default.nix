@@ -536,11 +536,11 @@ let
         fileset = ./tests/consumer + "/${dir}";
       };
       lockWith = entry: builtins.readFile ./Cargo.lock + "\n" + entry;
-      fixture = command: consumer.mkConsumer {
+      fixture = command: fixtureWith { inherit command; };
+      fixtureWith = extra: consumer.mkConsumer ({
         name = "fixture";
         src  = fixtureSrc "fixture";
         gitUrls = [ url ];
-        inherit command;
         cargoLockContents = lockWith ''
           [[package]]
           name = "consumer-fixture-app"
@@ -554,7 +554,7 @@ let
            "workspace-hack",
           ]
         '';
-      };
+      } // extra);
       drift = consumer.mkConsumer {
         name = "drift";
         src  = fixtureSrc "drift";
@@ -648,6 +648,25 @@ let
       consumer-fixture-build  = fixture "build";
       consumer-fixture-test   = fixture "test";
       consumer-fixture-clippy = fixture "clippy";
+      # Spec 0529: clippy on all the consumer's targets, with a feature
+      # beyond the defaults: the dev binary and the test target linted, the
+      # guard passing (none of ours compiled, our tests not linted).
+      consumer-fixture-clippy-all = pkgs.runCommand "consumer-fixture-clippy-all" { } ''
+        linted=${fixtureWith {
+          command = "clippy"; allTargets = true;
+          features = [ "consumer-fixture-app/extra-bin" ];
+        }}
+        for want in consumer_fixture_extra links; do
+          grep -q "/lib$want-[0-9a-f]*\.rmeta$\|/$want-[0-9a-f]*\.rmeta$" $linted || {
+            echo "clippy did not lint $want (spec 0529):" >&2; cat $linted >&2; exit 1; }
+        done
+        touch $out
+      '';
+      # Spec 0529: a feature of ours, and allTargets beside build, refused.
+      consumer-option-refusals = expect "consumer-option-refusals"
+        (refused (fixtureWith { command = "build"; features = [ "prototext/wkt-db" ]; })
+         && refused (fixtureWith { command = "build"; allTargets = true; }))
+        "mkConsumer accepted a feature of ours, or allTargets with build (spec 0529)";
       # 2: another command refused at evaluation.
       consumer-command-refused = expect "consumer-command-refused"
         (!(builtins.tryEval (fixture "doc").drvPath).success)
