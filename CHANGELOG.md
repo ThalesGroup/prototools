@@ -79,6 +79,12 @@ user of `main`:
   with `consumerLock`).
 - Cargo: `.cargo/config.toml` has new lock entries take the newest version
   our rustc can build (spec 0527 S5).
+- `scripts/check --nix`/`--release`: build limits from a budget shared
+  with the other checks running, of this repository or of another
+  implementing the same protocol (spec 0528): the CPUs, the load and the
+  memory they leave, reserved under a lock in `~/.cache/build-budget/`;
+  `--max-jobs 1 --cores <jobs>`. `--budget` prints it. Explicit limits and
+  `PROTOTOOLS_MODEST=1` are kept, and reserved.
 
 ## 0.4.0 — 2026-11-25
 

@@ -21,7 +21,7 @@
 #                    before a tagged release
 #
 # Usage:
-#   scripts/check [--nix [--announce] | --release | --preflight] [--staging]
+#   scripts/check [--nix [--announce] | --release | --preflight | --budget] [--staging]
 #                 [--target ci|ci-no-clippy] [--max-jobs N] [--cores N]
 #   scripts/check --release --list-steps
 #
@@ -30,7 +30,10 @@
 #   --staging     with --release, also build the staged nixpkgs recipes
 #   --target      with --release, the ci target (nix.yml's
 #                 matrix.ci-target), default ci
-#   --max-jobs, --cores   Nix's, default 2 and 6 (--nix, --release)
+#   --max-jobs, --cores   Nix's (--nix, --release); by default, a budget
+#                 shared with the other checks running (spec 0528)
+#   --budget      print the budget a --nix or --release run would take,
+#                 and how, then exit; reserves nothing
 #   --list-steps  print the Nix steps nix.yml must also run, in order, and
 #                 exit: what the ci-workflow check compares (spec 0485 S7)
 #
@@ -59,12 +62,13 @@ nix-build -A crates-io
 STEPS
 }
 
-mode=loop staging=0 announce=0 target=ci max_jobs=2 cores=6
+mode=loop staging=0 announce=0 target=ci max_jobs= cores=
 while [ $# -gt 0 ]; do
   case $1 in
     --nix)        mode=nix ;;
     --release)    mode=release ;;
     --preflight)  mode=preflight ;;
+    --budget)     mode=budget ;;
     --staging)    staging=1 ;;
     --announce)   announce=1 ;;
     --target)     target=${2:?--target needs a value}; shift ;;
@@ -88,9 +92,83 @@ if [ "${NIXSHELL_REPO:-}" != "$repo" ]; then
   exit 2
 fi
 
+# ── The build budget (spec 0528) ─────────────────────────────────────────
+# The machine is shared: with this repository's other checks, and with
+# other repositories' that implement the same protocol (S5): a directory of
+# reservations, one file per running check named by its pid, holding the
+# jobs it took, written under an exclusive lock. A check takes what the
+# CPUs, the load the reservations don't explain and the memory leave, then
+# builds one derivation at a time with all of it (--max-jobs 1 --cores
+# <jobs>: exactly <jobs> compilers at most).
+budget_dir=${PROTOTOOLS_BUILD_BUDGET_DIR:-$HOME/.cache/build-budget}
+budget_gib_per_job=1.5
+
+# Prints "<jobs> <cpus> <reserved> <unexplained load> <memory jobs>",
+# removing the reservations of checks no longer running. Under the lock.
+budget_compute() {
+  local reserved=0 f pid load other cpus mem jobs
+  for f in "$budget_dir"/[0-9]*; do
+    [ -e "$f" ] || continue
+    pid=${f##*/}
+    if [ "$pid" != $$ ] && kill -0 "$pid" 2> /dev/null; then
+      reserved=$((reserved + $(cat "$f")))
+    else
+      rm -f "$f"
+    fi
+  done
+  cpus=$(nproc)
+  load=$(cut -d' ' -f1 /proc/loadavg)
+  load=${load%.*}
+  other=$((load > reserved ? load - reserved : 0))
+  mem=$(awk -v g="$budget_gib_per_job" \
+    '/^MemAvailable:/ { print int($2 / (g * 1024 * 1024)) }' /proc/meminfo)
+  jobs=$((cpus - reserved - other))
+  [ $((mem - reserved)) -lt "$jobs" ] && jobs=$((mem - reserved))
+  [ "$jobs" -lt 2 ] && jobs=2
+  echo "$jobs $cpus $reserved $other $mem"
+}
+
+budget_explain() {
+  local jobs cpus reserved other mem
+  read -r jobs cpus reserved other mem <<< "$1"
+  echo "budget: $jobs jobs ($cpus CPUs, $reserved reserved by other checks," \
+       "$other of load besides, memory for $mem at ${budget_gib_per_job} GiB a job; spec 0528)"
+}
+
+# Reserves the jobs (S2), and has the reservation removed on exit.
+budget_reserve() {
+  echo "$1" > "$budget_dir/$$"
+  trap 'rm -f "$budget_dir/$$"' EXIT
+}
+
+if [ "$mode" = budget ]; then
+  mkdir -p "$budget_dir"
+  exec {budget_lock}> "$budget_dir/lock"
+  flock "$budget_lock"
+  budget_explain "$(budget_compute)"
+  exit 0
+fi
+
 if [ "${PROTOTOOLS_MODEST:-}" = 1 ]; then
   max_jobs=1 cores=2
   export CARGO_BUILD_JOBS=2
+fi
+if [ "$mode" = nix ] || [ "$mode" = release ]; then
+  mkdir -p "$budget_dir"
+  exec {budget_lock}> "$budget_dir/lock"
+  flock "$budget_lock"
+  if [ -z "$max_jobs" ] && [ -z "$cores" ]; then
+    budget=$(budget_compute)
+    max_jobs=1 cores=${budget%% *}
+  else
+    # Explicit limits, or PROTOTOOLS_MODEST's (S4): not computed, but
+    # reserved, so that other checks count them.
+    budget_compute > /dev/null
+    : "${max_jobs:=2}" "${cores:=6}"
+    budget="$((max_jobs * cores)) explicit"
+  fi
+  budget_reserve "$((max_jobs * cores))"
+  flock -u "$budget_lock"
 fi
 # Its builds have their bounds (--max-jobs, --cores): no hint how to bound
 # them (spec 0489 S2).
@@ -99,6 +177,10 @@ export PROTOTOOLS_QUIET=1
 log=/tmp/$(basename "$repo")-check-$(date +%Y%m%d-%H%M%S).log
 echo "scripts/check: log $log"
 exec > >(tee "$log") 2>&1
+case ${budget:-} in
+  *explicit) echo "build limits: --max-jobs $max_jobs --cores $cores, given (spec 0528 S4)" ;;
+  ?*) budget_explain "$budget"; echo "build limits: --max-jobs $max_jobs --cores $cores" ;;
+esac
 
 cd "$repo"
 start=$SECONDS
