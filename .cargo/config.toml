@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+# Cargo's settings for this checkout.
+
+[resolver]
+# A new lock entry takes the newest version our rustc can build (the
+# workspace declares no rust-version: the toolchain's, nixpkgs' 1.95 in the
+# dev shell and the builds), not the newest published: a crate needing a
+# newer rustc is avoided when the lock is made, not found by a Nix build
+# (kstring 2.0.5, 2026-12-04; spec 0527). The overlay of a consumer built
+# on our workspace copies this file, so consumerLock resolves the same way.
+incompatible-rust-versions = "fallback"

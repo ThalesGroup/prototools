@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "consumer-ext-wheel"
+version = "0.1.0"
+requires-python = ">=3.8"
+
+[tool.maturin]
+bindings = "pyo3"
+module-name = "consumer_ext_wheel"

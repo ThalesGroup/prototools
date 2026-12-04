@@ -810,6 +810,8 @@ in {
     pyo3EnvironmentSignature
     depsCache
     workspaceArtifacts
+    maturinArgs
+    maturinProfile
     rustFmt
     rustClippy
     rustTests

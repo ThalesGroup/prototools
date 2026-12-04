@@ -171,13 +171,26 @@ let
           then { url = spec.git; crate = spec.package or key; }
           else null) table) (depTables mf);
       named = builtins.filter (x: x != null) (lib.concatMap (m: viaUrl (manifestOf m)) members);
-    in {
-      inherit isWorkspace members;
       packages = map (m: (manifestOf m).package.name) members;
+      # Spec 0527 S3: the members not naming our workspace-hack at one of
+      # gitUrls, to which the overlay adds it.
+      namesHack = m: builtins.any (x: x != null && x.crate == "workspace-hack")
+        (viaUrl (manifestOf m));
+    in
+    if builtins.elem "workspace-hack" packages then
+      throw "mkConsumer: ${src} has a crate of its own named workspace-hack, which ours would collide with in the overlay (spec 0527 S3)"
+    else {
+      inherit isWorkspace members packages;
+      hackless = builtins.filter (m: !(namesHack m)) members;
       withDefault = map (m: (manifestOf m).package.name)
         (builtins.filter (m: (manifestOf m).features or { } ? default) members);
       inherit named;
     };
+
+  # A member's directory in the overlay, and the path from it back to the
+  # root.
+  memberDir = dir: m: if m == "." then dir else "${dir}/${m}";
+  toRoot = path: lib.concatStrings (map (_: "../") (lib.splitString "/" path));
 
   # The overlay's source, named as our workspaceSrc is ("source"), so that
   # both build at /build/source.
@@ -185,7 +198,19 @@ let
     let
       dir = "consumers/${name}";
       memberLines = lib.concatMapStrings
-        (m: "    \"${if m == "." then dir else "${dir}/${m}"}\",\\n") consumer.members;
+        (m: "    \"${memberDir dir m}\",\\n") consumer.members;
+      # Spec 0527 S3: hakari's rule, every member depends on workspace-hack,
+      # applied to the consumer's crates (a table appended: valid with or
+      # without a [dependencies] table), so a build of one of them alone
+      # resolves our crates' features as our build does.
+      addHack = lib.concatMapStrings (m: let d = memberDir dir m; in ''
+        cat >> $out/${d}/Cargo.toml <<'EOF'
+
+        [dependencies.workspace-hack]
+        version = "0.1"
+        path = "${toRoot d}workspace-hack"
+        EOF
+      '') consumer.hackless;
       byUrl = lib.groupBy (x: x.url) consumer.named;
       patchText = lib.concatStrings (lib.mapAttrsToList (url: xs: ''
 
@@ -211,6 +236,7 @@ let
       cat >> $out/Cargo.toml <<'EOF'
       ${patchText}
       EOF
+      ${addHack}
       ${lib.optionalString (lockFile != null) "cp ${lockFile} $out/Cargo.lock"}
     '';
 
@@ -235,6 +261,7 @@ let
         (throw "mkConsumer ${name}: command ${command}: build, test or clippy (spec 0526 S3)");
       badEnv = builtins.filter (v: builtins.elem v reserved) (builtins.attrNames env);
       consumer = readConsumer { inherit src gitUrls; };
+      consumerName = name;
       quick = cargoProfile == "quick";
 
       lockCheck = problemsCheck "consumer-${name}-lock-check"
@@ -276,6 +303,44 @@ let
         consumer_guard ${lib.escapeShellArg who} ${guardArgs} ${cmd.sub} ${cargoArgs}
       '';
 
+      # Spec 0527 S1: a consumer's extension, on this consumer's layers. Our
+      # crane, arguments and overlay; the guard's `cargo build` first, then
+      # the consumer's steps, with consumerMaturin, consumerMaturinCheck and
+      # $CONSUMER_ARTIFACTS (nix/consumer-maturin.sh); its packaging is its
+      # own (N2).
+      mkExtension =
+        { name ? "extension"
+        , steps
+        , installPhase
+        , nativeBuildInputs ? [ ]
+        , env ? { }
+        }@ext:
+        let
+          badExtEnv = builtins.filter (v: builtins.elem v reserved) (builtins.attrNames env);
+        in
+        if command != "build" then
+          throw "mkExtension: on a consumer built with command build, not ${command} (spec 0527 S1)"
+        else if badExtEnv != [ ] then
+          throw "mkExtension ${ext.name or "extension"}: env sets ${lib.concatStringsSep ", " badExtEnv}, which our build scripts read: our crates would compile again (spec 0526 S3)"
+        else crane.mkCargoDerivation (common // {
+          pname = "consumer-${consumerName}-${name}";
+          src = overlay { name = consumerName; inherit consumer; consumerSrc = src; };
+          cargoArtifacts = deps;
+          doInstallCargoArtifacts = false;
+          nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.maturin ] ++ nativeBuildInputs;
+          env = common.env // env;
+          CONSUMER_GUARD_ARGS = guardArgs;
+          CONSUMER_DIR = "consumers/${consumerName}";
+          CONSUMER_MATURIN_ARGS = "${rust.maturinProfile} --offline --locked ${rust.maturinArgs}";
+          buildPhaseCargoCommand = ''
+            ${guarded "${consumerName}'s ${name}"}
+            export CONSUMER_ARTIFACTS=$TMPDIR/consumer-artifacts
+            source ${./consumer-maturin.sh}
+            ${steps}
+          '';
+          installPhaseCommand = installPhase;
+        });
+
       deps = crane.mkCargoDerivation (common // {
         pname = "consumer-${name}-deps";
         src = overlay {
@@ -291,16 +356,23 @@ let
         src = overlay { inherit name consumer; consumerSrc = src; };
         # The layers below, and the lock check: the guard stops whichever
         # layer compiles a unit of ours again, the dependencies' first.
-        passthru = { inherit deps lockCheck; };
+        passthru = { inherit deps lockCheck mkExtension; };
         cargoArtifacts = deps;
         doInstallCargoArtifacts = false;
         buildPhaseCargoCommand = guarded "${name}'s crates";
         installPhaseCommand =
           if command == "build" then ''
-            mkdir -p $out/bin
+            mkdir -p $out/bin $out/lib
             while read -r test package path; do
               [ "$test" = false ] && cp "$path" $out/bin/
             done < "$TMPDIR/consumer-execs"
+            # Spec 0527 S2: the consumer's cdylibs (the guard lists the
+            # consumer's packages' files only, never ours).
+            while read -r kinds package path; do
+              case ",$kinds," in
+                *,cdylib,*) case $path in *.so|*.dylib|*.dll) cp "$path" $out/lib/ ;; esac ;;
+              esac
+            done < "$TMPDIR/consumer-artifacts"
           ''
           else if command == "test" then ''
             # The consumer's test binaries, each in its crate's directory, as

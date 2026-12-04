@@ -70,6 +70,15 @@ user of `main`:
   features consumers need on crates we use; it has none yet.
   `scripts/check --nix --announce` roots the quick world it built against
   garbage collection.
+- Nix: a consumer's Python extensions on the same layers (spec 0527):
+  `mkConsumer`'s result has `passthru.mkExtension { name, steps,
+  installPhase, … }`, whose steps run after the guard's build, with
+  `consumerMaturin` and `consumerMaturinCheck`; `build` installs the
+  consumer's cdylibs in `lib/`; the overlay adds our `workspace-hack` to
+  every consumer crate, so a consumer's lock gains that entry (remake it
+  with `consumerLock`).
+- Cargo: `.cargo/config.toml` has new lock entries take the newest version
+  our rustc can build (spec 0527 S5).
 
 ## 0.4.0 — 2026-11-25
 

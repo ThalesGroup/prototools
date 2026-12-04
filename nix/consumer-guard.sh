@@ -21,7 +21,9 @@
 #   (spec 0491 S4).
 # <args.json> holds the jq arguments ($mode, $ours, $urls, $consumer,
 # $locked). The consumer's executables are left in $TMPDIR/consumer-execs,
-# one "<test> <package> <path>" per line.
+# one "<test> <package> <path>" per line, and every file its packages
+# built in $TMPDIR/consumer-artifacts, one "<kinds> <package> <path>" per
+# line (spec 0527 S1).
 consumer_guard() {
   local who=$1 args=$2 sub=$3
   shift 3
@@ -40,6 +42,7 @@ consumer_guard() {
   set -e
   cat "$stderr" >&2
   grep '^exec ' "$verdicts" | cut -d' ' -f2- > "$TMPDIR/consumer-execs" || true
+  grep '^artifact ' "$verdicts" | cut -d' ' -f2- > "$TMPDIR/consumer-artifacts" || true
 
   local last
   last=$(tail -n 1 "$verdicts")

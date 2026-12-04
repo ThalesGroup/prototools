@@ -2,6 +2,10 @@
 # consumer's build on our workspace (spec 0526 S4), and prints, as it goes:
 #
 #   exec <test> <package> <path>   an executable of the consumer's
+#   artifact <kinds> <package> <path>
+#                                  a file the consumer's packages built
+#                                  (spec 0527 S1, S2): <kinds> their crate
+#                                  types, comma-separated
 #   cause <name> <version> <features>
 #                                  the first unit of a crate we lock
 #                                  compiled again: what made ours compile
@@ -52,6 +56,9 @@ label $stop
           else . end
         | if member($consumer; $n) and $m.executable != null and (.stop | not) then
             .out += ["exec \($m.profile.test) \($n) \($m.executable)"]
+          else . end
+        | if member($consumer; $n) and (.stop | not) then
+            .out += [$m.filenames[] | "artifact \($m.target.crate_types | join(",")) \($n) \(.)"]
           else . end
       end;
     (.out[]), (if .stop then break $stop else empty end))

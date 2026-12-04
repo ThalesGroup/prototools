@@ -1,0 +1,5 @@
+🔗 Found pyo3 bindings
+🐍 Found CPython 3.13 at /nix/store/jy00n3jp5xj8s40n1fbldmkcr5n7avxc-python3-3.13.15/bin/python
+   Compiling consumer-ext-wheel v0.1.0 (/build/source/consumers/extension/wheel)
+    Finished `quick` profile [optimized] target(s) in 9.23s
+📦 Built wheel for CPython 3.13 to /build/wheels/consumer_ext_wheel-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl

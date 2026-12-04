@@ -551,6 +551,7 @@ let
            "prototext-core",
            "prototext-upb",
            "tempfile",
+           "workspace-hack",
           ]
         '';
       };
@@ -565,6 +566,7 @@ let
           dependencies = [
            "prototext-core",
            "serde_json",
+           "workspace-hack",
           ]
         '';
       };
@@ -579,6 +581,68 @@ let
       strayProblems = consumer.stubProblems
         { dependencies = { no-such-crate = "1"; workspace-hack = { path = "x"; }; }; }
         ourLock;
+      # Spec 0527: a consumer's extensions, on the same layers.
+      extensionLock = lockWith ''
+        [[package]]
+        name = "consumer-ext-stubbed"
+        version = "0.1.0"
+        dependencies = [
+         "prototext-core",
+         "pyo3",
+         "workspace-hack",
+        ]
+
+        [[package]]
+        name = "consumer-ext-wheel"
+        version = "0.1.0"
+        dependencies = [
+         "prototext-core",
+         "pyo3",
+         "pyo3-stub-gen",
+         "workspace-hack",
+        ]
+      '';
+      namedLock = lockWith ''
+        [[package]]
+        name = "consumer-ext-wheel"
+        version = "0.1.0"
+        dependencies = [
+         "prototext-core",
+         "pyo3",
+         "pyo3-stub-gen",
+         "workspace-hack",
+        ]
+      '';
+      extension = consumer.mkConsumer {
+        name = "extension";
+        src  = fixtureSrc "extension";
+        gitUrls = [ url ];
+        cargoLockContents = extensionLock;
+      };
+      named = consumer.mkConsumer {
+        name = "named";
+        src  = fixtureSrc "extension-named";
+        gitUrls = [ url ];
+        cargoLockContents = namedLock;
+      };
+      # The wheel, on S1's blocks: maturin, then its check.
+      wheelOf = x: dir: x.passthru.mkExtension {
+        name = "wheel";
+        steps = ''
+          set -o pipefail
+          consumerMaturin -m $CONSUMER_DIR/${dir}Cargo.toml --out $TMPDIR/wheels 2>&1 \
+            | tee $TMPDIR/maturin.log
+          consumerMaturinCheck $TMPDIR/maturin.log consumer-ext-wheel
+        '';
+        installPhase = "mkdir -p $out && cp $TMPDIR/wheels/*.whl $out/";
+      };
+      imports = name: wheels: pkgs.runCommand name { } ''
+        ${pythonExecutable} -m zipfile -e ${wheels}/*.whl site
+        PYTHONPATH=site ${pythonExecutable} -c \
+          'import consumer_ext_wheel as m; assert "RenderOpts" in m.LINKS, m.LINKS'
+        touch $out
+      '';
+      refused = x: !(builtins.tryEval (builtins.seq x.drvPath true)).success;
     in {
       # 2, 3: each command, the guard passing.
       consumer-fixture-build  = fixture "build";
@@ -638,6 +702,50 @@ let
       consumer-features-stray = expect "consumer-features-stray"
         (builtins.any (lib.hasPrefix "no-such-crate:") strayProblems)
         "stubProblems: ${builtins.toJSON strayProblems}";
+      # Spec 0527, test plan 1: the cdylib in lib/, the post_build binary in
+      # bin/, the guard passing.
+      consumer-extension-build = pkgs.runCommand "consumer-extension-build" { } ''
+        test -f ${extension}/lib/libconsumer_ext_stubbed.so
+        test -x ${extension}/bin/consumer-ext-stubbed-post-build
+        [ "$(ls ${extension}/lib)" = libconsumer_ext_stubbed.so ] || {
+          echo "lib/ holds more than the consumer's cdylib: $(ls ${extension}/lib)" >&2; exit 1; }
+        touch $out
+      '';
+      # 2: the wheel on mkExtension, none of ours compiled, importable.
+      consumer-extension-wheel = imports "consumer-extension-wheel" (wheelOf extension "wheel/");
+      # 3: the crate naming workspace-hack at our URL itself.
+      consumer-extension-named-hack = imports "consumer-extension-named-hack" (wheelOf named "wheel/");
+      # 4: consumerMaturinCheck on recorded maturin logs.
+      consumer-maturin-check = pkgs.runCommand "consumer-maturin-check" {
+        nativeBuildInputs = [ pkgs.jq ];
+      } ''
+        cp -r --no-preserve=mode ${./tests/consumer/maturin} m
+        cd m
+        export CONSUMER_GUARD_ARGS=$PWD/args.json
+        source ${./nix/consumer-maturin.sh}
+        check() {
+          local log=$1 expected=$2 want=$3; shift 3
+          if (consumerMaturinCheck $log "$@") 2> err; then got=pass; else got=fail; fi
+          if [ $got != $expected ] || { [ -n "$want" ] && ! grep -qF "$want" err; }; then
+            echo "consumerMaturinCheck $log $*: expected $expected with '$want', got $got:" >&2
+            cat err >&2; exit 1
+          fi
+        }
+        check passes.log      pass "" consumer-ext-wheel
+        check ours.log        fail "compiled prototext-core again" consumer-ext-wheel
+        check third-party.log fail "compiled serde_json again" consumer-ext-wheel
+        check blind.log       fail "shows nothing compiled" consumer-ext-wheel
+        check passes.log      fail "is a crate of ours" prototext-core
+        touch $out
+      '';
+      # 5: refusals at evaluation.
+      consumer-extension-refusals = expect "consumer-extension-refusals"
+        (refused (extension.passthru.mkExtension {
+            steps = ""; installPhase = ""; env.PROTOC = "/nowhere"; })
+         && refused (consumer.mkConsumer {
+            name = "collision"; src = fixtureSrc "collision"; gitUrls = [ url ];
+            cargoLockContents = builtins.readFile ./Cargo.lock; }))
+        "mkExtension accepted a reserved variable, or mkConsumer a crate named workspace-hack (spec 0527)";
     };
 
   python = import ./nix/python.nix {

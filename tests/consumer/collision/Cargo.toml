@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "workspace-hack"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A consumer crate named as our workspace-hack: refused at evaluation (spec
+# 0527 S3, test plan 5).
