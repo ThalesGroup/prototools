@@ -2,7 +2,9 @@
 #
 # SPDX-License-Identifier: MIT
 
+
 [build-dependencies]
+log = { version = "0.4", default-features = false, features = ["std"] }
 rand_chacha = { version = "0.3" }
 
 [dependencies]
@@ -13,20 +15,13 @@ gix-diff = { version = "0.56", default-features = false, features = ["blob"] }
 gix-pack = { version = "0.63", features = ["object-cache-dynamic"] }
 gix-packetline = { version = "0.20", features = ["blocking-io"] }
 gix-tempfile = { version = "20" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+rand = { version = "0.8", features = ["small_rng"] }
 rand_chacha = { version = "0.3" }
 sha1 = { version = "0.10", features = ["compress", "oid"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 tar = { version = "0.4" }
 zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
-
-[target.aarch64-apple-darwin.dependencies]
-simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
-
-[target.aarch64-unknown-linux-gnu.dependencies]
-simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
-
-[target.x86_64-apple-darwin.dependencies]
-simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }

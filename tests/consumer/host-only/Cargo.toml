@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-host-only"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Uses on the target side a locked crate our build has on the host side
+# (rand), where no unit of ours depends on it: the check passes and none of
+# ours compile (spec 0532, test plan 2).
+[dependencies]
+prototext-core = { git = "https://github.com/ThalesGroup/prototools.git" }
+rand           = { version = "0.8", features = ["small_rng"] }

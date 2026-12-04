@@ -127,28 +127,39 @@ let
     "consumer-features/Cargo.toml names crates our lock does not resolve for another package of ours (spec 0526 S5):"
     (stubProblems (lib.importTOML ../consumer-features/Cargo.toml) ourLock);
 
-  # ── Spec 0530: hakari, the authority ─────────────────────────────────
-  # cargo metadata's resolution of our workspace, as our layers build it
-  # (`--no-default-features`, every member): the features our build
-  # resolves (S4). And of the baseline: our members alone, workspace-hack
-  # generated without the stub, against which a consumer's fragment is
-  # computed, so that it doesn't change once adopted (S2). Offline, on our
-  # vendored lock; nothing compiled.
+  # ── Specs 0530, 0532: hakari and cargo's unit graphs ─────────────────
+  # Cargo's unit graph of a command (spec 0532 S1): every unit with its
+  # package, target, mode, features, profile and side, nothing compiled.
+  # The flag is unstable: RUSTC_BOOTSTRAP=1 on that one command only, never
+  # in a derivation's environment (build scripts probe it); the toolchain
+  # is pinned, so the format moves only at a pin bump, where the graph's
+  # version is checked. An explicit --target, so each unit's side shows.
   hakariTool = ./consumer-hakari.py;
-  metadataOf = { pname, prepare ? "" }: crane.mkCargoDerivation (rust.commonArgs // {
+  triple = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+  unitGraph = args: "RUSTC_BOOTSTRAP=1 cargoWithProfile ${args} --unit-graph -Z unstable-options --target ${triple}";
+  # Our layers' commands, as graphs: build; the tests; clippy's check units.
+  graphCommands = {
+    build  = "build --no-default-features --workspace";
+    test   = "test --no-run --no-default-features --workspace";
+    clippy = "check --no-default-features --workspace";
+  };
+  graphsOf = { pname, prepare ? "" }: crane.mkCargoDerivation (rust.protocArgs // rust.profileArgs // {
     inherit pname;
     src = workspaceSrc;
     cargoArtifacts = null;
     doInstallCargoArtifacts = false;
-    nativeBuildInputs = rust.commonArgs.nativeBuildInputs ++ [ pkgs.cargo-hakari ];
-    buildPhaseCargoCommand = prepare + ''
-      cargo metadata --offline --format-version 1 --no-default-features > $TMPDIR/metadata.json
-    '';
-    installPhaseCommand = "mkdir -p $out && cp $TMPDIR/metadata.json $out/";
+    nativeBuildInputs = rust.protocArgs.nativeBuildInputs ++ [ pkgs.cargo-hakari ];
+    buildPhaseCargoCommand = prepare + lib.concatStrings (lib.mapAttrsToList (c: args: ''
+      ${unitGraph args} > $TMPDIR/${c}.json
+    '') graphCommands);
+    installPhaseCommand = "mkdir -p $out && cp $TMPDIR/{build,test,clippy}.json $out/";
   });
-  ourMetadata = metadataOf { pname = "our-metadata"; };
-  baselineMetadata = metadataOf {
-    pname = "baseline-metadata";
+  # Ours, as our layers build (S2); the baseline, our members alone with
+  # workspace-hack generated without the stub, against which fragments are
+  # computed, so that a consumer's doesn't change once adopted (S3).
+  ourGraphs = graphsOf { pname = "our-unit-graphs"; };
+  baselineGraphs = graphsOf {
+    pname = "baseline-unit-graphs";
     prepare = ''
       sed -i '/^    "consumer-features",$/d' Cargo.toml
       rm -rf consumer-features
@@ -301,6 +312,10 @@ let
     , env ? { }
     , features ? [ ]            # spec 0529: "<consumer crate>/<feature>", beyond the defaults
     , allTargets ? false        # spec 0529: clippy on the consumer's tests, benches, examples
+      # Tests only (spec 0532 G3, S5): build with the check skipped, or with
+      # build inputs ours lacks, to show what the guard does then.
+    , skipCheckForTests ? false
+    , allowForeignBuildInputsForTests ? false
     }:
     let
       lockText =
@@ -311,6 +326,10 @@ let
       cmd = commands.${command} or
         (throw "mkConsumer ${name}: command ${command}: build, test or clippy (spec 0526 S3)");
       badEnv = builtins.filter (v: builtins.elem v reserved) (builtins.attrNames env);
+      # Spec 0532 S5: our environment is the authority; a build input ours
+      # lacks changes what our build scripts see.
+      ourInputs = map (x: x.outPath) rust.protocArgs.buildInputs;
+      foreignInputs = builtins.filter (x: !(builtins.elem x.outPath ourInputs)) buildInputs;
       consumer = readConsumer { inherit src gitUrls; };
       consumerName = name;
       quick = cargoProfile == "quick";
@@ -363,8 +382,18 @@ let
         inherit lockCheck;
         CONSUMER_GUARD_JQ = ./consumer-guard.jq;
       };
-      # Every layer waits for the hakari check (spec 0530 S4).
-      common = commonBase // { inherit hakariCheck; };
+      # Every layer waits for the check (spec 0532 S2).
+      common = if skipCheckForTests then commonBase else commonBase // { inherit hakariCheck; };
+
+      # The graph of this call's command, as the layers run it (clippy's
+      # units are check units).
+      graphArgs = lib.concatStringsSep " " (
+        [ (if command == "clippy" then "check" else cmd.sub) ]
+        ++ (if allTargets
+            then [ "--locked" ] ++ map (p: "-p ${p}") consumer.packages ++ [ "--all-targets" ]
+            else [ "--locked" "--no-default-features" "--workspace" ])
+        ++ lib.optional (featureList != [ ]) "--features ${lib.concatStringsSep "," featureList}"
+        ++ cmd.extra);
 
       # Spec 0530 S1: hakari over the overlay, offline, nothing built on it.
       # The overlay's metadata first, as the layers resolve it (with the
@@ -377,45 +406,33 @@ let
         doInstallCargoArtifacts = false;
         nativeBuildInputs = commonBase.nativeBuildInputs ++ [ pkgs.cargo-hakari ];
         buildPhaseCargoCommand = ''
-          cargo metadata --offline --locked --format-version 1 --no-default-features \
-            ${lib.optionalString (featureList != [ ]) "--features ${lib.concatStringsSep "," featureList}"} \
-            > $TMPDIR/metadata.json
+          ${unitGraph graphArgs} > $TMPDIR/graph.json
           cargo hakari generate
           cp workspace-hack/Cargo.toml $TMPDIR/generated.toml
         '';
         installPhaseCommand = ''
           mkdir -p $out
-          cp $TMPDIR/{generated.toml,metadata.json} $out/
+          cp $TMPDIR/{generated.toml,graph.json} $out/
         '';
       });
 
       # S2: what the consumer sends us, by note.
       stubFragment = pkgs.runCommand "consumer-${name}-stub-fragment" {
         nativeBuildInputs = [ pkgs.python3 ];
-      } "python3 -I ${hakariTool} fragment ${hakariOverlay}/generated.toml ${baselineMetadata}/metadata.json ${../Cargo.lock} > $out";
+      } "python3 -I ${hakariTool} units-fragment ${hakariOverlay}/generated.toml ${../Cargo.lock} ${triple} ${hakariOverlay}/graph.json ${baselineGraphs}/build.json ${baselineGraphs}/test.json ${baselineGraphs}/clippy.json > $out";
 
       # S4: our workspace-hack covers the consumer, and no feature of ours
       # is turned on that our build never has. In release, reported only.
       hakariCheck = pkgs.runCommand "consumer-${name}-hakari-check" {
         nativeBuildInputs = [ pkgs.python3 ];
       } ''
-        status=0
-        python3 -I ${hakariTool} check ${hakariOverlay}/generated.toml \
-          ${ourMetadata}/metadata.json ${../Cargo.lock} > lines || status=1
-        python3 -I ${hakariTool} features ${hakariOverlay}/metadata.json \
-          ${ourMetadata}/metadata.json ${lib.escapeShellArgs ourCrates} > features || status=1
-        if [ $status -ne 0 ]; then
-          echo "mkConsumer ${name}: our workspace-hack does not cover this consumer (spec 0530 S4)." >&2
-          if [ -s lines ]; then
-            echo "hakari over the overlay turns on features our build never does:" >&2
-            cat lines >&2
+        if ! python3 -I ${hakariTool} units-check ${ourGraphs}/${command}.json /build/source/ \
+            ${hakariOverlay}/graph.json /build/source/ ${lib.escapeShellArgs ourCrates} > units; then
+          echo "mkConsumer ${name}: a unit of ours would compile again in this consumer's build (spec 0532 S2):" >&2
+          cat units >&2
+          if [ -s ${stubFragment} ]; then
             echo "Send us this fragment (its passthru.stubFragment), by note:" >&2
             cat ${stubFragment} >&2
-          fi
-          if [ -s features ]; then
-            echo "Features of our crates turned on here, which our build never has (no stub line fixes" \
-                 "this: ours to decide whether our build turns them on):" >&2
-            cat features >&2
           fi
           ${if quick then "exit 1" else ''echo "(release: reported, not failed; spec 0530 S4)" >&2''}
         fi
@@ -451,11 +468,15 @@ let
           src = overlay { name = consumerName; inherit consumer; consumerSrc = src; };
           cargoArtifacts = deps;
           doInstallCargoArtifacts = false;
-          nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.maturin ] ++ nativeBuildInputs;
+          nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.maturin pkgs.python3 ] ++ nativeBuildInputs;
           env = common.env // env;
           CONSUMER_GUARD_ARGS = guardArgs;
           CONSUMER_DIR = "consumers/${consumerName}";
           CONSUMER_MATURIN_ARGS = "${rust.maturinProfile} --offline --locked ${rust.maturinArgs}";
+          # Spec 0532 S1: each maturin build's graph checked first.
+          CONSUMER_OUR_GRAPH = "${ourGraphs}/build.json";
+          CONSUMER_HAKARI_TOOL = hakariTool;
+          CONSUMER_TRIPLE = triple;
           buildPhaseCargoCommand = ''
             ${guarded "${consumerName}'s ${name}"}
             export CONSUMER_ARTIFACTS=$TMPDIR/consumer-artifacts
@@ -520,6 +541,8 @@ let
       throw "mkConsumer ${name}: features ${lib.concatStringsSep ", " badFeatures}: give \"<crate>/<feature>\" for crates of the consumer's, not ours (spec 0529)"
     else if allTargets && command != "clippy" then
       throw "mkConsumer ${name}: allTargets is for command clippy (spec 0529)"
+    else if foreignInputs != [ ] && !allowForeignBuildInputsForTests then
+      throw "mkConsumer ${name}: buildInputs ${lib.concatMapStringsSep ", " (x: x.name or "?") foreignInputs}, which ours lack, change what our build scripts see (PKG_CONFIG_PATH, NIX_CFLAGS_COMPILE, NIX_LDFLAGS): ask us to add them to ours (spec 0532 S5)"
     else if badEnv != [ ] then
       throw "mkConsumer ${name}: env sets ${lib.concatStringsSep ", " badEnv}, which our build scripts read: our crates would compile again (spec 0526 S3)"
     else crates;
@@ -552,5 +575,6 @@ let
 in {
   inherit consumerArtifacts mkConsumer consumerLock consumerFeaturesCheck
     consumerFeaturesMerged
+    ourGraphs
     lockProblems stubProblems;
 }

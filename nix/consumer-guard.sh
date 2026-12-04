@@ -50,9 +50,10 @@ consumer_guard() {
       local name version kinds
       read -r _ name version kinds _ <<< "$last"
       echo "$who compiled again $name $version ($kinds), which our workspace had" \
-           "compiled (spec 0526 G1), and was stopped there. The hakari check passed" \
-           "(spec 0530 S4), so this is what hakari does not model: a flag, an" \
-           "environment variable or a source path differing from our layers'." \
+           "compiled (spec 0526 G1), and was stopped there. The unit check passed" \
+           "(spec 0532 S2), so this is what cargo's unit graph does not hold: a" \
+           "flag, an environment variable (a build input ours lacks?) or a source" \
+           "path differing from our layers'." \
            "Rebuild with CARGO_LOG=cargo::core::compiler::fingerprint=info to see why." >&2
       return 1 ;;
     git\ *)

@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name    = "consumer-log"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Turns on a log feature our build lacks (max_level_debug, which pulls in no
+# crate), on the target side, under crates of ours (fdp-scan): the check
+# fails before any build (spec 0532, test plan 1). The regression of
+# 2026-12-04 was log's std, which our stub has since carried.
+[dependencies]
+fdp-scan = { git = "https://github.com/ThalesGroup/prototools.git" }
+log      = { version = "0.4", features = ["max_level_debug"] }

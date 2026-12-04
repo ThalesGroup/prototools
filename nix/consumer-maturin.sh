@@ -22,6 +22,26 @@
 consumerMaturin() {
   local -a ours
   read -r -a ours <<< "$CONSUMER_MATURIN_ARGS"
+  # Spec 0532 S1: the graph of the crate maturin builds, its manifest's
+  # library, checked against ours first: a unit of ours that would differ
+  # stops it before maturin compiles. (maturin's own PYO3_* environment is
+  # outside the graph: consumerMaturinCheck sees what it changes, after.)
+  local manifest="" previous=""
+  for arg in "$@"; do
+    [ "$previous" = -m ] || [ "$previous" = --manifest-path ] && manifest=$arg
+    previous=$arg
+  done
+  if [ -n "$manifest" ] && [ -n "${CONSUMER_OUR_GRAPH:-}" ]; then
+    RUSTC_BOOTSTRAP=1 cargoWithProfile build --offline --locked --manifest-path "$manifest" --lib \
+      --unit-graph -Z unstable-options --target "$CONSUMER_TRIPLE" > "$TMPDIR/maturin-graph.json"
+    local -a crates
+    mapfile -t crates < <(jq -r '.ours[]' "$CONSUMER_GUARD_ARGS")
+    if ! python3 -I "$CONSUMER_HAKARI_TOOL" units-check "$CONSUMER_OUR_GRAPH" /build/source/ \
+        "$TMPDIR/maturin-graph.json" /build/source/ "${crates[@]}" >&2; then
+      echo "consumerMaturin: a unit of ours would compile again in maturin's build of $manifest (spec 0532 S1)" >&2
+      [ "$(jq -r '.mode' "$CONSUMER_GUARD_ARGS")" = quick ] && return 1
+    fi
+  fi
   env -u _PYTHON_HOST_PLATFORM maturin build "${ours[@]}" "$@"
 }
 

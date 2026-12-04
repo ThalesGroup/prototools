@@ -39,6 +39,15 @@ user of `main`:
 
 ### Added
 
+- Nix: the consumer check on cargo's unit graphs (spec 0532): every unit
+  of ours in a consumer's build, with its dependency closure, must equal
+  ours, side, features, profile and source included; `mkConsumer` checks it
+  before any build, and each maturin build's graph before maturin runs.
+  Fragments are computed per side. `mkConsumer` refuses `buildInputs` ours
+  lack (measured: one extra input recompiles `highs-sys` and what is above
+  it). `consumer-features` gains an empty build script, so its host-side
+  lines take effect; the first consumer's fragment, recomputed, adds `log`
+  (`std`) and `rand` (`small_rng`) to `workspace-hack`.
 - git seriate-fdp: `retention` (spec 0531): which snapshots keep options
   marked `retention = RETENTION_SOURCE`, which strip them (with their
   evidence: an element-equal copy keeping one, or the empty `features {}`

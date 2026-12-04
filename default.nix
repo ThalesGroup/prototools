@@ -555,20 +555,21 @@ let
           ]
         '';
       } // extra);
+      driftLock = lockWith ''
+        [[package]]
+        name = "consumer-drift"
+        version = "0.1.0"
+        dependencies = [
+         "prototext-core",
+         "serde_json",
+         "workspace-hack",
+        ]
+      '';
       drift = consumer.mkConsumer {
         name = "drift";
         src  = fixtureSrc "drift";
         gitUrls = [ url ];
-        cargoLockContents = lockWith ''
-          [[package]]
-          name = "consumer-drift"
-          version = "0.1.0"
-          dependencies = [
-           "prototext-core",
-           "serde_json",
-           "workspace-hack",
-          ]
-        '';
+        cargoLockContents = driftLock;
       };
       ourLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
       # An eval-time expectation, as a check.
@@ -656,19 +657,76 @@ let
         done
         touch $out
       '';
+      # Spec 0532's fixtures.
+      logFixture = extra: consumer.mkConsumer ({
+        name = "log";
+        src  = fixtureSrc "log";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-log"
+          version = "0.1.0"
+          dependencies = [
+           "fdp-scan",
+           "log",
+           "workspace-hack",
+          ]
+        '';
+      } // extra);
+      hostOnly = consumer.mkConsumer {
+        name = "host-only";
+        src  = fixtureSrc "host-only";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-host-only"
+          version = "0.1.0"
+          dependencies = [
+           "prototext-core",
+           "rand",
+           "workspace-hack",
+          ]
+        '';
+      };
+      nostub = consumer.mkConsumer {
+        name = "nostub";
+        src  = fixtureSrc "extension-nostub";
+        gitUrls = [ url ];
+        cargoLockContents = lockWith ''
+          [[package]]
+          name = "consumer-ext-nostub"
+          version = "0.1.0"
+          dependencies = [
+           "prototext-core",
+           "pyo3",
+           "workspace-hack",
+          ]
+        '';
+      };
+      # G3: a fixture the check refuses, built with the check skipped: the
+      # guard must stop its dependencies' layer.
+      guardStops = name: x: pkgs.runCommand name {
+        failed = pkgs.testers.testBuildFailure x.passthru.deps;
+      } ''
+        grep -qF "compiled again" $failed/testBuildFailure.log || {
+          echo "${name}: the check refused it, but the guard let it build (spec 0532 G3):" >&2
+          tail -30 $failed/testBuildFailure.log >&2; exit 1; }
+        touch $out
+      '';
+      ownFeatureLock = lockWith ''
+        [[package]]
+        name = "consumer-own-feature"
+        version = "0.1.0"
+        dependencies = [
+         "prototools-affinity",
+         "workspace-hack",
+        ]
+      '';
       ownFeature = consumer.mkConsumer {
         name = "own-feature";
         src  = fixtureSrc "own-feature";
         gitUrls = [ url ];
-        cargoLockContents = lockWith ''
-          [[package]]
-          name = "consumer-own-feature"
-          version = "0.1.0"
-          dependencies = [
-           "prototools-affinity",
-           "workspace-hack",
-          ]
-        '';
+        cargoLockContents = ownFeatureLock;
       };
       split = consumer.mkConsumer {
         name = "split";
@@ -736,6 +794,80 @@ let
       # 2: a feature of one of our crates that our build never has.
       consumer-hakari-check-own-feature = hakariFails "consumer-hakari-check-own-feature"
         ownFeature [ "prototools-affinity" "sysfs-override" "no stub line fixes" ];
+      # Spec 0532, test plan 1: a log feature our build lacks, under crates of
+      # ours: refused before any build.
+      consumer-unit-check-log = hakariFails "consumer-unit-check-log"
+        (logFixture { }) [ "log" "+max_level_debug" "Send us this fragment" ];
+      # 7: its fragment holds the log line.
+      consumer-unit-fragment-log = pkgs.runCommand "consumer-unit-fragment-log" { } ''
+        sed -n '/^\[dependencies\]/,/^\[/p' ${(logFixture { }).passthru.stubFragment} | grep -q '^log = ' || {
+          echo "the log fixture's fragment lacks the log line:" >&2
+          cat ${(logFixture { }).passthru.stubFragment} >&2; exit 1; }
+        touch $out
+      '';
+      # 2: a locked crate used on the target side where none of ours depends
+      # on it: the check passes, and the layers compile none of ours.
+      consumer-unit-check-host-only = hostOnly;
+      # 3, G3: the check and the guard agree on the refused fixtures.
+      consumer-agreement-drift = guardStops "consumer-agreement-drift"
+        (consumer.mkConsumer {
+          name = "drift"; src = fixtureSrc "drift"; gitUrls = [ url ];
+          cargoLockContents = driftLock;
+          skipCheckForTests = true; });
+      consumer-agreement-log = guardStops "consumer-agreement-log"
+        (logFixture { skipCheckForTests = true; });
+      consumer-agreement-own-feature = guardStops "consumer-agreement-own-feature"
+        (consumer.mkConsumer {
+          name = "own-feature"; src = fixtureSrc "own-feature"; gitUrls = [ url ];
+          cargoLockContents = ownFeatureLock;
+          skipCheckForTests = true; });
+      # 4: a crate of ours from git, on recorded graphs.
+      consumer-units-git-source = pkgs.runCommand "consumer-units-git-source" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        if python3 -I ${./nix/consumer-hakari.py} units-check ${./tests/consumer/units/ours.json} /build/source/ \
+            ${./tests/consumer/units/from-git.json} /build/source/ prototext-core > out; then
+          echo "a crate of ours from git passed the check" >&2; exit 1
+        fi
+        grep -qF "comes from git+https://github.com/ThalesGroup/prototools.git" out
+        touch $out
+      '';
+      # 5: the stub's build script carries its host-side lines into our build.
+      consumer-stub-build-script = pkgs.runCommand "consumer-stub-build-script" {
+        nativeBuildInputs = [ pkgs.jq ];
+      } ''
+        jq -e '.units as $u | [$u[] | select((.pkg_id | test("consumer-features")) and .mode == "build"
+               and (.target.kind | index("custom-build")))
+               | .dependencies[] | $u[.index].pkg_id | select(test("rand_chacha"))] | length > 0' \
+          ${consumer.ourGraphs}/build.json > /dev/null || {
+          echo "the stub's host-side lines do not reach our build (spec 0532 S4)" >&2; exit 1; }
+        touch $out
+      '';
+      # 6: a wheel without pyo3-stub-gen: no unit of ours in its closure, so
+      # the unit check passes; consumerMaturinCheck names pyo3-build-config.
+      consumer-extension-nostub = pkgs.runCommand "consumer-extension-nostub" {
+        failed = pkgs.testers.testBuildFailure (nostub.passthru.mkExtension {
+          name = "wheel";
+          steps = ''
+            set -o pipefail
+            consumerMaturin -m $CONSUMER_DIR/wheel/Cargo.toml --out $TMPDIR/wheels 2>&1 \
+              | tee $TMPDIR/maturin.log
+            consumerMaturinCheck $TMPDIR/maturin.log consumer-ext-nostub
+          '';
+          installPhase = "mkdir -p $out";
+        });
+      } ''
+        log=$failed/testBuildFailure.log
+        grep -qF "pyo3-build-config" $log
+        if grep -qF "would compile again in maturin" $log; then
+          echo "the unit check refused a wheel whose closure holds none of ours" >&2; exit 1
+        fi
+        touch $out
+      '';
+      # S5: build inputs ours lacks, refused at evaluation.
+      consumer-buildinputs-refused = expect "consumer-buildinputs-refused"
+        (refused (fixtureWith { command = "build"; buildInputs = [ pkgs.zlib ]; }))
+        "mkConsumer accepted a build input ours lacks (spec 0532 S5)";
       # 3: two consumer crates splitting a crate only they use: covered (N2),
       # and the layers compile none of ours.
       consumer-split-features = split;
