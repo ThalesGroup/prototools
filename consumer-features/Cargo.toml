@@ -19,4 +19,18 @@ publish     = false
 # `consumer-features-check` (nix/consumer.nix) fails on a crate no other
 # package of ours depends on.
 [dependencies]
+criterion      = { version = "0.5.1", features = ["html_reports"] }
+flate2         = { version = "1.1.11", features = ["zlib-rs"] }
+gix            = { version = "0.76.0", default-features = false, features = ["blob-diff", "tree-editor"] }
+gix-diff       = { version = "0.56.0", default-features = false, features = ["blob"] }
+gix-pack       = { version = "0.63.0", features = ["object-cache-dynamic"] }
+gix-packetline = { version = "0.20.0", features = ["blocking-io"] }
+gix-tempfile   = { version = "20.0.1" }
+log            = { version = "0.4.33", default-features = false, features = ["std"] }
+once_cell      = { version = "1.21.4" }
+rand           = { version = "0.8.6", features = ["small_rng"] }
+rand_chacha    = { version = "0.3.1" }
+sha1           = { version = "0.10.7", features = ["compress", "oid"] }
+tar            = { version = "0.4.46" }
+zlib-rs        = { version = "0.6.8", default-features = false, features = ["std"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }

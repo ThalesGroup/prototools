@@ -25,6 +25,17 @@ user of `main`:
 - Build: pyo3 0.29.3 and pyo3-stub-gen 0.23.3 in the lock (patch
   releases, no manifest change), so that a downstream lock resolving the
   latest ones agrees with ours: pyo3 allows one version per build.
+- Build: `consumer-features` names the features a consumer built on our
+  workspace needs on crates we use (spec 0526 S5), folded into
+  `workspace-hack`, so our binaries carry them: `criterion`
+  (`html_reports`), `flate2`'s default features (`miniz_oxide` compiled;
+  `zlib-rs` stays the backend), `gix` (`blob-diff`, `tree-editor`),
+  `gix-diff`, `gix-pack` (`object-cache-dynamic`), `gix-packetline`
+  (`blocking-io`), `gix-tempfile`, `log` (`std`), `once_cell`, `rand`
+  (`small_rng`), `rand_chacha`, `sha1` (`compress`, `oid`), `tar`,
+  `zlib-rs` (`std`). The lock gains 19 crates (gix's index, worktree and
+  filter crates, `imara-diff`, `miniz_oxide`, `xattr`, …). No tool's
+  behavior changes.
 
 ### Added
 
