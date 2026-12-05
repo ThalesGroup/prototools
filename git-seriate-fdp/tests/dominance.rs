@@ -61,10 +61,14 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// A snapshot to add: its identity, its build's main module when given,
+/// and its build's `dep` lines, `(path, version)`.
+type Snapshot<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, &'a str)]);
+
 /// Snapshots `ids`, each a Go build whose `dep` lines are `deps`, a day
 /// apart in that order, holding the same descriptor.
 fn add(repo: &Path, snapshots: &[(&str, &[(&str, &str)])]) {
-    let with_no_main: Vec<(&str, Option<&str>, &[(&str, &str)])> = snapshots
+    let with_no_main: Vec<Snapshot> = snapshots
         .iter()
         .map(|&(id, deps)| (id, None, deps))
         .collect();
@@ -72,7 +76,7 @@ fn add(repo: &Path, snapshots: &[(&str, &[(&str, &str)])]) {
 }
 
 /// As [`add`], each build with its main module when given.
-fn add_builds(repo: &Path, snapshots: &[(&str, Option<&str>, &[(&str, &str)])]) {
+fn add_builds(repo: &Path, snapshots: &[Snapshot]) {
     let r = gix::open(repo).unwrap();
     for (i, (id, main, deps)) in snapshots.iter().enumerate() {
         let deps: String = deps
@@ -289,4 +293,91 @@ fn inputs_disagreeing_on_a_module_are_left_out() {
         [("example.com/q".to_string(), "v0.3.0".to_string())]
     );
     assert_eq!(states.left_out, 2);
+}
+
+/// Where the child's run starts and ends, on each stream.
+const BEGIN: &str = "<<spec 0536: begin>>";
+const END: &str = "<<spec 0536: end>>";
+
+/// Spec 0536 test plan 4: the library functions write nothing to the
+/// process's streams, the cores, the dominance plugin and the highs
+/// phase's solver included. Run in a child process (this test, again),
+/// whose real stdout and stderr are read: a buffer the functions were
+/// given could not see a write made directly, by Rust or by C++.
+#[test]
+fn nothing_on_the_process_s_streams() {
+    use std::io::Write as _;
+    if let Some(repo) = std::env::var_os("SPEC_0536_CHILD") {
+        let repo = PathBuf::from(repo);
+        let r = gix::open(&repo).unwrap();
+        let kit = git_seriate_fdp::kit(&r).unwrap();
+        let mut settle = git_seriate::commands::SettleOptions::default();
+        settle.into = Some("main".into());
+        settle.stats = true;
+        settle.research.phases = Some(vec![seriation::Step::Exact]);
+        settle.research.highs_sources = Some(seriation::Sources {
+            containment: true,
+            deps: true,
+            pins: false,
+        });
+        let mut set = git_seriate::commands::SetOptions::default();
+        set.statements = vec![("r2".into(), "other".into())];
+        let mut roots = git_seriate::commands::RootsOptions::default();
+        roots.into = Some("main".into());
+        roots.out = repo.parent().unwrap().join("roots");
+        println!("{BEGIN}");
+        eprintln!("{BEGIN}");
+        std::io::stdout().flush().unwrap();
+        let settled = git_seriate::commands::settle(&r, &kit, &settle).unwrap();
+        git_seriate::commands::lineage_set(&r, &kit, &set).unwrap();
+        git_seriate::commands::lineage_list(&r, &kit, &Default::default()).unwrap();
+        git_seriate::commands::roots(&r, &kit, &roots).unwrap();
+        std::io::stdout().flush().unwrap();
+        println!("{END}");
+        eprintln!("{END}");
+        // The solver ran: the highs phase's report is there.
+        assert!(
+            settled.settled.lineages[0]
+                .phases
+                .iter()
+                .any(|p| p.exact.is_some()),
+            "{settled:?}"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = new_repo(tmp.path());
+    add(
+        &repo,
+        &[
+            ("r1", &[("example.com/a", "v1.0.0")]),
+            ("r2", &[("example.com/a", "v1.1.0")]),
+            ("r3", &[("example.com/a", "v1.2.0")]),
+        ],
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    isolated(&mut child, &repo);
+    let out = child
+        .args([
+            "nothing_on_the_process_s_streams",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("SPEC_0536_CHILD", &repo)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    for stream in [&stdout, &stderr] {
+        let between = stream
+            .split_once(&format!("{BEGIN}\n"))
+            .and_then(|(_, rest)| rest.split_once(END))
+            .map(|(between, _)| between)
+            .unwrap_or_else(|| panic!("no markers in {stream:?}"));
+        assert_eq!(between, "", "written directly: {stream}");
+    }
 }

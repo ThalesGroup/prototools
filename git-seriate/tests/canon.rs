@@ -375,3 +375,46 @@ fn check_rendering_refuses() {
         .unwrap_err();
     assert!(err.contains("does not read back"), "{err}");
 }
+
+/// Spec 0536 test plan 5: through `commands::settle`, the items not
+/// canonical come as data, in the refusal's outcome, and render as the
+/// command line's lines.
+#[test]
+fn not_canonical_items_are_data_in_the_refusal() {
+    use git_seriate::cli::Kit;
+    use git_seriate::commands::{self, render, SettleOptions};
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = repo(tmp.path());
+    settle(&repo, &Counting::new(1), false, false);
+    let blob = git(&repo, &["hash-object", "-w", "--stdin"], Some("A\nB\nC\n"));
+    let tree = git(
+        &repo,
+        &["mktree"],
+        Some(&format!("100644 blob {blob}\tf.txt\n")),
+    );
+    replace_tip(&repo, &tree, &tip_message(&repo));
+
+    let mut kit = Kit::generic();
+    kit.renderer = Box::new(Counting::new(1));
+    kit.canonicalizer = Box::new(Lower);
+    let mut options = SettleOptions::default();
+    options.into = Some("main".into());
+    options.cutoff = Cutoff::Off;
+    options.dry_run = true;
+    options.verify_canon = true;
+    let Err(git_seriate::Error::NotCanonical { items, outcome }) =
+        commands::settle(&repo, &kit, &options)
+    else {
+        panic!("not refused")
+    };
+    assert_eq!(items, 1);
+    let named = outcome.not_canonical();
+    assert!(named[0].starts_with("s2: f.txt: "), "{named:?}");
+    let mut err = Vec::new();
+    render::settle(&outcome, &mut Vec::new(), &mut err).unwrap();
+    let err = String::from_utf8(err).unwrap();
+    assert!(
+        err.ends_with(&format!("not canonical: {}\n", named[0])),
+        "{err}"
+    );
+}

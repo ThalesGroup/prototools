@@ -15,6 +15,7 @@ pub mod archive;
 pub mod backups;
 pub mod cli;
 pub mod combine;
+pub mod commands;
 pub mod compact;
 pub mod format;
 pub mod history;
@@ -38,6 +39,14 @@ pub enum Error {
     Bug(String),
     /// Reading files.
     Io(std::io::Error),
+    /// `settle --verify-canon` found items a history commit's marker
+    /// wrongly claims canonical (spec 0464 S4): their number, and the
+    /// outcome, which names them, the history being written before the
+    /// check (spec 0536 S6).
+    NotCanonical {
+        items: usize,
+        outcome: Box<commands::SettleOutcome>,
+    },
 }
 
 impl Error {
@@ -53,6 +62,11 @@ impl fmt::Display for Error {
             Error::Refused(m) => f.write_str(m),
             Error::Bug(m) => write!(f, "internal error: {m}"),
             Error::Io(e) => write!(f, "{e}"),
+            Error::NotCanonical { items, .. } => write!(
+                f,
+                "{items} item(s) of the history are not what their commit's canon_rules and \
+                 renderer claim"
+            ),
         }
     }
 }

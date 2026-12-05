@@ -39,6 +39,16 @@ user of `main`:
 
 ### Added
 
+- git-seriate: `settle`, `lineage set`, `unset`, `list` and `roots` as
+  library functions, `git_seriate::commands` (spec 0536): plain options
+  (`#[non_exhaustive]`, `Default` being the command line's defaults), a
+  typed outcome, nothing printed; `commands::render` gives the command
+  line's text from an outcome. A front end calls them instead of parsing
+  our output; our command line calls the same functions, its output
+  unchanged. A statement's origin names its record's message from a fixed
+  set (`set by a front end` for a front end's own). `settle
+  --verify-canon`'s refusal carries the items as data
+  (`Error::NotCanonical`).
 - Nix: release consumers on our release workspace (spec 0534), under the
   same checks as quick, failing in release too. No mixed library unit
   (a library both rlib and cdylib, staticlib or dylib, which under thin
