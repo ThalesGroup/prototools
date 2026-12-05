@@ -181,8 +181,29 @@ elements digest is no longer computed there.
   and one whose type has a source-only field set, give no twin; the
   looser key pairs both, and the summary's new line counts them (`files a
   looser key would twin (custom options' values dropped)`).
-- **Not measured yet: the downstream store.** The consumer reruns
-  `retention --states` at its bump: the lacking-twin column (expected 0
-  for its 9), how many of its 146 `strips` lose their evidence, the looser
-  key's count, and time and peak memory against 0531's (about 90 s,
-  1.03 GB; a regression over 10 % is a finding to examine).
+- **The downstream store** (220 snapshots, its host, one run each):
+
+  | Build | Wall | Peak RSS |
+  |---|---|---|
+  | before twins (0531) | 88–93 s | 1.03 GB |
+  | twins, two walks | 130.6 s | 1.06 GB |
+  | twins, one walk | 90.0 s | 1.06 GB |
+
+  The first twins build walked each distinct descriptor twice (the twin
+  key, then the looser one) and allocated per field: 40 % slower, past
+  the 10 % this spec set. One walk now computes the looser key in the same
+  pass, and only for descriptors at a path where some copy keeps an
+  option; every other descriptor gets one walk and one hash. Summary, the
+  same under both twins builds: 46 keep, 138 strip (41 on one twin only),
+  36 unknown; 0 keeps with a lacking twin (its 9 lacking candidates were
+  all other versions); 8 of its 146 former `strips` now `unknown`, all
+  framed sets; 1 file the looser key would twin.
+- **Its profile** (one walk): the twin keys 0.9 %, the deduplicating
+  SHA-256 1.3 %; reading the snapshots' items, git decoding pack entries
+  (zlib, delta chains), about 90 %. Neither a cache of keys nor git's blob
+  ids in place of the SHA-256 would pay.
+- **Local stores** (1,476 and 14,883 snapshots of a corpus run, this
+  machine): the four builds (before twins, two walks, a lazy variant, one
+  walk) give the same summaries, but show no difference beyond the host's
+  noise: few distinct descriptors, none keeping an option; under `perf`
+  the twin walk is under 0.5 %, reading objects dominates.
