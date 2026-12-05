@@ -39,6 +39,15 @@ user of `main`:
 
 ### Added
 
+- git-seriate: `score`, `list`, `forget`, `prune`, `compact`, `add` and
+  `import` as library functions too (spec 0537), in 0536's shape. What a
+  destructive command requires is a parameter (`prune`'s `Prune::All` or
+  `Prune::Glob`, `forget`'s identities and reason, `compact`'s cutoff),
+  never a default. `add` takes a snapshot, checked (no absolute path, no
+  empty, `.` or `..` part, no path twice), built by the caller or by
+  `cli::snapshot_from_dir`; `add_to_archive` writes one to an archive with
+  no repository. A meeting's refusal is `Error::MeetingRefused`, holding
+  what was written before it. The command line's behavior is unchanged.
 - git seriate-fdp: `retention`'s evidence for `strips` is a twin (spec
   0535): a copy at the same path elsewhere that is the same file but for
   its source-only options (the edition, other options and an explicit

@@ -47,6 +47,10 @@ pub enum Error {
         items: usize,
         outcome: Box<commands::SettleOutcome>,
     },
+    /// A meeting with the histories refused snapshots (spec 0500 S2):
+    /// `add`'s or `import`'s outcome, holding what was written before it,
+    /// and the meeting, `meeting()` (spec 0537 S6).
+    MeetingRefused(Box<commands::Refused>),
 }
 
 impl Error {
@@ -62,6 +66,9 @@ impl fmt::Display for Error {
             Error::Refused(m) => f.write_str(m),
             Error::Bug(m) => write!(f, "internal error: {m}"),
             Error::Io(e) => write!(f, "{e}"),
+            Error::MeetingRefused(r) => {
+                f.write_str(r.meeting().refusal.as_deref().unwrap_or("refused"))
+            }
             Error::NotCanonical { items, .. } => write!(
                 f,
                 "{items} item(s) of the history are not what their commit's canon_rules and \

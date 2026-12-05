@@ -29,7 +29,10 @@
 
 use std::io::Write;
 
-use super::{LineageRow, RootsOutcome, SetOutcome, SettleOutcome};
+use super::{
+    AddOutcome, CompactOutcome, ForgetOutcome, ImportOutcome, LineageRow, MeetingReport,
+    PruneOutcome, RootsOutcome, ScoreOutcome, SetOutcome, SettleOutcome, StoreRow,
+};
 use crate::backups::Saved;
 use crate::history::{Report, Settled};
 use crate::layout::LINEAGES;
@@ -153,6 +156,206 @@ pub fn roots(o: &RootsOutcome, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     }
     for dir in &o.dirs {
         writeln!(out, "-I {}", dir.display())?;
+    }
+    Ok(())
+}
+
+/// `score`'s lines: per order or lineage, its scores on `out`; its
+/// warnings and the versions the comparator couldn't read on `err`.
+pub fn score(o: &ScoreOutcome, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Error> {
+    for s in &o.scored {
+        for w in &s.warnings {
+            writeln!(err, "warning: {w}")?;
+        }
+        let c = &s.scores;
+        let prefix = s.branch.as_ref().map_or(String::new(), |b| format!("{b} "));
+        writeln!(
+            out,
+            "{prefix}snapshots={} edge_score={} interleaving_score={} tau={} comparisons={} \
+             signals={}",
+            c.snapshots, c.edge_score, c.interleaving_score, c.tau, c.comparisons, c.signals
+        )?;
+        if c.unreadable > 0 {
+            writeln!(
+                err,
+                "{prefix}{} version(s) the {} comparator couldn't read: incomparable",
+                c.unreadable, o.comparator
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `list`'s lines, one identity each.
+pub fn list(rows: &[StoreRow], out: &mut dyn Write) -> Result<(), Error> {
+    for r in rows {
+        writeln!(out, "{}", r.identity)?;
+    }
+    Ok(())
+}
+
+/// `forget`'s lines.
+pub fn forget(o: &ForgetOutcome, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Error> {
+    let f = &o.forgotten;
+    for report in &f.settles {
+        for w in &report.warnings {
+            writeln!(err, "warning: {w}")?;
+        }
+        for n in &report.notes {
+            writeln!(err, "{n}")?;
+        }
+    }
+    let verb = if o.dry_run { "would forget" } else { "forgot" };
+    for identity in &f.forgotten {
+        writeln!(out, "{verb} {identity}")?;
+    }
+    for b in &f.deleted {
+        let verb = if o.dry_run { "would delete" } else { "deleted" };
+        writeln!(out, "{verb} its snapshot {b}")?;
+    }
+    for branch in &f.emptied {
+        let verb = if o.dry_run { "would empty" } else { "emptied" };
+        writeln!(out, "{verb} {branch}: every snapshot of it forgotten")?;
+    }
+    for report in &f.settles {
+        writeln!(
+            out,
+            "{} {}: kept {}, rewrote {} snapshot(s), replayed {} commit(s)",
+            if o.dry_run {
+                "would rewrite"
+            } else {
+                "rewrote"
+            },
+            report.branch,
+            report.kept,
+            report.written.len(),
+            report.replayed.len(),
+        )?;
+    }
+    saved(out, f.saved.as_ref(), o.dry_run)?;
+    let kept = if o.dry_run {
+        "would be kept by"
+    } else {
+        "kept by"
+    };
+    writeln!(out, "{kept} {}", f.record)?;
+    writeln!(
+        out,
+        "next: extract their replacements, if any, then settle, before sharing {}",
+        o.history
+    )?;
+    Ok(())
+}
+
+/// `prune`'s lines.
+pub fn prune(o: &PruneOutcome, out: &mut dyn Write) -> Result<(), Error> {
+    for identity in &o.deleted {
+        writeln!(out, "deleted {identity}")?;
+    }
+    if o.raw_forms_lost > 0 {
+        writeln!(
+            out,
+            "{} of the {} snapshot(s) deleted had a raw form their history doesn't hold: it \
+             rebuilds them as it holds them",
+            o.raw_forms_lost,
+            o.deleted.len()
+        )?;
+    }
+    Ok(())
+}
+
+/// `compact`'s lines.
+pub fn compact(o: &CompactOutcome, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Error> {
+    for report in &o.compacted.lineages {
+        for a in &report.actions {
+            writeln!(out, "{a}")?;
+        }
+        for w in &report.warnings {
+            writeln!(err, "warning: {w}")?;
+        }
+        let verb = if o.dry_run {
+            "would compact"
+        } else {
+            "compacted"
+        };
+        writeln!(
+            out,
+            "{verb} {}: dropped {}, reduced {}, converted {}, marked {}",
+            report.branch, report.dropped, report.reduced, report.converted, report.marked,
+        )?;
+    }
+    saved(out, o.compacted.saved.as_ref(), o.dry_run)
+}
+
+/// `add`'s line, and the rejected items' warnings on `err`; `dir`, the
+/// directory added from, names an empty one. With `--tar-out -` our
+/// command line passes standard error as `out`.
+pub fn added(
+    added: &crate::store::Added,
+    dir: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), Error> {
+    use crate::store::Added;
+    match added {
+        Added::Written { identity, rejected } => {
+            for r in rejected {
+                writeln!(err, "warning: {}: refused ({})", r.name, r.reason)?;
+            }
+            writeln!(out, "added {identity}")?;
+        }
+        Added::Unchanged { identity } => writeln!(out, "unchanged {identity}")?,
+        Added::Replaced { identity } => writeln!(
+            out,
+            "replaced {identity}: the original of the copy rebuilt from its history"
+        )?,
+        Added::Refused { .. } => {}
+        Added::Nothing => writeln!(out, "nothing to add: {dir} holds no file")?,
+    }
+    Ok(())
+}
+
+/// `add`'s lines: [`added`], then the meeting's.
+pub fn add(
+    o: &AddOutcome,
+    dir: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), Error> {
+    added(&o.added, dir, out, err)?;
+    meeting(&o.meeting, err)
+}
+
+/// `import`'s lines: per repository, what it copied, then its meeting's;
+/// after a refusal, the refusing repository's meeting.
+pub fn import(o: &ImportOutcome, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Error> {
+    for i in &o.imported {
+        let r = &i.imported;
+        writeln!(
+            out,
+            "{}: copied {}, already here {}{}",
+            i.from.display(),
+            r.copied.len(),
+            r.present.len(),
+            if r.replaced.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", {} original(s) replacing copies rebuilt from the history",
+                    r.replaced.len()
+                )
+            }
+        )?;
+        meeting(&i.meeting, err)?;
+    }
+    meeting(&o.meeting, err)
+}
+
+/// A meeting's lines (spec 0500 S1a): the labels that differed, the pins
+/// and build info not recorded. The refusal itself is the error's message.
+pub fn meeting(m: &MeetingReport, err: &mut dyn Write) -> Result<(), Error> {
+    for line in &m.lines {
+        writeln!(err, "{line}")?;
     }
     Ok(())
 }

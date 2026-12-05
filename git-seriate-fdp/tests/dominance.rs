@@ -332,6 +332,30 @@ fn nothing_on_the_process_s_streams() {
         git_seriate::commands::lineage_set(&r, &kit, &set).unwrap();
         git_seriate::commands::lineage_list(&r, &kit, &Default::default()).unwrap();
         git_seriate::commands::roots(&r, &kit, &roots).unwrap();
+        // Spec 0537's seven.
+        use git_seriate::commands as c;
+        let mut score = c::ScoreOptions::default();
+        score.into = Some("main".into());
+        c::score(&r, &kit, &score).unwrap();
+        c::list(&r, &kit, &Default::default()).unwrap();
+        let mut forget = c::ForgetOptions::default();
+        forget.into = Some("main".into());
+        forget.dry_run = true;
+        c::forget(&r, &kit, &["r1".into()], "test", &forget).unwrap();
+        let mut compact = c::CompactOptions::default();
+        compact.into = Some("main".into());
+        compact.dry_run = true;
+        c::compact(&r, &kit, 1_700_000_000, &compact).unwrap();
+        c::prune(
+            &r,
+            &kit,
+            c::Prune::Glob("none-*".into()),
+            &Default::default(),
+        )
+        .unwrap();
+        let empty = repo.parent().unwrap().join("empty.git");
+        gix::init_bare(&empty).unwrap();
+        c::import(&r, &kit, &[empty], &Default::default()).unwrap();
         std::io::stdout().flush().unwrap();
         println!("{END}");
         eprintln!("{END}");

@@ -14,9 +14,9 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{self, render};
 use crate::format::Source;
-use crate::history::{self, Cutoff, Plugins};
+use crate::history::{self, Cutoff};
 use crate::plugins::{AsIs, Canonicalizer, LegacyReader, NoRules, Pattern, Renderer};
-use crate::store::{self, Added, Item, NewSnapshot};
+use crate::store::{self, Item, NewSnapshot};
 use crate::Error;
 
 /// The plugins a binary runs the commands with (spec 0452 S2).
@@ -514,7 +514,7 @@ fn parse_sources(list: &str) -> Result<seriation::Sources, Error> {
 /// `add --builds`'s file (spec 0516 S11): a YAML map from each origin to
 /// its build record, as a block's `builds` key holds it, checked as a block
 /// read back is: a map, keyed by text.
-fn read_builds(
+pub fn read_builds(
     file: &Path,
 ) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, Error> {
     let refuse = |why: String| Error::Refused(format!("{}: {why}", file.display()));
@@ -710,19 +710,6 @@ fn dispatch<E: Subcommand>(
             tar_out,
             dir,
         } => {
-            let builds = match &builds {
-                Some(file) => read_builds(file)?,
-                None => Default::default(),
-            };
-            let (items, newest) = read_dir(&dir)?;
-            let identity = match id {
-                Some(id) => id,
-                None => dir
-                    .canonicalize()?
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .ok_or_else(|| Error::Refused(format!("{}: give --id", dir.display())))?,
-            };
             let metadata = metadata
                 .into_iter()
                 .map(|kv| match kv.split_once('=') {
@@ -730,51 +717,59 @@ fn dispatch<E: Subcommand>(
                     None => Err(Error::Refused(format!("--meta {kv:?}: expected KEY=VALUE"))),
                 })
                 .collect::<Result<_, _>>()?;
-            let snapshot = NewSnapshot {
-                source: Source {
-                    identity,
-                    build_time: build_time.unwrap_or(newest),
+            let snapshot = snapshot_from_dir(
+                &dir,
+                &FromDir {
+                    id,
+                    build_time,
                     order_hint,
                     group,
                     metadata,
+                    builds,
                 },
-                items,
-                rejected: Vec::new(),
-                record: Vec::new(),
-                builds,
-            };
-            let mut archive = crate::archive::Archive::new();
-            let meeter = meeter(&repo, kit)?;
-            let added = match &tar_out {
-                Some(_) => store::add_to(&mut store::Sink::Archive(&mut archive), snapshot, None)?,
-                None => store::add_to(&mut store::Sink::Repo(&repo), snapshot, Some(&meeter))?,
-            };
-            if let Some(out) = &tar_out {
-                archive.write_to_path(out)?;
-            }
-            // Standard output holds the archive with `--tar-out -`.
-            let say = |line: String| {
-                if tar_out.as_deref() == Some(Path::new("-")) {
-                    eprintln!("{line}");
-                } else {
-                    println!("{line}");
-                }
-            };
-            match added {
-                Added::Written { identity, rejected } => {
-                    for r in &rejected {
-                        eprintln!("warning: {}: refused ({})", r.name, r.reason);
+            )?;
+            let shown = dir.display().to_string();
+            match &tar_out {
+                Some(path) => {
+                    let (added, archive) = commands::add_to_archive(snapshot)?;
+                    archive.write_to_path(path)?;
+                    // Standard output holds the archive with `--tar-out -`.
+                    if path.as_path() == Path::new("-") {
+                        render::added(
+                            &added,
+                            &shown,
+                            &mut std::io::stderr(),
+                            &mut std::io::stderr(),
+                        )?;
+                    } else {
+                        render::added(
+                            &added,
+                            &shown,
+                            &mut std::io::stdout(),
+                            &mut std::io::stderr(),
+                        )?;
                     }
-                    say(format!("added {identity}"));
                 }
-                Added::Unchanged { identity } => say(format!("unchanged {identity}")),
-                Added::Replaced { identity } => say(format!(
-                    "replaced {identity}: the original of the copy rebuilt from its history"
-                )),
-                Added::Refused { .. } => {}
-                Added::Nothing => say(format!("nothing to add: {} holds no file", dir.display())),
+                None => {
+                    let result =
+                        commands::add(&repo, kit, snapshot, &commands::AddOptions::default());
+                    let outcome = match &result {
+                        Ok(o) => o,
+                        Err(Error::MeetingRefused(r)) => match r.as_ref() {
+                            commands::Refused::Add(o) => o,
+                            _ => return result.map(drop),
+                        },
+                        Err(_) => return result.map(drop),
+                    };
+                    render::add(
+                        outcome,
+                        &shown,
+                        &mut std::io::stdout(),
+                        &mut std::io::stderr(),
+                    )?;
+                    result?;
+                }
             }
-            met(&meeter, kit)?;
         }
         Command::Score {
             into,
@@ -784,55 +779,21 @@ fn dispatch<E: Subcommand>(
             comparator,
             window,
         } => {
-            let comparator = commands::choose_comparator(kit, comparator.as_deref())?;
-            let window = parse_window(window.as_deref())?;
-            let order = match from {
-                Some(file) => read_order(&file)?.0,
-                None => identities,
-            };
-            let what = if order.is_empty() {
-                history::Scoring::History { into, lineage }
-            } else {
-                history::Scoring::Order(order)
-            };
-            let item_paths = item_paths(&repo, kit);
-            let plugins = Plugins {
-                renderer: kit.renderer.as_ref(),
-                canonicalizer: kit.canonicalizer.as_ref(),
-                item_paths: &item_paths,
+            let options = commands::ScoreOptions {
+                into,
+                lineage,
+                order: match from {
+                    Some(file) => read_order(&file)?.0,
+                    None => identities,
+                },
                 comparator,
-                legacy: kit.legacy.as_deref(),
-                dominance: kit.dominance.as_deref(),
+                window: window
+                    .as_deref()
+                    .map(|w| parse_window(Some(w)))
+                    .transpose()?,
             };
-            let settings = seriation::Settings {
-                window,
-                ..seriation::Settings::default()
-            };
-            let scored = history::score(&repo, &what, &settings, &plugins)?;
-            for s in &scored {
-                for w in &s.warnings {
-                    eprintln!("warning: {w}");
-                }
-                let c = &s.scores;
-                let prefix = s.branch.as_ref().map_or(String::new(), |b| format!("{b} "));
-                println!(
-                    "{prefix}snapshots={} edge_score={} interleaving_score={} tau={} \
-                     comparisons={} signals={}",
-                    c.snapshots,
-                    c.edge_score,
-                    c.interleaving_score,
-                    c.tau,
-                    c.comparisons,
-                    c.signals
-                );
-                if c.unreadable > 0 {
-                    eprintln!(
-                        "{prefix}{} version(s) the {} comparator couldn't read: incomparable",
-                        c.unreadable,
-                        comparator.name()
-                    );
-                }
-            }
+            let outcome = commands::score(&repo, kit, &options)?;
+            render::score(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
         }
         Command::Settle {
             into,
@@ -940,67 +901,9 @@ fn dispatch<E: Subcommand>(
             dry_run,
             identities,
         } => {
-            let into_name = into.clone();
-            let item_paths = item_paths(&repo, kit);
-            let forgotten = history::forget(
-                &repo,
-                &history::ForgetOptions {
-                    into,
-                    patterns: identities,
-                    reason,
-                    dry_run,
-                    sort: seriation::Settings::default(),
-                    plugins: Plugins {
-                        renderer: kit.renderer.as_ref(),
-                        canonicalizer: kit.canonicalizer.as_ref(),
-                        item_paths: &item_paths,
-                        comparator: kit.comparator.as_ref(),
-                        legacy: kit.legacy.as_deref(),
-                        dominance: kit.dominance.as_deref(),
-                    },
-                },
-            )?;
-            for report in &forgotten.settles {
-                for w in &report.warnings {
-                    eprintln!("warning: {w}");
-                }
-                for n in &report.notes {
-                    eprintln!("{n}");
-                }
-            }
-            let verb = if dry_run { "would forget" } else { "forgot" };
-            for identity in &forgotten.forgotten {
-                println!("{verb} {identity}");
-            }
-            for b in &forgotten.deleted {
-                let verb = if dry_run { "would delete" } else { "deleted" };
-                println!("{verb} its snapshot {b}");
-            }
-            for branch in &forgotten.emptied {
-                let verb = if dry_run { "would empty" } else { "emptied" };
-                println!("{verb} {branch}: every snapshot of it forgotten");
-            }
-            for report in &forgotten.settles {
-                println!(
-                    "{} {}: kept {}, rewrote {} snapshot(s), replayed {} commit(s)",
-                    if dry_run { "would rewrite" } else { "rewrote" },
-                    report.branch,
-                    report.kept,
-                    report.written.len(),
-                    report.replayed.len(),
-                );
-            }
-            render::saved(&mut std::io::stdout(), forgotten.saved.as_ref(), dry_run)?;
-            let kept = if dry_run {
-                "would be kept by"
-            } else {
-                "kept by"
-            };
-            println!("{kept} {}", forgotten.record);
-            let history = history::resolve_history(&repo, into_name.as_deref())?;
-            println!(
-                "next: extract their replacements, if any, then settle, before sharing {history}"
-            );
+            let options = commands::ForgetOptions { into, dry_run };
+            let outcome = commands::forget(&repo, kit, &identities, &reason, &options)?;
+            render::forget(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
         }
         Command::Compact {
             into,
@@ -1008,69 +911,50 @@ fn dispatch<E: Subcommand>(
             level,
             dry_run,
         } => {
-            let options = crate::compact::Options {
+            let options = commands::CompactOptions {
                 into,
-                cutoff: parse_date(&cutoff)?,
                 level,
                 dry_run,
-                verbose: kit.verbose,
             };
-            let plugins = crate::compact::Plugins {
-                legacy: kit.legacy.as_deref(),
-                renderer: kit.renderer.as_ref(),
-                canonicalizer: kit.canonicalizer.as_ref(),
-            };
-            let compacted = crate::compact::compact(&repo, &options, &plugins)?;
-            for report in &compacted.lineages {
-                for a in &report.actions {
-                    println!("{a}");
-                }
-                for w in &report.warnings {
-                    eprintln!("warning: {w}");
-                }
-                let verb = if dry_run {
-                    "would compact"
-                } else {
-                    "compacted"
-                };
-                println!(
-                    "{verb} {}: dropped {}, reduced {}, converted {}, marked {}",
-                    report.branch, report.dropped, report.reduced, report.converted, report.marked,
-                );
-            }
-            render::saved(&mut std::io::stdout(), compacted.saved.as_ref(), dry_run)?;
+            let outcome = commands::compact(&repo, kit, parse_date(&cutoff)?, &options)?;
+            render::compact(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
         }
         Command::List { record_only } => {
-            for listed in store::list_with(&repo, kit.legacy.as_deref())? {
-                if listed.block.contents.is_none() == record_only {
-                    println!("{}", listed.identity);
-                }
-            }
+            let rows = commands::list(&repo, kit, &commands::ListStoreOptions { record_only })?;
+            render::list(&rows, &mut std::io::stdout())?;
         }
         Command::Drop { glob, record_only } => {
             eprintln!("warning: drop is now prune, which says what it does: use prune");
-            prune(&repo, glob.as_deref(), record_only, kit)?;
+            prune(&repo, glob, record_only, kit)?;
         }
-        Command::Prune { glob, record_only } => prune(&repo, glob.as_deref(), record_only, kit)?,
+        Command::Prune { glob, record_only } => prune(&repo, glob, record_only, kit)?,
         Command::Import { repos } => {
-            for from in repos {
-                let meeter = meeter(&repo, kit)?;
-                let report = store::import(&repo, &from, kit.legacy.as_deref(), Some(&meeter))?;
-                println!(
-                    "{}: copied {}, already here {}{}",
-                    from.display(),
-                    report.copied.len(),
-                    report.present.len(),
-                    if report.replaced.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            ", {} original(s) replacing copies rebuilt from the history",
-                            report.replaced.len()
-                        )
+            // The function takes absolute paths (spec 0537 S3); each is
+            // printed as given, as always.
+            let absolute = repos
+                .iter()
+                .map(std::path::absolute)
+                .collect::<Result<Vec<_>, _>>()?;
+            let shown = |o: &mut commands::ImportOutcome| {
+                for i in &mut o.imported {
+                    if let Some(n) = absolute.iter().position(|a| *a == i.from) {
+                        i.from = repos[n].clone();
                     }
-                );
-                met(&meeter, kit)?;
+                }
+            };
+            match commands::import(&repo, kit, &absolute, &commands::ImportOptions::default()) {
+                Ok(mut outcome) => {
+                    shown(&mut outcome);
+                    render::import(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+                }
+                Err(Error::MeetingRefused(mut r)) => {
+                    if let commands::Refused::Import(o) = r.as_mut() {
+                        shown(o);
+                        render::import(o, &mut std::io::stdout(), &mut std::io::stderr())?;
+                    }
+                    return Err(Error::MeetingRefused(r));
+                }
+                Err(e) => return Err(e),
             }
         }
         Command::Lineage { action } => lineage(&repo, action, kit)?,
@@ -1202,33 +1086,25 @@ pub fn refuse_former_layout(repo: &gix::Repository, kit: &Kit) -> Result<(), Err
     store::refuse_former_layout(repo, kit.legacy.as_deref())
 }
 
-/// `prune`, and `drop` under its former name: the snapshots deleted,
-/// listed.
+/// `prune` and `drop`, through the library's function (spec 0537 S2): no
+/// glob is `Prune::All`, spelled out there.
 fn prune(
     repo: &gix::Repository,
-    glob: Option<&str>,
+    glob: Option<String>,
     record_only: bool,
     kit: &Kit,
 ) -> Result<(), Error> {
-    let legacy = kit.legacy.as_deref();
-    // Raw forms are lost by design (spec 0500 S5): said, not refused.
-    let lost = crate::meet::raw_forms_lost(
+    let selection = match glob {
+        Some(g) => commands::Prune::Glob(g),
+        None => commands::Prune::All,
+    };
+    let outcome = commands::prune(
         repo,
-        &store::to_prune(repo, glob, record_only, legacy)?,
-        legacy,
+        kit,
+        selection,
+        &commands::PruneOptions { record_only },
     )?;
-    let deleted = store::prune(repo, glob, record_only, legacy)?;
-    for identity in &deleted {
-        println!("deleted {identity}");
-    }
-    if lost > 0 {
-        println!(
-            "{lost} of the {} snapshot(s) deleted had a raw form their history doesn't hold: \
-             it rebuilds them as it holds them",
-            deleted.len()
-        );
-    }
-    Ok(())
+    render::prune(&outcome, &mut std::io::stdout())
 }
 
 /// The command's meetings with the histories (spec 0500), with the kit's
@@ -1398,6 +1274,56 @@ pub fn read_dir(dir: &Path) -> Result<(Vec<Item>, i64), Error> {
     Ok((items, newest))
 }
 
+/// What `add DIR` takes beside the directory (spec 0537 S8).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FromDir {
+    /// The identity; the directory's name when `None`.
+    pub id: Option<String>,
+    /// Seconds since the epoch; the newest file's modification time when
+    /// `None`.
+    pub build_time: Option<i64>,
+    pub order_hint: Option<u64>,
+    pub group: Option<String>,
+    /// KEY, VALUE pairs, shown, never interpreted.
+    pub metadata: Vec<(String, String)>,
+    /// A YAML file of build records, read with [`read_builds`].
+    pub builds: Option<PathBuf>,
+}
+
+/// `add DIR`'s snapshot, as our command line builds it (spec 0537 S8): the
+/// files under `dir`, the identity defaulting to the directory's name
+/// (canonical, so relative to the current directory), the build info read
+/// from `builds`. Command-line work: it reads the file system.
+pub fn snapshot_from_dir(dir: &Path, with: &FromDir) -> Result<NewSnapshot, Error> {
+    let builds = match &with.builds {
+        Some(file) => read_builds(file)?,
+        None => Default::default(),
+    };
+    let (items, newest) = read_dir(dir)?;
+    let identity = match &with.id {
+        Some(id) => id.clone(),
+        None => dir
+            .canonicalize()?
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| Error::Refused(format!("{}: give --id", dir.display())))?,
+    };
+    Ok(NewSnapshot {
+        source: Source {
+            identity,
+            build_time: with.build_time.unwrap_or(newest),
+            order_hint: with.order_hint,
+            group: with.group.clone(),
+            metadata: with.metadata.clone(),
+        },
+        items,
+        rejected: Vec::new(),
+        record: Vec::new(),
+        builds,
+    })
+}
+
 /// `YYYY-MM-DD` (midnight UTC), or seconds since the epoch.
 pub fn parse_date(text: &str) -> Result<i64, Error> {
     if let Ok(seconds) = text.parse::<i64>() {
@@ -1508,5 +1434,70 @@ mod tests {
         };
         let d = commands::RootsOptions::default();
         assert_eq!((into, lineages), (d.into, d.lineages));
+
+        // Spec 0537: the optional arguments of the seven.
+        let Command::Score {
+            into,
+            lineage,
+            from,
+            identities,
+            comparator,
+            window,
+        } = parse(&["score"])
+        else {
+            panic!("not score")
+        };
+        let d = commands::ScoreOptions::default();
+        assert_eq!(
+            (into, lineage, comparator),
+            (d.into, d.lineage, d.comparator)
+        );
+        assert!(from.is_none() && identities == d.order && window.is_none() == d.window.is_none());
+        let Command::List { record_only } = parse(&["list"]) else {
+            panic!("not list")
+        };
+        assert_eq!(
+            record_only,
+            commands::ListStoreOptions::default().record_only
+        );
+        let Command::Prune { record_only, .. } = parse(&["prune", "--glob", "x"]) else {
+            panic!("not prune")
+        };
+        assert_eq!(record_only, commands::PruneOptions::default().record_only);
+        let Command::Forget { into, dry_run, .. } = parse(&["forget", "--reason", "r", "s0"])
+        else {
+            panic!("not forget")
+        };
+        let d = commands::ForgetOptions::default();
+        assert_eq!((into, dry_run), (d.into, d.dry_run));
+        let Command::Compact {
+            into,
+            level,
+            dry_run,
+            ..
+        } = parse(&["compact", "--cutoff", "2026-01-01"])
+        else {
+            panic!("not compact")
+        };
+        let d = commands::CompactOptions::default();
+        assert_eq!((into, level, dry_run), (d.into, d.level, d.dry_run));
+        let Command::Add {
+            id,
+            build_time,
+            order_hint,
+            group,
+            metadata,
+            builds,
+            ..
+        } = parse(&["add", "d"])
+        else {
+            panic!("not add")
+        };
+        let d = FromDir::default();
+        assert_eq!(
+            (id, build_time, order_hint, group, builds),
+            (d.id, d.build_time, d.order_hint, d.group, d.builds)
+        );
+        assert!(metadata.is_empty() && d.metadata.is_empty());
     }
 }

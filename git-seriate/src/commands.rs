@@ -455,3 +455,473 @@ fn absolute(path: &Path, what: &str) -> Result<(), Error> {
         )))
     }
 }
+
+// ── Spec 0537: score, list, forget, prune, compact, add, import ─────────
+
+/// `score`'s options (0537 S3).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScoreOptions {
+    /// The history; the current branch's when `None`.
+    pub into: Option<String>,
+    /// Only this lineage of the history.
+    pub lineage: Option<String>,
+    /// These snapshots, in this order; the history's lineages when empty.
+    pub order: Vec<String>,
+    /// `--comparator`: the kit's default when `None`.
+    pub comparator: Option<String>,
+    /// `--window`; the sort's default (30 days) when `None`.
+    pub window: Option<Duration>,
+}
+
+/// What `score` found.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoreOutcome {
+    pub scored: Vec<history::ScoredOrder>,
+    /// The comparator's name, for the versions it couldn't read.
+    pub comparator: String,
+}
+
+/// `score` (0537 S3): nothing is written.
+pub fn score(
+    repo: &gix::Repository,
+    kit: &Kit,
+    options: &ScoreOptions,
+) -> Result<ScoreOutcome, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    let comparator = choose_comparator(kit, options.comparator.as_deref())?;
+    let what = if options.order.is_empty() {
+        history::Scoring::History {
+            into: options.into.clone(),
+            lineage: options.lineage.clone(),
+        }
+    } else {
+        history::Scoring::Order(options.order.clone())
+    };
+    let item_paths = item_paths(repo, kit);
+    let plugins = Plugins {
+        renderer: kit.renderer.as_ref(),
+        canonicalizer: kit.canonicalizer.as_ref(),
+        item_paths: &item_paths,
+        comparator,
+        legacy: kit.legacy.as_deref(),
+        dominance: kit.dominance.as_deref(),
+    };
+    let defaults = seriation::Settings::default();
+    let settings = seriation::Settings {
+        window: options.window.unwrap_or(defaults.window),
+        ..defaults
+    };
+    Ok(ScoreOutcome {
+        scored: history::score(repo, &what, &settings, &plugins)?,
+        comparator: comparator.name().to_string(),
+    })
+}
+
+/// `list`'s options.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListStoreOptions {
+    /// The record-only snapshots instead.
+    pub record_only: bool,
+}
+
+/// One snapshot of the store.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreRow {
+    pub identity: String,
+}
+
+/// `list` (0537 S3): the store's snapshots, or its record-only ones.
+pub fn list(
+    repo: &gix::Repository,
+    kit: &Kit,
+    options: &ListStoreOptions,
+) -> Result<Vec<StoreRow>, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    Ok(crate::store::list_with(repo, kit.legacy.as_deref())?
+        .into_iter()
+        .filter(|l| l.block.contents.is_none() == options.record_only)
+        .map(|l| StoreRow {
+            identity: l.identity,
+        })
+        .collect())
+}
+
+/// `forget`'s optional arguments; the identities and the reason are
+/// parameters (0537 S2).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForgetOptions {
+    /// The history; the current branch's when `None`.
+    pub into: Option<String>,
+    pub dry_run: bool,
+}
+
+/// What `forget` did, or would do with `dry_run`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgetOutcome {
+    pub forgotten: history::Forgotten,
+    /// The history's name, resolved.
+    pub history: String,
+    pub dry_run: bool,
+}
+
+/// `forget` (0537 S2): the snapshots `identities` names, **globs** (`*`
+/// forgets every snapshot of the history: explicit, and the operation
+/// takes a backup set, spec 0505), forgotten with `reason`. An empty
+/// `identities` is refused.
+pub fn forget(
+    repo: &gix::Repository,
+    kit: &Kit,
+    identities: &[String],
+    reason: &str,
+    options: &ForgetOptions,
+) -> Result<ForgetOutcome, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    if identities.is_empty() {
+        return Err(Error::Refused(
+            "forget: name the snapshots to forget, by identity or glob".into(),
+        ));
+    }
+    let item_paths = item_paths(repo, kit);
+    let forgotten = history::forget(
+        repo,
+        &history::ForgetOptions {
+            into: options.into.clone(),
+            patterns: identities.to_vec(),
+            reason: reason.to_string(),
+            dry_run: options.dry_run,
+            sort: seriation::Settings::default(),
+            plugins: Plugins {
+                renderer: kit.renderer.as_ref(),
+                canonicalizer: kit.canonicalizer.as_ref(),
+                item_paths: &item_paths,
+                comparator: kit.comparator.as_ref(),
+                legacy: kit.legacy.as_deref(),
+                dominance: kit.dominance.as_deref(),
+            },
+        },
+    )?;
+    Ok(ForgetOutcome {
+        forgotten,
+        history: history::resolve_history(repo, options.into.as_deref())?,
+        dry_run: options.dry_run,
+    })
+}
+
+/// What `prune` deletes (0537 S2): spelled out, never a default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prune {
+    /// Every snapshot of the store (every record-only one with
+    /// `record_only`), **held by a history or not**: what `prune` with no
+    /// glob deletes today (`store::to_prune`).
+    All,
+    /// The snapshots whose identity matches this glob.
+    Glob(String),
+}
+
+/// `prune`'s optional arguments.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneOptions {
+    /// The record-only snapshots instead.
+    pub record_only: bool,
+}
+
+/// What `prune` deleted.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PruneOutcome {
+    pub deleted: Vec<String>,
+    /// Of those, how many had a raw form their history doesn't hold (spec
+    /// 0500 S5): it rebuilds them as it holds them.
+    pub raw_forms_lost: usize,
+}
+
+/// `prune` (0537 S2): no dry run, no backup set, as today.
+pub fn prune(
+    repo: &gix::Repository,
+    kit: &Kit,
+    selection: Prune,
+    options: &PruneOptions,
+) -> Result<PruneOutcome, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    let legacy = kit.legacy.as_deref();
+    let glob = match &selection {
+        Prune::All => None,
+        Prune::Glob(g) => Some(g.as_str()),
+    };
+    // Raw forms are lost by design (spec 0500 S5): said, not refused.
+    let raw_forms_lost = crate::meet::raw_forms_lost(
+        repo,
+        &crate::store::to_prune(repo, glob, options.record_only, legacy)?,
+        legacy,
+    )?;
+    let deleted = crate::store::prune(repo, glob, options.record_only, legacy)?;
+    Ok(PruneOutcome {
+        deleted,
+        raw_forms_lost,
+    })
+}
+
+/// `compact`'s optional arguments; the cutoff is a parameter (0537 S2).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactOptions {
+    /// The history; the current branch's when `None`.
+    pub into: Option<String>,
+    /// 1 (lossless), 2 or 3.
+    pub level: u8,
+    pub dry_run: bool,
+}
+
+impl Default for CompactOptions {
+    fn default() -> Self {
+        CompactOptions {
+            into: None,
+            level: 1,
+            dry_run: false,
+        }
+    }
+}
+
+/// What `compact` did, or would do with `dry_run`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactOutcome {
+    pub compacted: crate::compact::Compacted,
+    pub dry_run: bool,
+}
+
+/// `compact` (0537 S2). `cutoff` is in seconds since the epoch: commits
+/// built at or after it are kept, the history before it compacted, so a
+/// cutoff in the future compacts the whole history (not refused, as
+/// `--cutoff` with a future date today).
+pub fn compact(
+    repo: &gix::Repository,
+    kit: &Kit,
+    cutoff: i64,
+    options: &CompactOptions,
+) -> Result<CompactOutcome, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    let compacted = crate::compact::compact(
+        repo,
+        &crate::compact::Options {
+            into: options.into.clone(),
+            cutoff,
+            level: options.level,
+            dry_run: options.dry_run,
+            verbose: kit.verbose,
+        },
+        &crate::compact::Plugins {
+            legacy: kit.legacy.as_deref(),
+            renderer: kit.renderer.as_ref(),
+            canonicalizer: kit.canonicalizer.as_ref(),
+        },
+    )?;
+    Ok(CompactOutcome {
+        compacted,
+        dry_run: options.dry_run,
+    })
+}
+
+/// What a command's meetings with the histories found (spec 0500; 0537
+/// S6): the snapshots refused, typed, and the report's lines for standard
+/// error, diagnostics only (labels that differed, pins and build info not
+/// recorded).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeetingReport {
+    pub refused: Vec<crate::meet::Meeting>,
+    pub lines: Vec<String>,
+    /// The refusal's text, as the command line says it, when any was
+    /// refused.
+    pub refusal: Option<String>,
+}
+
+impl MeetingReport {
+    fn of(meeter: &crate::meet::Meeter, kit: &Kit) -> Self {
+        let mut lines = meeter.labels_report(kit.verbose);
+        lines.extend(meeter.pins_report(kit.verbose));
+        lines.extend(meeter.builds_report(kit.verbose));
+        MeetingReport {
+            refused: meeter.refused.borrow().clone(),
+            lines,
+            refusal: meeter.refusal().map(|e| e.to_string()),
+        }
+    }
+}
+
+/// A meeting's refusal (0537 S6): the outcome of the command it ended,
+/// holding what was written before it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    Add(AddOutcome),
+    Import(ImportOutcome),
+}
+
+impl Refused {
+    /// The meeting that refused, whichever command it ended.
+    pub fn meeting(&self) -> &MeetingReport {
+        match self {
+            Refused::Add(o) => &o.meeting,
+            Refused::Import(o) => &o.meeting,
+        }
+    }
+}
+
+/// `add`'s optional arguments: none yet.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddOptions {}
+
+/// What `add` did.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddOutcome {
+    pub added: crate::store::Added,
+    pub meeting: MeetingReport,
+}
+
+/// A snapshot checked (0537 S5), whichever route built it: item paths
+/// relative, with no empty, `.` or `..` component, each once. An item
+/// under a `.git` component is not refused here: the store rejects it, as
+/// it always did, with a warning, and adds the rest. The identity is
+/// checked where its ref is made.
+pub fn check_snapshot(snapshot: &crate::store::NewSnapshot) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    for item in &snapshot.items {
+        let path = item.path.as_str();
+        let bad = path.starts_with('/')
+            || path
+                .split('/')
+                .any(|c| c.is_empty() || c == "." || c == "..");
+        if bad {
+            return Err(Error::Refused(format!(
+                "{}: item {path:?}: a relative path, with no empty, `.` or `..` part",
+                snapshot.source.identity
+            )));
+        }
+        if !seen.insert(path) {
+            return Err(Error::Refused(format!(
+                "{}: item {path:?} given twice",
+                snapshot.source.identity
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `add` (0537 S3, S5, S6): the snapshot checked, then added to the store,
+/// met with its history if one holds it. Refused there: nothing written,
+/// the store and the history as before the call, and
+/// [`Error::MeetingRefused`] says why.
+pub fn add(
+    repo: &gix::Repository,
+    kit: &Kit,
+    snapshot: crate::store::NewSnapshot,
+    _options: &AddOptions,
+) -> Result<AddOutcome, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    check_snapshot(&snapshot)?;
+    let meeter = crate::cli::meeter(repo, kit)?;
+    let added = crate::store::add_to(&mut crate::store::Sink::Repo(repo), snapshot, Some(&meeter))?;
+    let outcome = AddOutcome {
+        added,
+        meeting: MeetingReport::of(&meeter, kit),
+    };
+    if outcome.meeting.refusal.is_some() {
+        return Err(Error::MeetingRefused(Box::new(Refused::Add(outcome))));
+    }
+    Ok(outcome)
+}
+
+/// `add --tar-out` (0537 S4): the snapshot checked, then written to an
+/// archive of a bare repository, built whole in memory; no repository, no
+/// meeting (spec 0466).
+pub fn add_to_archive(
+    snapshot: crate::store::NewSnapshot,
+) -> Result<(crate::store::Added, crate::archive::Archive), Error> {
+    check_snapshot(&snapshot)?;
+    let mut archive = crate::archive::Archive::new();
+    let added = crate::store::add_to(
+        &mut crate::store::Sink::Archive(&mut archive),
+        snapshot,
+        None,
+    )?;
+    Ok((added, archive))
+}
+
+/// `import`'s optional arguments: none yet.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportOptions {}
+
+/// One repository imported.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedFrom {
+    pub from: PathBuf,
+    pub imported: crate::store::Imported,
+    /// Its meeting's diagnostics (nothing refused: a refusal stops the
+    /// call).
+    pub meeting: MeetingReport,
+}
+
+/// What `import` did.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportOutcome {
+    /// The repositories imported, in order.
+    pub imported: Vec<ImportedFrom>,
+    /// After a refusal, the repositories not attempted.
+    pub not_attempted: Vec<PathBuf>,
+    /// The refusing repository's meeting; empty when none refused.
+    pub meeting: MeetingReport,
+}
+
+/// `import` (0537 S3, S6): each repository's snapshots copied, those its
+/// histories hold met first. Each repository's are all decided before any
+/// is copied: a refusal copies nothing of that repository and stops the
+/// call, with [`Error::MeetingRefused`] — **after writes**: the
+/// repositories before it stay imported, in its outcome's `imported`.
+/// Every path must be absolute.
+pub fn import(
+    repo: &gix::Repository,
+    kit: &Kit,
+    from: &[PathBuf],
+    _options: &ImportOptions,
+) -> Result<ImportOutcome, Error> {
+    for path in from {
+        absolute(path, "import")?;
+    }
+    let mut outcome = ImportOutcome {
+        imported: Vec::new(),
+        not_attempted: Vec::new(),
+        meeting: MeetingReport::default(),
+    };
+    for (i, path) in from.iter().enumerate() {
+        let meeter = crate::cli::meeter(repo, kit)?;
+        let result = crate::store::import(repo, path, kit.legacy.as_deref(), Some(&meeter));
+        let meeting = MeetingReport::of(&meeter, kit);
+        match result {
+            Ok(imported) => outcome.imported.push(ImportedFrom {
+                from: path.clone(),
+                imported,
+                meeting,
+            }),
+            Err(_) if meeting.refusal.is_some() => {
+                outcome.meeting = meeting;
+                outcome.not_attempted = from[i + 1..].to_vec();
+                return Err(Error::MeetingRefused(Box::new(Refused::Import(outcome))));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(outcome)
+}
