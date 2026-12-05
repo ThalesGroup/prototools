@@ -40,6 +40,16 @@ user of `main`:
   per pair of versions of a file, not once per pair of snapshots holding
   them (spec 0539). Output unchanged, byte for byte; a highs sort of 897
   snapshots, 15.1 million pairs compared, takes 23 s instead of 523 s.
+- seriation: the `Comparator` contract is tighter (spec 0539 S3): an
+  answer may depend on the two versions' bytes and the file, not on the
+  order of calls nor on what was compared before. No action for a
+  comparator that answers from the bytes. A debug build asks again on
+  the first reuse of each answer and panics if it differs.
+- git-seriate: `settle --stats` ends with a line per comparing phase,
+  `pairs of versions compared, phase …: N, for M pair(s) of files of
+  different versions`; `PhaseReport::version_pairs` and
+  `Scores::version_pairs` give N as data (spec 0539 S5). No other line
+  moves.
 
 ### Changed, needing action
 

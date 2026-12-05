@@ -191,19 +191,17 @@ impl SortState {
 
     /// Phase 3's graph (design.md): for each file, each pair of its
     /// instances within `window`, an edge each way for one version, else
-    /// the comparator's verdict. Returns the pairs of different versions
-    /// compared, how many the comparator ordered, and how many versions it
-    /// couldn't read. The comparator is told when each file is done (spec
-    /// 0512 S4).
+    /// the comparator's verdict. Returns its counts. The comparator is told
+    /// when each file is done (spec 0512 S4).
     pub(crate) fn build_edges(
         &mut self,
         contents: &mut dyn Contents,
         comparator: &dyn Comparator,
         window: Duration,
-    ) -> Result<(u64, u64, u64), Error> {
+    ) -> Result<GraphCounts, Error> {
         let window = window.as_secs();
         let mut edges = Vec::new();
-        let (mut comparisons, mut signals) = (0u64, 0u64);
+        let (mut comparisons, mut version_pairs, mut signals) = (0u64, 0u64, 0u64);
         let unreadable_before = comparator.unreadable();
         for (fid, file) in self.files.iter().enumerate() {
             let instances = &file.instances;
@@ -243,14 +241,16 @@ impl SortState {
                     }
                 }
             }
+            version_pairs += versions.asked();
             comparator.end_file();
         }
         self.edges = Some(edges);
-        Ok((
+        Ok(GraphCounts {
             comparisons,
+            version_pairs,
             signals,
-            comparator.unreadable() - unreadable_before,
-        ))
+            unreadable: comparator.unreadable() - unreadable_before,
+        })
     }
 
     /// The edge score: the negated number of edges whose older end is not
@@ -277,6 +277,7 @@ impl SortState {
             given_start: false,
             moves,
             comparisons: 0,
+            version_pairs: 0,
             signals: 0,
             unreadable: 0,
             edge_score: self.edge_score(),
@@ -286,6 +287,17 @@ impl SortState {
             exact: None,
         }
     }
+}
+
+/// Phase 3's graph, counted: pairs of instances of different versions
+/// compared, distinct ordered pairs of versions the comparator was asked
+/// about (spec 0539 S5), pairs ordered, versions unreadable.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GraphCounts {
+    pub(crate) comparisons: u64,
+    pub(crate) version_pairs: u64,
+    pub(crate) signals: u64,
+    pub(crate) unreadable: u64,
 }
 
 /// Whether the self-test shows `identity`'s order hint to the sort (spec

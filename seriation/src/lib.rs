@@ -106,9 +106,14 @@ pub trait Contents {
 
 /// Which of two versions of a file contains the other.
 ///
-/// Asked once per ordered pair of distinct versions of a file and phase:
-/// the answer is reused for every pair of instances holding those versions
-/// (spec 0539). So it must depend on the two versions' bytes only.
+/// Asked once per ordered pair of distinct versions, per file and phase:
+/// the answer is reused for every pair of instances holding those two
+/// versions (spec 0539). So an answer may depend on the two versions'
+/// bytes, and on the file, but not on the order of calls nor on what was
+/// compared before: a cache of its own is fine, an answer that changes as
+/// the cache fills is not. A debug build asks again on the first reuse of
+/// each answer and panics if it differs. Its counters (`unreadable`) count
+/// per file and phase.
 pub trait Comparator {
     fn compare(&self, a: &[u8], b: &[u8]) -> Containment;
     /// Its name, as the command line selects it and the history's record
@@ -277,6 +282,9 @@ pub struct PhaseReport {
     /// pair of instances: the comparator is asked once per ordered pair of
     /// versions (spec 0539).
     pub comparisons: u64,
+    /// The distinct ordered pairs of versions the comparator was asked
+    /// about, file by file: the work `comparisons` cost (spec 0539 S5).
+    pub version_pairs: u64,
     pub signals: u64,
     /// Phase 3 only: versions the comparator couldn't read (spec 0512 S3).
     pub unreadable: u64,
@@ -767,17 +775,18 @@ fn sort_listed(
 fn containment(
     state: &mut state::SortState,
     settings: &Settings,
-    counts: Option<(u64, u64, u64)>,
+    counts: Option<state::GraphCounts>,
 ) -> PhaseReport {
     let start = state.order();
     let steps = greedy::search(&mut state::EdgeSearch::new(state), settings);
     let moved = named(start, steps);
     let mut report = state.report(Phase::Containment, false, moved.len());
     report.moved = moved;
-    if let Some((comparisons, signals, unreadable)) = counts {
-        report.comparisons = comparisons;
-        report.signals = signals;
-        report.unreadable = unreadable;
+    if let Some(counts) = counts {
+        report.comparisons = counts.comparisons;
+        report.version_pairs = counts.version_pairs;
+        report.signals = counts.signals;
+        report.unreadable = counts.unreadable;
     }
     report.interleaving_score = Some(interleaving::Untangle::new(state).score());
     report
@@ -849,9 +858,12 @@ pub struct Scores {
     pub interleaving_score: i64,
     /// Kendall's tau against the true order hints, as [`PhaseReport::tau`].
     pub tau: i64,
-    /// Phase 3's graph: pairs of different versions compared, and how many
-    /// the comparator ordered.
+    /// Phase 3's graph: pairs of instances of different versions compared,
+    /// and how many were ordered.
     pub comparisons: u64,
+    /// The distinct ordered pairs of versions the comparator was asked
+    /// about (spec 0539 S5).
+    pub version_pairs: u64,
     pub signals: u64,
     /// Versions the comparator couldn't read (spec 0512 S3).
     pub unreadable: u64,
@@ -875,16 +887,16 @@ pub fn score(
     let mut state = state::SortState::load(snapshots, settings.reveal_percent)?;
     // Loaded in identity order: put each snapshot where it was passed.
     adopt_given(&mut state, &(0..snapshots.len()).collect::<Vec<_>>());
-    let (comparisons, signals, unreadable) =
-        state.build_edges(contents, comparator, settings.window)?;
+    let counts = state.build_edges(contents, comparator, settings.window)?;
     Ok(Scores {
         snapshots: snapshots.len(),
         edge_score: state.edge_score().unwrap_or(0),
         interleaving_score: interleaving::Untangle::new(&state).score(),
         tau: kendall::tau(&state),
-        comparisons,
-        signals,
-        unreadable,
+        comparisons: counts.comparisons,
+        version_pairs: counts.version_pairs,
+        signals: counts.signals,
+        unreadable: counts.unreadable,
     })
 }
 

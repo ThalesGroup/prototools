@@ -11,13 +11,15 @@ use std::collections::HashMap;
 
 use crate::{Comparator, Containment, Contents, Error, FileId, VersionId};
 
-/// Made for one file, dropped before the next.
+/// Made for one file and phase, dropped before the next file. Sequential:
+/// the loops that use it compare on one thread.
 pub(crate) struct FileVersions<'a> {
     file: FileId,
     comparator: &'a dyn Comparator,
     bytes: HashMap<VersionId, Vec<u8>>,
-    /// By ordered pair: a comparator need not be symmetric (0539 N3).
-    answers: HashMap<(VersionId, VersionId), Containment>,
+    /// By ordered pair: a comparator need not be symmetric (0539 N3). The
+    /// flag: the answer was checked again on its first reuse (S4).
+    answers: HashMap<(VersionId, VersionId), (Containment, bool)>,
 }
 
 impl<'a> FileVersions<'a> {
@@ -30,6 +32,12 @@ impl<'a> FileVersions<'a> {
         }
     }
 
+    /// The distinct ordered pairs of versions the comparator was asked
+    /// about so far (S5).
+    pub(crate) fn asked(&self) -> u64 {
+        self.answers.len() as u64
+    }
+
     /// The comparator's answer for `a` against `b`, two versions of the
     /// file, computed on first use.
     pub(crate) fn compare(
@@ -38,8 +46,25 @@ impl<'a> FileVersions<'a> {
         a: VersionId,
         b: VersionId,
     ) -> Result<Containment, Error> {
-        if let Some(&answer) = self.answers.get(&(a, b)) {
-            return Ok(answer);
+        if let Some((answer, checked)) = self.answers.get_mut(&(a, b)) {
+            // S4: in a debug build or our tests, the first reuse of each
+            // answer asks again, so a comparator whose answer depends on
+            // more than the two versions' bytes fails in its own tests.
+            if cfg!(any(test, debug_assertions)) && !*checked {
+                *checked = true;
+                let again = self.comparator.compare(&self.bytes[&a], &self.bytes[&b]);
+                assert_eq!(
+                    again,
+                    *answer,
+                    "comparator {:?} answered {:?} then {:?} for the same two versions \
+                     of a file: an answer must depend on the two versions' bytes only \
+                     (spec 0539)",
+                    self.comparator.name(),
+                    *answer,
+                    again
+                );
+            }
+            return Ok(*answer);
         }
         for version in [a, b] {
             if let Entry::Vacant(slot) = self.bytes.entry(version) {
@@ -51,7 +76,7 @@ impl<'a> FileVersions<'a> {
             }
         }
         let answer = self.comparator.compare(&self.bytes[&a], &self.bytes[&b]);
-        self.answers.insert((a, b), answer);
+        self.answers.insert((a, b), (answer, false));
         Ok(answer)
     }
 }

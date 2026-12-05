@@ -344,8 +344,10 @@ fn versions_out_of_the_window_are_not_fetched() {
 }
 
 /// Spec 0539 test 1: each ordered pair of distinct versions of a file is
-/// put to the comparator once per phase, while the phase still counts every
-/// pair of instances it compared.
+/// answered once per phase, while the phase still counts every pair of
+/// instances it compared, and counts the pairs of versions apart (S5). In
+/// our tests the first reuse of an answer asks again (S4): two calls for a
+/// reused pair, one for a pair met once.
 #[test]
 fn each_pair_of_versions_is_compared_once() {
     use std::cell::RefCell;
@@ -385,11 +387,43 @@ fn each_pair_of_versions_is_compared_once() {
         };
         let sorted = sort(&snapshots, &mut texts, &counting, &settings).unwrap();
         let calls = counting.0.into_inner();
-        assert!(calls.values().all(|&n| n == 1), "{calls:?}");
-        let compared = sorted.phases.iter().map(|p| p.comparisons).max().unwrap();
-        assert_eq!(compared, pairs);
-        assert!((calls.len() as u64) < pairs, "{} of {pairs}", calls.len());
+        assert!(calls.values().all(|&n| n == 1 || n == 2), "{calls:?}");
+        let phase = sorted.phases.iter().max_by_key(|p| p.comparisons).unwrap();
+        assert_eq!(phase.comparisons, pairs);
+        assert_eq!(phase.version_pairs, calls.len() as u64);
+        assert!(
+            phase.version_pairs < pairs,
+            "{} of {pairs}",
+            phase.version_pairs
+        );
     }
+}
+
+/// Spec 0539 test 4 (S4): a comparator whose answer changes for the same
+/// two versions is caught on the first reuse.
+#[test]
+#[should_panic(expected = "must depend on the two versions' bytes only")]
+fn a_comparator_answering_twice_differently_is_caught() {
+    use std::cell::Cell;
+    #[derive(Default)]
+    struct Flipping(Cell<bool>);
+    impl Comparator for Flipping {
+        fn compare(&self, _: &[u8], _: &[u8]) -> Containment {
+            self.0.set(!self.0.get());
+            if self.0.get() {
+                Containment::FirstInSecond
+            } else {
+                Containment::Incomparable
+            }
+        }
+    }
+    let (snapshots, mut texts) = history(7, 40, 3, 12);
+    let _ = sort(
+        &snapshots,
+        &mut texts,
+        &Flipping::default(),
+        &Settings::default(),
+    );
 }
 
 /// Spec 0507 test 1 (S4): `score` on the order `sort` returns gives the
@@ -457,6 +491,7 @@ fn score_keeps_the_order_given() {
             interleaving_score: -1,
             tau: 0,
             comparisons: 2,
+            version_pairs: 2,
             signals: 2,
             unreadable: 0,
         }

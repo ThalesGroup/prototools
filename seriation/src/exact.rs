@@ -34,6 +34,7 @@ pub(crate) fn run(
     let Verdicts {
         pairs: contained,
         comparisons,
+        version_pairs,
         signals,
         unreadable,
         removed_by_producers,
@@ -275,6 +276,7 @@ pub(crate) fn run(
     state.adopt_order(&sid_at);
     let mut phase = state.report(Phase::Exact, false, moves);
     phase.comparisons = comparisons;
+    phase.version_pairs = version_pairs;
     phase.signals = signals;
     phase.unreadable = unreadable;
     phase.exact = Some(report);
@@ -617,6 +619,7 @@ struct Verdicts {
     /// before `b`, and `b` before `a`.
     pairs: PairVerdicts,
     comparisons: u64,
+    version_pairs: u64,
     signals: u64,
     unreadable: u64,
     /// With `separate_producers`: the pairs it kept apart whose verdicts
@@ -727,7 +730,8 @@ fn verdicts(
     let mut kept: Vec<Kept> = Vec::new();
     let mut verdicts: PairVerdicts = HashMap::new();
     let mut separated: PairVerdicts = HashMap::new();
-    let (mut comparisons, mut signals, mut incomparable) = (0u64, 0u64, 0u64);
+    let (mut comparisons, mut version_pairs, mut signals, mut incomparable) =
+        (0u64, 0u64, 0u64, 0u64);
     let unreadable_before = comparator.unreadable();
     for (fid, file) in state.files.iter().enumerate() {
         let instances = &file.instances;
@@ -787,6 +791,7 @@ fn verdicts(
                 }
             }
         }
+        version_pairs += versions.asked();
         comparator.end_file();
     }
     let removed_by_producers = separated
@@ -800,6 +805,7 @@ fn verdicts(
     Ok(Verdicts {
         pairs: verdicts,
         comparisons,
+        version_pairs,
         signals,
         unreadable: comparator.unreadable() - unreadable_before,
         removed_by_producers,

@@ -613,6 +613,23 @@ pub fn stats(report: &Report) -> String {
             };
         }
     }
+    // Last, so that no earlier line moves (spec 0539 S5): the work each
+    // comparing phase did, beside the pairs it counted.
+    for p in &report.phases {
+        let phase = match p.phase {
+            Phase::Containment => "3 containment",
+            Phase::Exact => "highs",
+            _ => continue,
+        };
+        if !p.skipped && p.comparisons > 0 {
+            let _ = writeln!(
+                out,
+                "pairs of versions compared, phase {phase}: {}, for {} pair(s) of files of \
+                 different versions",
+                p.version_pairs, p.comparisons
+            );
+        }
+    }
     out
 }
 

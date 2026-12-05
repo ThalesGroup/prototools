@@ -884,6 +884,14 @@ fn stats_name_each_move_of_the_sort() {
         "{err}"
     );
     assert!(err.contains("phase 4 interleaving: 0 move(s)"), "{err}");
+    // Spec 0539 S5: the pairs of versions compared, last.
+    assert!(
+        err.ends_with(
+            "pairs of versions compared, phase 3 containment: 3, for 3 pair(s) of files of \
+             different versions\n"
+        ),
+        "{err}"
+    );
     // Without --stats, none of it.
     let (ok, _, err) = git_seriate(&repo, &["settle", "--into", "main", "--dry-run"]);
     assert!(ok);
