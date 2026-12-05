@@ -10,13 +10,14 @@
 //! them. A store mixing both holds full and stripped copies of the same
 //! files, equal by elements, so a stripped copy can hide a full one. This
 //! says, per snapshot, `keeps`, `strips` (with its evidence, counted by
-//! kind) or `unknown`, for a front end to state lineages from.
+//! kind: twins, spec 0535, and traces) or `unknown`, for a front end to
+//! state lineages from.
 //!
 //! Everything is read from the wire, by field number: the options
 //! messages' fields, unknown ones and extensions included, and which of
 //! them are source-only, from the schema (S1), never from a list.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
@@ -263,12 +264,11 @@ fn qualified(scope: &str, name: &str) -> String {
 // ── S2: per descriptor ──────────────────────────────────────────────────
 
 /// What one file shows: every option it sets, at every level, by role and
-/// number; whether it holds the trace (S3); its elements' digest.
+/// number; whether it holds the trace (S3).
 #[derive(Debug, Clone, Default)]
 pub struct File {
     pub options: BTreeSet<(Role, u32)>,
     pub trace: bool,
-    pub elements: Option<Digest32>,
 }
 
 /// A `FileDescriptorProto`'s options and trace.
@@ -303,17 +303,6 @@ pub fn read_file(fdp: &[u8]) -> File {
     for x in bytes_of(&f, 7) {
         field_options(x, &mut out.options);
     }
-    out.elements = crate::elements::elements_of(fdp).map(|e| {
-        let mut h = Sha256::new();
-        for element in &e {
-            for part in element {
-                h.update(part.as_bytes());
-                h.update([0]);
-            }
-            h.update([1]);
-        }
-        h.finalize().into()
-    });
     out
 }
 
@@ -379,6 +368,243 @@ fn enum_options(bytes: &[u8], out: &mut BTreeSet<(Role, u32)>) {
     }
 }
 
+// ── Spec 0535 S1: the twin key ──────────────────────────────────────────
+
+/// A message of `descriptor.proto` the twin key walks into: what each of its
+/// fields holds, so that it can be written in one form (spec 0535 S1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Message,
+    ExtensionRange,
+    Field,
+    Oneof,
+    Enum,
+    EnumValue,
+    Service,
+    Method,
+    /// A message of varints only (a reserved range).
+    Plain,
+    /// An options message, or a `FeatureSet` (`Role::Features`).
+    Options(Role),
+}
+
+/// What field `n` of a message of kind `kind` holds.
+enum Holds {
+    Message(Kind),
+    /// A repeated scalar that may come packed: written unpacked.
+    Packable,
+    /// A scalar, or a payload the walk doesn't interpret (a custom option's
+    /// value): kept as it came, moved whole with its field.
+    Opaque,
+}
+
+fn holds(kind: Kind, n: u32) -> Holds {
+    use Holds::{Message as M, Opaque, Packable};
+    match (kind, n) {
+        (Kind::File, 4) | (Kind::Message, 3) => M(Kind::Message),
+        (Kind::File, 5) | (Kind::Message, 4) => M(Kind::Enum),
+        (Kind::File, 6) => M(Kind::Service),
+        (Kind::File, 7) | (Kind::Message, 2 | 6) => M(Kind::Field),
+        (Kind::File, 8) => M(Kind::Options(Role::File)),
+        (Kind::File, 10 | 11) => Packable,
+        (Kind::Message, 5) => M(Kind::ExtensionRange),
+        (Kind::Message, 7) => M(Kind::Options(Role::Message)),
+        (Kind::Message, 8) => M(Kind::Oneof),
+        (Kind::Message, 9) | (Kind::Enum, 4) => M(Kind::Plain),
+        (Kind::ExtensionRange, 3) => M(Kind::Options(Role::ExtensionRange)),
+        (Kind::Field, 8) => M(Kind::Options(Role::Field)),
+        (Kind::Oneof, 2) => M(Kind::Options(Role::Oneof)),
+        (Kind::Enum, 2) => M(Kind::EnumValue),
+        (Kind::Enum, 3) => M(Kind::Options(Role::Enum)),
+        (Kind::EnumValue, 3) => M(Kind::Options(Role::EnumValue)),
+        (Kind::Service, 2) => M(Kind::Method),
+        (Kind::Service, 3) => M(Kind::Options(Role::Service)),
+        (Kind::Method, 4) => M(Kind::Options(Role::Method)),
+        // Every options message's `features`.
+        (Kind::Options(r), 50) if r != Role::Features => M(Kind::Options(Role::Features)),
+        // `FieldOptions.targets`, a repeated enum.
+        (Kind::Options(Role::Field), 19) => Packable,
+        _ => Opaque,
+    }
+}
+
+/// One field as it came: its number, wire type, and value (a varint's
+/// value, else its bytes).
+struct Raw<'a> {
+    number: u32,
+    wire: u8,
+    varint: u64,
+    bytes: &'a [u8],
+}
+
+fn raw_fields(b: &[u8]) -> Option<Vec<Raw<'_>>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let key = varint(b, &mut i)?;
+        let number = u32::try_from(key >> 3).ok()?;
+        let wire = (key & 7) as u8;
+        let (v, bytes) = match wire {
+            0 => (varint(b, &mut i)?, &b[0..0]),
+            1 | 5 => {
+                let len = if wire == 1 { 8 } else { 4 };
+                let end = i.checked_add(len).filter(|&j| j <= b.len())?;
+                let bytes = &b[i..end];
+                i = end;
+                (0, bytes)
+            }
+            2 => {
+                let len = usize::try_from(varint(b, &mut i)?).ok()?;
+                let end = i.checked_add(len).filter(|&j| j <= b.len())?;
+                let bytes = &b[i..end];
+                i = end;
+                (0, bytes)
+            }
+            _ => return None,
+        };
+        out.push(Raw {
+            number,
+            wire,
+            varint: v,
+            bytes,
+        });
+    }
+    Some(out)
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn put_key(out: &mut Vec<u8>, number: u32, wire: u8) {
+    put_varint(out, (u64::from(number) << 3) | u64::from(wire));
+}
+
+/// A field's JSON name by default, as protoc derives it: underscores
+/// dropped, the letter after one upper-cased.
+fn default_json_name(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut upper = false;
+    for &c in name {
+        if c == b'_' {
+            upper = true;
+        } else if upper {
+            out.push(c.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What the twin key keeps, and how (spec 0535 S1).
+struct Twin<'s> {
+    schema: &'s Schema,
+    /// The looser key, for the measured outcome's count only: every custom
+    /// option's value (an options or features field numbered from 1000, the
+    /// extension range of every options message) dropped too.
+    loose: bool,
+}
+
+impl Twin<'_> {
+    /// A message of kind `kind`, written in one form; `None` if it doesn't
+    /// parse.
+    fn message(&self, kind: Kind, b: &[u8]) -> Option<Vec<u8>> {
+        let fields = raw_fields(b)?;
+        let mut parts: Vec<(u32, Vec<u8>)> = Vec::with_capacity(fields.len());
+        for f in &fields {
+            if self.dropped(kind, f, &fields) {
+                continue;
+            }
+            match (holds(kind, f.number), f.wire) {
+                (Holds::Message(child), 2) => {
+                    let inner = self.message(child, f.bytes)?;
+                    // An options or features message left empty: as if
+                    // absent, the empty `features {}` protoc leaves
+                    // included.
+                    if inner.is_empty() && matches!(child, Kind::Options(_)) {
+                        continue;
+                    }
+                    let mut out = Vec::new();
+                    put_key(&mut out, f.number, 2);
+                    put_varint(&mut out, inner.len() as u64);
+                    out.extend_from_slice(&inner);
+                    parts.push((f.number, out));
+                }
+                (Holds::Packable, 2) => {
+                    let mut i = 0;
+                    while i < f.bytes.len() {
+                        let v = varint(f.bytes, &mut i)?;
+                        let mut out = Vec::new();
+                        put_key(&mut out, f.number, 0);
+                        put_varint(&mut out, v);
+                        parts.push((f.number, out));
+                    }
+                }
+                _ => {
+                    let mut out = Vec::new();
+                    put_key(&mut out, f.number, f.wire);
+                    match f.wire {
+                        0 => put_varint(&mut out, f.varint),
+                        2 => {
+                            put_varint(&mut out, f.bytes.len() as u64);
+                            out.extend_from_slice(f.bytes);
+                        }
+                        _ => out.extend_from_slice(f.bytes),
+                    }
+                    parts.push((f.number, out));
+                }
+            }
+        }
+        // Sorted by number, stably: repeated values keep their order, the
+        // declaration order, part of the version.
+        parts.sort_by_key(|(n, _)| *n);
+        Some(parts.into_iter().flat_map(|(_, b)| b).collect())
+    }
+
+    /// Whether the key leaves field `f` of a message of kind `kind` out.
+    fn dropped(&self, kind: Kind, f: &Raw<'_>, siblings: &[Raw<'_>]) -> bool {
+        match kind {
+            Kind::Options(role) => {
+                self.schema.is_source_only(role, f.number) || (self.loose && f.number >= 1000)
+            }
+            // `source_code_info`: a build flag, not a version.
+            Kind::File if f.number == 9 => true,
+            // `syntax = "proto2"`: protoc omits it, another producer may not.
+            Kind::File if f.number == 12 => f.bytes == b"proto2",
+            // `json_name` where it is the default for the field's name.
+            Kind::Field if f.number == 10 => siblings
+                .iter()
+                .rev()
+                .find(|s| s.number == 1 && s.wire == 2)
+                .is_some_and(|name| default_json_name(name.bytes) == f.bytes),
+            _ => false,
+        }
+    }
+}
+
+/// A `FileDescriptorProto`'s twin key and its looser key (spec 0535 S1);
+/// `None` if it doesn't parse.
+fn twin_keys(fdp: &[u8], schema: &Schema) -> Option<(Digest32, Digest32)> {
+    let strict = Twin {
+        schema,
+        loose: false,
+    }
+    .message(Kind::File, fdp)?;
+    let loose = Twin {
+        schema,
+        loose: true,
+    }
+    .message(Kind::File, fdp)?;
+    Some((Sha256::digest(strict).into(), Sha256::digest(loose).into()))
+}
+
 // ── S3 to S7: per snapshot ──────────────────────────────────────────────
 
 /// A snapshot's state (S3).
@@ -406,12 +632,14 @@ pub struct Verdict {
     pub state: State,
     /// Its stated lineage, if any.
     pub lineage: Option<String>,
-    pub candidates: usize,
+    /// Its files with a twin: a copy at the same path elsewhere, the same
+    /// file but for its source-only options, setting one (spec 0535 S2).
+    pub twins: usize,
     pub traces: usize,
     /// The first evidence: a path, and the option (or the trace).
     pub evidence: Option<(String, String)>,
-    /// `keeps`: its files lacking an option that an element-equal copy at
-    /// the same path elsewhere keeps (S3: counted, nothing concluded).
+    /// `keeps`: its files lacking an option their twin keeps (S3: counted,
+    /// nothing concluded).
     pub lacking: usize,
 }
 
@@ -419,6 +647,10 @@ pub struct Verdict {
 pub struct Report {
     pub verdicts: Vec<Verdict>,
     pub disagreements: usize,
+    /// Files with no twin that the looser key (custom options' values
+    /// dropped) would give one: what the opaque payloads cost (spec 0535,
+    /// measured outcome). Counted only, never a verdict.
+    pub loose_only: usize,
 }
 
 /// Read the store (S5): every snapshot, not the lineages.
@@ -467,24 +699,29 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
             .unwrap_or_default()
     };
 
-    // Candidates: same path, equal by elements, keeping an option (S3).
+    // Twins (spec 0535): same path, the same twin key, keeping an option.
+    let keys: HashMap<Digest32, (Digest32, Digest32)> = wires
+        .iter()
+        .filter_map(|(k, w)| twin_keys(w, &schema).map(|keys| (*k, keys)))
+        .collect();
     let mut keeping: HashMap<(&str, Digest32), (Role, u32)> = HashMap::new();
+    let mut keeping_loose: HashSet<(&str, Digest32)> = HashSet::new();
     for (_, files) in &snapshots {
         for (path, key) in files {
-            let (Some(first), Some(elements)) = (
-                kept(key).first().copied(),
-                read.get(key).and_then(|f| f.elements),
-            ) else {
+            let (Some(first), Some((twin, loose))) = (kept(key).first().copied(), keys.get(key))
+            else {
                 continue;
             };
-            keeping.entry((path.as_str(), elements)).or_insert(first);
+            keeping.entry((path.as_str(), *twin)).or_insert(first);
+            keeping_loose.insert((path.as_str(), *loose));
         }
     }
 
     let mut verdicts = Vec::new();
+    let mut loose_only = 0;
     for (identity, files) in &snapshots {
         let mut keeps: Option<(String, String)> = None;
-        let mut candidates = Vec::new();
+        let mut twins = Vec::new();
         let mut traces = Vec::new();
         for (path, key) in files {
             let k = kept(key);
@@ -493,9 +730,11 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
                 continue;
             }
             let Some(file) = read.get(key) else { continue };
-            if let Some(e) = file.elements {
-                if let Some((r, n)) = keeping.get(&(path.as_str(), e)) {
-                    candidates.push((path.clone(), schema.name(*r, *n)));
+            if let Some((twin, loose)) = keys.get(key) {
+                if let Some((r, n)) = keeping.get(&(path.as_str(), *twin)) {
+                    twins.push((path.clone(), schema.name(*r, *n)));
+                } else if keeping_loose.contains(&(path.as_str(), *loose)) {
+                    loose_only += 1;
                 }
             }
             if file.trace {
@@ -503,19 +742,17 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
             }
         }
         let (state, evidence, lacking) = match keeps {
-            Some(e) => (State::Keeps, Some(e), candidates.len()),
-            None if !candidates.is_empty() || !traces.is_empty() => (
-                State::Strips,
-                candidates.first().or(traces.first()).cloned(),
-                0,
-            ),
+            Some(e) => (State::Keeps, Some(e), twins.len()),
+            None if !twins.is_empty() || !traces.is_empty() => {
+                (State::Strips, twins.first().or(traces.first()).cloned(), 0)
+            }
             None => (State::Unknown, None, 0),
         };
         verdicts.push(Verdict {
             identity: identity.clone(),
             state,
             lineage: statements.lineages.get(identity).cloned(),
-            candidates: candidates.len(),
+            twins: twins.len(),
             traces: traces.len(),
             evidence,
             lacking,
@@ -524,6 +761,7 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
     Ok(Report {
         verdicts,
         disagreements: schema.disagreements(),
+        loose_only,
     })
 }
 
@@ -567,7 +805,7 @@ pub fn run(repo: &gix::Repository, options: &Options) -> Result<(String, String)
                 v.identity,
                 v.state.word(),
                 dash(v.lineage.as_deref()),
-                count(v.candidates),
+                count(v.twins),
                 count(v.traces),
                 dash(v.evidence.as_ref().map(|e| e.0.as_str())),
                 dash(v.evidence.as_ref().map(|e| e.1.as_str())),
@@ -600,24 +838,26 @@ pub fn summary(report: &Report, skipped: usize) -> String {
         .count();
     format!(
         "retention: {} snapshots: {} keep, {} strip, {} unknown (spec 0531)\n\
-         strips: {} on candidates ({} on one only), {} on traces alone\n\
-         keeps with a lacking candidate: {}\n\
+         strips: {} on twins ({} on one only), {} on traces alone\n\
+         keeps with a lacking twin: {}\n\
          lineages holding both keeps and strips: {}\n\
          keeps skipped as already stated: {}\n\
-         source-only marks in disagreement between copies: {}\n",
+         source-only marks in disagreement between copies: {}\n\
+         files a looser key would twin (custom options' values dropped): {}\n",
         v.len(),
         n(State::Keeps),
         n(State::Strips),
         n(State::Unknown),
-        strips.iter().filter(|x| x.candidates > 0).count(),
-        strips.iter().filter(|x| x.candidates == 1).count(),
+        strips.iter().filter(|x| x.twins > 0).count(),
+        strips.iter().filter(|x| x.twins == 1).count(),
         strips
             .iter()
-            .filter(|x| x.candidates == 0 && x.traces > 0)
+            .filter(|x| x.twins == 0 && x.traces > 0)
             .count(),
         v.iter().filter(|x| x.lacking > 0).count(),
         mixing,
         skipped,
         report.disagreements,
+        report.loose_only,
     )
 }

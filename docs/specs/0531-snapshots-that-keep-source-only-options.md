@@ -93,7 +93,10 @@ but the list is one corpus's, and a line matching anywhere counts.
     - *candidates*: files of the snapshot with, at the same path in
       another snapshot of the store, a copy equal by elements that sets
       one; their number is reported, one candidate being weak evidence.
-      Elements are compared by a digest computed once per distinct blob;
+      Elements are compared by a digest computed once per distinct blob.
+      Superseded by spec 0535: equal by elements paired other versions of
+      a file; a *twin* is the same file but for its source-only options,
+      and the output says twin wherever it said candidate;
     - *traces*: files with an empty file-level `features {}`, which protoc
       leaves when it strips a file whose only features were source-only
       (0523: seen with one compiler, undocumented, absent when another

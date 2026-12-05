@@ -39,6 +39,15 @@ user of `main`:
 
 ### Added
 
+- git seriate-fdp: `retention`'s evidence for `strips` is a twin (spec
+  0535): a copy at the same path elsewhere that is the same file but for
+  its source-only options (the edition, other options and an explicit
+  `json_name` included; `source_code_info`, a default `json_name` and the
+  wire's field order not), replacing the element-equal candidate, which
+  paired other versions of a file. The summary and `--states` say twin;
+  the summary gains a count of the files a looser key, custom options'
+  values dropped, would twin. A snapshot whose only evidence was another
+  version of a file reads `unknown` where it read `strips`.
 - git-seriate: `settle`, `lineage set`, `unset`, `list` and `roots` as
   library functions, `git_seriate::commands` (spec 0536): plain options
   (`#[non_exhaustive]`, `Default` being the command line's defaults), a

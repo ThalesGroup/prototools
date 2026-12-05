@@ -255,7 +255,7 @@ fn descriptor_proto_kept_stripped_and_alone() {
         );
         let bin = s.verdict("bin");
         assert_eq!(bin.state, State::Strips, "{package:?}");
-        assert_eq!((bin.candidates, bin.traces), (1, 0), "{package:?}");
+        assert_eq!((bin.twins, bin.traces), (1, 0), "{package:?}");
 
         let alone = Store::new();
         alone.add("bin", &[stripped]);
@@ -280,7 +280,7 @@ fn an_empty_features_trace_alone_makes_strips() {
     s.add("e", &[file(&files, "e.proto")]);
     let v = s.verdict("e");
     assert_eq!(v.state, State::Strips);
-    assert_eq!((v.candidates, v.traces), (0, 1));
+    assert_eq!((v.twins, v.traces), (0, 1));
     assert_eq!(v.evidence.unwrap().1, "empty features {}");
 }
 
@@ -331,7 +331,7 @@ fn a_custom_source_only_extension_is_found_from_its_declaration() {
     );
     let v = s.verdict("thin");
     assert_eq!(v.state, State::Strips);
-    assert_eq!(v.candidates, 1);
+    assert_eq!(v.twins, 1);
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn a_snapshot_keeping_one_option_and_lacking_another_is_keeps_and_counted() {
     assert_eq!(v.lacking, 1);
     let (_, summary) = s.run(None, false, false);
     assert!(
-        summary.contains("keeps with a lacking candidate: 1"),
+        summary.contains("keeps with a lacking twin: 1"),
         "{summary}"
     );
 }
@@ -557,4 +557,389 @@ fn a_released_libprotobuf_keeps_nothing() {
         report.verdicts.iter().all(|v| v.state != State::Keeps),
         "a released library keeping a source-only option: a bug or a finding"
     );
+}
+
+// ── Spec 0535: twins, on protoc's output ────────────────────────────────
+
+/// protoc's descriptor set of `proto` under `include`, with `args`.
+fn protoc_set(include: &[&Path], proto: &str, args: &[&str], out: &Path) -> Vec<Vec<u8>> {
+    let mut cmd = Command::new("protoc");
+    for dir in include {
+        cmd.arg(format!("-I{}", dir.display()));
+    }
+    let output = cmd
+        .args(args)
+        .arg("--include_imports")
+        .arg(format!("--descriptor_set_out={}", out.display()))
+        .arg(proto)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    files_of(&std::fs::read(out).unwrap())
+}
+
+/// The descriptor protoc's C++ generator embeds for `proto` (stripped, as
+/// every generator embeds it): the string literals of its
+/// `descriptor_table_protodef_` array in the generated `.pb.cc`, unescaped.
+fn cpp_embedded(include: &[&Path], proto: &str, out: &Path) -> Vec<u8> {
+    std::fs::create_dir_all(out).unwrap();
+    let mut cmd = Command::new("protoc");
+    for dir in include {
+        cmd.arg(format!("-I{}", dir.display()));
+    }
+    let output = cmd
+        .arg(format!("--cpp_out={}", out.display()))
+        .arg(proto)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cc = std::fs::read(out.join(proto.replace(".proto", ".pb.cc"))).unwrap();
+    let start = cc
+        .windows(26)
+        .position(|w| w == b"descriptor_table_protodef_")
+        .expect("an embedded descriptor");
+    let open = start + cc[start..].iter().position(|&b| b == b'{').unwrap();
+    let close = open + cc[open..].windows(2).position(|w| w == b"};").unwrap();
+    let body = &cc[open + 1..close];
+    let (mut out, mut i, mut quoted) = (Vec::new(), 0, false);
+    while i < body.len() {
+        let c = body[i];
+        i += 1;
+        if !quoted {
+            assert!(c == b'"' || c.is_ascii_whitespace(), "a char list: {c}");
+            quoted = c == b'"';
+            continue;
+        }
+        match c {
+            b'"' => quoted = false,
+            b'\\' => {
+                let e = body[i];
+                i += 1;
+                match e {
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'0'..=b'7' => {
+                        let mut v = u32::from(e - b'0');
+                        for _ in 0..2 {
+                            match body.get(i) {
+                                Some(d @ b'0'..=b'7') => {
+                                    v = v * 8 + u32::from(d - b'0');
+                                    i += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        out.push(v as u8);
+                    }
+                    other => out.push(other),
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The custom extensions the twin tests use: a source-only scalar on
+/// fields, and a message option whose type has a source-only field.
+fn twin_extensions(s: &Store) {
+    std::fs::write(
+        s.tmp().join("ext.proto"),
+        "syntax = \"proto2\";\npackage c;\nimport \"google/protobuf/descriptor.proto\";\n\
+         extend google.protobuf.FieldOptions {\n  optional int32 secret = 50123 [retention = RETENTION_SOURCE];\n}\n\
+         message Opt {\n  optional int32 a = 1;\n  optional int32 b = 2;\n  optional int32 hidden = 3 [retention = RETENTION_SOURCE];\n}\n\
+         extend google.protobuf.MessageOptions {\n  optional Opt opt = 50124;\n}\n",
+    )
+    .unwrap();
+}
+
+/// `t.proto` with `body`, as a set kept and as one stripped: the stripped
+/// copy's twin count against the kept one, both in one store.
+fn twins_of(header: &str, kept_body: &str, stripped_body: &str) -> (usize, State) {
+    let s = Store::new();
+    twin_extensions(&s);
+    let include = stock_include();
+    let compile_one = |body: &str, retain: bool, out: &str| {
+        std::fs::write(s.tmp().join("t.proto"), format!("{header}{body}")).unwrap();
+        let args: &[&str] = if retain { &["--retain_options"] } else { &[] };
+        let set = protoc_set(&[s.tmp(), &include], "t.proto", args, &s.tmp().join(out));
+        // ext.proto beside it: its declarations say `c.secret` is
+        // source-only (0531 S1).
+        vec![file(&set, "t.proto"), file(&set, "ext.proto")]
+    };
+    let kept = compile_one(kept_body, true, "kept.pb");
+    let stripped = compile_one(stripped_body, false, "stripped.pb");
+    s.add("full", &kept);
+    s.add("thin", &stripped);
+    assert_eq!(s.verdict("full").state, State::Keeps);
+    let v = s.verdict("thin");
+    (v.twins, v.state)
+}
+
+const PROTO3: &str = "syntax = \"proto3\";\npackage c;\nimport \"ext.proto\";\n";
+
+/// 0535 test 1's basis, on a small file: kept and stripped are twins.
+#[test]
+fn kept_and_stripped_are_twins() {
+    if !protoc_available() {
+        return;
+    }
+    let body = "message M {\n  int32 a = 1 [(c.secret) = 7];\n}\n";
+    assert_eq!(twins_of(PROTO3, body, body), (1, State::Strips));
+}
+
+/// 0535 test 11: the summary says twin, never candidate.
+#[test]
+fn the_summary_says_twin() {
+    if !protoc_available() {
+        return;
+    }
+    let s = Store::new();
+    let (kept, stripped) = descriptor(&s, None);
+    s.add("set", &[kept]);
+    s.add("bin", &[stripped]);
+    let (_, summary) = s.run(None, false, false);
+    assert!(
+        summary.contains("strips: 1 on twins (1 on one only)"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("keeps with a lacking twin: 0"),
+        "{summary}"
+    );
+    assert!(!summary.contains("candidate"), "{summary}");
+}
+
+/// 0535 test 2: another edition of the same file is no twin, though equal
+/// by elements: the edition moves features in and out of being explicit.
+#[test]
+fn another_edition_is_no_twin() {
+    if !protoc_available() {
+        return;
+    }
+    let s = Store::new();
+    let compile_one = |edition: &str, option: &str, retain: bool, out: &str| {
+        std::fs::write(
+            s.tmp().join("e.proto"),
+            format!(
+                "edition = \"{edition}\";\npackage e;\n{option}message M {{\n  int32 a = 1;\n}}\n"
+            ),
+        )
+        .unwrap();
+        let args: &[&str] = if retain { &["--retain_options"] } else { &[] };
+        file(
+            &protoc_set(&[s.tmp()], "e.proto", args, &s.tmp().join(out)),
+            "e.proto",
+        )
+    };
+    let kept = compile_one(
+        "2024",
+        "option features.enforce_naming_style = STYLE_LEGACY;\n",
+        true,
+        "kept.pb",
+    );
+    let other = compile_one("2023", "", false, "other.pb");
+    s.add("full", &[kept]);
+    s.add("older", &[other]);
+    let v = s.verdict("older");
+    assert_eq!((v.twins, v.state), (0, State::Unknown));
+}
+
+/// 0535 test 3: a revision adding a non-source-only option beside the
+/// source-only one is no twin.
+#[test]
+fn a_revision_with_another_option_is_no_twin() {
+    if !protoc_available() {
+        return;
+    }
+    let kept = "message M {\n  int32 a = 1 [(c.secret) = 7, deprecated = true];\n}\n";
+    let stripped = "message M {\n  int32 a = 1 [(c.secret) = 7];\n}\n";
+    assert_eq!(twins_of(PROTO3, kept, stripped), (0, State::Unknown));
+}
+
+/// 0535 test 4: a file whose only file-level features are source-only,
+/// kept and stripped (protoc leaves an empty `features {}`): twins.
+#[test]
+fn an_emptied_features_is_as_if_absent() {
+    if !protoc_available() {
+        return;
+    }
+    let s = Store::new();
+    std::fs::write(
+        s.tmp().join("e.proto"),
+        "edition = \"2024\";\npackage e;\noption features.enforce_naming_style = STYLE_LEGACY;\nmessage M {}\n",
+    )
+    .unwrap();
+    let kept = protoc_set(
+        &[s.tmp()],
+        "e.proto",
+        &["--retain_options"],
+        &s.tmp().join("k.pb"),
+    );
+    let stripped = protoc_set(&[s.tmp()], "e.proto", &[], &s.tmp().join("s.pb"));
+    s.add("full", &[file(&kept, "e.proto")]);
+    s.add("thin", &[file(&stripped, "e.proto")]);
+    let v = s.verdict("thin");
+    assert_eq!((v.twins, v.traces, v.state), (1, 1, State::Strips));
+}
+
+/// 0535 test 5: `source_code_info` is no version.
+#[test]
+fn source_code_info_is_no_version() {
+    if !protoc_available() {
+        return;
+    }
+    let s = Store::new();
+    twin_extensions(&s);
+    std::fs::write(
+        s.tmp().join("t.proto"),
+        format!("{PROTO3}message M {{\n  int32 a = 1 [(c.secret) = 7];\n}}\n"),
+    )
+    .unwrap();
+    let include = stock_include();
+    let kept = protoc_set(
+        &[s.tmp(), &include],
+        "t.proto",
+        &["--retain_options", "--include_source_info"],
+        &s.tmp().join("k.pb"),
+    );
+    let stripped = protoc_set(&[s.tmp(), &include], "t.proto", &[], &s.tmp().join("s.pb"));
+    s.add("full", &[file(&kept, "t.proto"), file(&kept, "ext.proto")]);
+    s.add(
+        "thin",
+        &[file(&stripped, "t.proto"), file(&stripped, "ext.proto")],
+    );
+    assert_eq!(s.verdict("thin").twins, 1);
+}
+
+/// 0535 test 6: the same file written in another form (its file-level
+/// fields rotated, the name last): twins.
+#[test]
+fn another_field_order_is_the_same_file() {
+    if !protoc_available() {
+        return;
+    }
+    let s = Store::new();
+    twin_extensions(&s);
+    std::fs::write(
+        s.tmp().join("t.proto"),
+        format!("{PROTO3}message M {{\n  int32 a = 1 [(c.secret) = 7];\n}}\n"),
+    )
+    .unwrap();
+    let include = stock_include();
+    let kept = protoc_set(
+        &[s.tmp(), &include],
+        "t.proto",
+        &["--retain_options"],
+        &s.tmp().join("k.pb"),
+    );
+    let stripped_set = protoc_set(&[s.tmp(), &include], "t.proto", &[], &s.tmp().join("s.pb"));
+    let stripped = file(&stripped_set, "t.proto");
+    // The name (field 1, first) moved last.
+    let mut i = 0;
+    let key = varint(&stripped, &mut i);
+    assert_eq!(key, 0x0a);
+    let len = varint(&stripped, &mut i) as usize;
+    let mut rotated = stripped[i + len..].to_vec();
+    rotated.extend_from_slice(&stripped[..i + len]);
+    assert_ne!(rotated, stripped);
+    s.add("full", &[file(&kept, "t.proto"), file(&kept, "ext.proto")]);
+    s.add("thin", &[rotated, file(&stripped_set, "ext.proto")]);
+    assert_eq!(s.verdict("thin").twins, 1);
+}
+
+/// 0535 tests 7 and 10: a descriptor set kept, and the descriptor the C++
+/// generator embeds for the same file: twins, though the set carries
+/// `json_name` on every field and the embedded one only where the source
+/// wrote it; and an edition 2024 file with `import option`.
+#[test]
+fn a_set_and_its_cpp_embedding_are_twins() {
+    if !protoc_available() {
+        return;
+    }
+    for (header, body) in [
+        (
+            PROTO3,
+            "message M {\n  int32 a_b = 1 [(c.secret) = 7];\n  string x = 2 [json_name = \"why\"];\n}\n",
+        ),
+        (
+            "edition = \"2024\";\npackage c;\nimport option \"ext.proto\";\n",
+            "message M {\n  int32 a_b = 1 [(c.secret) = 7];\n}\n",
+        ),
+    ] {
+        let s = Store::new();
+        twin_extensions(&s);
+        std::fs::write(s.tmp().join("t.proto"), format!("{header}{body}")).unwrap();
+        let include = stock_include();
+        let kept = protoc_set(&[s.tmp(), &include], "t.proto", &["--retain_options"], &s.tmp().join("k.pb"));
+        let embedded = cpp_embedded(&[s.tmp(), &include], "t.proto", &s.tmp().join("cc"));
+        s.add("set", &[file(&kept, "t.proto"), file(&kept, "ext.proto")]);
+        s.add("binary", &[embedded, file(&kept, "ext.proto")]);
+        let v = s.verdict("binary");
+        assert_eq!((v.twins, v.state), (1, State::Strips), "{header}");
+    }
+}
+
+/// 0535 test 8: an explicit `json_name` other than the default, in one
+/// revision only: no twin.
+#[test]
+fn an_explicit_json_name_is_part_of_the_version() {
+    if !protoc_available() {
+        return;
+    }
+    let kept = "message M {\n  int32 a_b = 1 [(c.secret) = 7, json_name = \"other\"];\n}\n";
+    let stripped = "message M {\n  int32 a_b = 1 [(c.secret) = 7];\n}\n";
+    assert_eq!(twins_of(PROTO3, kept, stripped), (0, State::Unknown));
+}
+
+/// 0535 test 9: inside a custom option's value, the stated limit. A
+/// message option set by two statements out of number order, and one whose
+/// type has a source-only field set: no twin either way (stripping writes
+/// the value again, the kept copy has it as the statements gave it), and
+/// the looser key, which drops custom options' values, pairs them: the
+/// count the measured outcome reads.
+#[test]
+fn inside_a_custom_option_s_value() {
+    if !protoc_available() {
+        return;
+    }
+    for (case, body) in [
+        (
+            "two statements out of order",
+            "message M {\n  option (c.opt).b = 2;\n  option (c.opt).a = 1;\n  int32 x = 1 [(c.secret) = 7];\n}\n",
+        ),
+        (
+            "a source-only field inside the value",
+            "message M {\n  option (c.opt).hidden = 5;\n  option (c.opt).a = 1;\n  int32 x = 1 [(c.secret) = 7];\n}\n",
+        ),
+    ] {
+        let s = Store::new();
+        twin_extensions(&s);
+        std::fs::write(s.tmp().join("t.proto"), format!("{PROTO3}{body}")).unwrap();
+        let include = stock_include();
+        let both = |args: &[&str], out: &str| {
+            let set = protoc_set(&[s.tmp(), &include], "t.proto", args, &s.tmp().join(out));
+            vec![file(&set, "t.proto"), file(&set, "ext.proto")]
+        };
+        s.add("full", &both(&["--retain_options"], "k.pb"));
+        s.add("thin", &both(&[], "s.pb"));
+        let v = s.verdict("thin");
+        assert_eq!((v.twins, v.state), (0, State::Unknown), "{case}");
+        let report = retention::assess(&s.repo).unwrap();
+        assert_eq!(report.loose_only, 1, "{case}");
+        let (_, summary) = s.run(None, false, false);
+        assert!(
+            summary.contains("files a looser key would twin (custom options' values dropped): 1"),
+            "{case}: {summary}"
+        );
+    }
 }
