@@ -506,74 +506,126 @@ fn default_json_name(name: &[u8]) -> Vec<u8> {
 /// What the twin key keeps, and how (spec 0535 S1).
 struct Twin<'s> {
     schema: &'s Schema,
-    /// The looser key, for the measured outcome's count only: every custom
-    /// option's value (an options or features field numbered from 1000, the
-    /// extension range of every options message) dropped too.
-    loose: bool,
+}
+
+/// A message being written: its fields in one buffer, and each field's
+/// number and range in it, to sort.
+#[derive(Default)]
+struct Body {
+    bytes: Vec<u8>,
+    ranges: Vec<(u32, usize, usize)>,
+}
+
+impl Body {
+    /// One field: its key, then what `value` writes.
+    fn field(&mut self, number: u32, wire: u8, value: impl FnOnce(&mut Vec<u8>)) {
+        let start = self.bytes.len();
+        put_key(&mut self.bytes, number, wire);
+        value(&mut self.bytes);
+        self.ranges.push((number, start, self.bytes.len()));
+    }
+
+    /// Appended to `out`, sorted by number, stably: repeated values keep
+    /// their order, the declaration order, part of the version. Usually
+    /// sorted already.
+    fn finish(mut self, out: &mut Vec<u8>) {
+        if self.ranges.windows(2).all(|w| w[0].0 <= w[1].0) {
+            out.extend_from_slice(&self.bytes);
+        } else {
+            self.ranges.sort_by_key(|(n, _, _)| *n);
+            for (_, a, z) in self.ranges {
+                out.extend_from_slice(&self.bytes[a..z]);
+            }
+        }
+    }
 }
 
 impl Twin<'_> {
-    /// A message of kind `kind`, written in one form; `None` if it doesn't
-    /// parse.
-    fn message(&self, kind: Kind, b: &[u8]) -> Option<Vec<u8>> {
+    /// A message of kind `kind`, written in one form, appended to `out`;
+    /// with `loose`, its looser form too, in the same walk (custom options'
+    /// values, options or features fields numbered from 1000, the
+    /// extension range of every options message, dropped as well: the
+    /// measured outcome's count only). `None` if it doesn't parse.
+    fn message(
+        &self,
+        kind: Kind,
+        b: &[u8],
+        out: &mut Vec<u8>,
+        loose: Option<&mut Vec<u8>>,
+    ) -> Option<()> {
         let fields = raw_fields(b)?;
-        let mut parts: Vec<(u32, Vec<u8>)> = Vec::with_capacity(fields.len());
+        let dual = loose.is_some();
+        let mut body = Body {
+            bytes: Vec::with_capacity(b.len()),
+            ranges: Vec::with_capacity(fields.len()),
+        };
+        let mut lbody = Body::default();
+        let (mut inner, mut linner) = (Vec::new(), Vec::new());
         for f in &fields {
             if self.dropped(kind, f, &fields) {
                 continue;
             }
+            let custom = matches!(kind, Kind::Options(_)) && f.number >= 1000;
+            let to_loose = dual && !custom;
             match (holds(kind, f.number), f.wire) {
                 (Holds::Message(child), 2) => {
-                    let inner = self.message(child, f.bytes)?;
+                    inner.clear();
+                    linner.clear();
+                    self.message(child, f.bytes, &mut inner, to_loose.then_some(&mut linner))?;
                     // An options or features message left empty: as if
                     // absent, the empty `features {}` protoc leaves
                     // included.
-                    if inner.is_empty() && matches!(child, Kind::Options(_)) {
-                        continue;
+                    let options = matches!(child, Kind::Options(_));
+                    let nested = |into: &mut Body, payload: &[u8]| {
+                        if !(payload.is_empty() && options) {
+                            into.field(f.number, 2, |b| {
+                                put_varint(b, payload.len() as u64);
+                                b.extend_from_slice(payload);
+                            });
+                        }
+                    };
+                    nested(&mut body, &inner);
+                    if to_loose {
+                        nested(&mut lbody, &linner);
                     }
-                    let mut out = Vec::new();
-                    put_key(&mut out, f.number, 2);
-                    put_varint(&mut out, inner.len() as u64);
-                    out.extend_from_slice(&inner);
-                    parts.push((f.number, out));
                 }
                 (Holds::Packable, 2) => {
                     let mut i = 0;
                     while i < f.bytes.len() {
                         let v = varint(f.bytes, &mut i)?;
-                        let mut out = Vec::new();
-                        put_key(&mut out, f.number, 0);
-                        put_varint(&mut out, v);
-                        parts.push((f.number, out));
+                        body.field(f.number, 0, |b| put_varint(b, v));
+                        if to_loose {
+                            lbody.field(f.number, 0, |b| put_varint(b, v));
+                        }
                     }
                 }
                 _ => {
-                    let mut out = Vec::new();
-                    put_key(&mut out, f.number, f.wire);
-                    match f.wire {
-                        0 => put_varint(&mut out, f.varint),
+                    let value = |b: &mut Vec<u8>| match f.wire {
+                        0 => put_varint(b, f.varint),
                         2 => {
-                            put_varint(&mut out, f.bytes.len() as u64);
-                            out.extend_from_slice(f.bytes);
+                            put_varint(b, f.bytes.len() as u64);
+                            b.extend_from_slice(f.bytes);
                         }
-                        _ => out.extend_from_slice(f.bytes),
+                        _ => b.extend_from_slice(f.bytes),
+                    };
+                    body.field(f.number, f.wire, value);
+                    if to_loose {
+                        lbody.field(f.number, f.wire, value);
                     }
-                    parts.push((f.number, out));
                 }
             }
         }
-        // Sorted by number, stably: repeated values keep their order, the
-        // declaration order, part of the version.
-        parts.sort_by_key(|(n, _)| *n);
-        Some(parts.into_iter().flat_map(|(_, b)| b).collect())
+        body.finish(out);
+        if let Some(l) = loose {
+            lbody.finish(l);
+        }
+        Some(())
     }
 
     /// Whether the key leaves field `f` of a message of kind `kind` out.
     fn dropped(&self, kind: Kind, f: &Raw<'_>, siblings: &[Raw<'_>]) -> bool {
         match kind {
-            Kind::Options(role) => {
-                self.schema.is_source_only(role, f.number) || (self.loose && f.number >= 1000)
-            }
+            Kind::Options(role) => self.schema.is_source_only(role, f.number),
             // `source_code_info`: a build flag, not a version.
             Kind::File if f.number == 9 => true,
             // `syntax = "proto2"`: protoc omits it, another producer may not.
@@ -589,20 +641,15 @@ impl Twin<'_> {
     }
 }
 
-/// A `FileDescriptorProto`'s twin key and its looser key (spec 0535 S1);
-/// `None` if it doesn't parse.
-fn twin_keys(fdp: &[u8], schema: &Schema) -> Option<(Digest32, Digest32)> {
-    let strict = Twin {
-        schema,
-        loose: false,
-    }
-    .message(Kind::File, fdp)?;
-    let loose = Twin {
-        schema,
-        loose: true,
-    }
-    .message(Kind::File, fdp)?;
-    Some((Sha256::digest(strict).into(), Sha256::digest(loose).into()))
+/// A `FileDescriptorProto`'s twin key (spec 0535 S1), and with `dual` its
+/// looser key, in one walk; `None` if it doesn't parse.
+fn twin_keys(fdp: &[u8], schema: &Schema, dual: bool) -> Option<(Digest32, Option<Digest32>)> {
+    let (mut strict, mut loose) = (Vec::with_capacity(fdp.len()), Vec::new());
+    Twin { schema }.message(Kind::File, fdp, &mut strict, dual.then_some(&mut loose))?;
+    Some((
+        Sha256::digest(strict).into(),
+        dual.then(|| Sha256::digest(loose).into()),
+    ))
 }
 
 // ── S3 to S7: per snapshot ──────────────────────────────────────────────
@@ -700,9 +747,23 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
     };
 
     // Twins (spec 0535): same path, the same twin key, keeping an option.
-    let keys: HashMap<Digest32, (Digest32, Digest32)> = wires
+    // The looser key is compared only at a path where some copy keeps an
+    // option: computed, in the same walk, for the blobs found at one.
+    let keeping_paths: HashSet<&str> = snapshots
         .iter()
-        .filter_map(|(k, w)| twin_keys(w, &schema).map(|keys| (*k, keys)))
+        .flat_map(|(_, files)| files)
+        .filter(|(_, key)| !kept(key).is_empty())
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let dual: HashSet<Digest32> = snapshots
+        .iter()
+        .flat_map(|(_, files)| files)
+        .filter(|(path, _)| keeping_paths.contains(path.as_str()))
+        .map(|(_, key)| *key)
+        .collect();
+    let keys: HashMap<Digest32, (Digest32, Option<Digest32>)> = wires
+        .iter()
+        .filter_map(|(k, w)| twin_keys(w, &schema, dual.contains(k)).map(|keys| (*k, keys)))
         .collect();
     let mut keeping: HashMap<(&str, Digest32), (Role, u32)> = HashMap::new();
     let mut keeping_loose: HashSet<(&str, Digest32)> = HashSet::new();
@@ -713,7 +774,9 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
                 continue;
             };
             keeping.entry((path.as_str(), *twin)).or_insert(first);
-            keeping_loose.insert((path.as_str(), *loose));
+            if let Some(l) = loose {
+                keeping_loose.insert((path.as_str(), *l));
+            }
         }
     }
 
@@ -733,7 +796,7 @@ pub fn assess(repo: &gix::Repository) -> Result<Report, Error> {
             if let Some((twin, loose)) = keys.get(key) {
                 if let Some((r, n)) = keeping.get(&(path.as_str(), *twin)) {
                     twins.push((path.clone(), schema.name(*r, *n)));
-                } else if keeping_loose.contains(&(path.as_str(), *loose)) {
+                } else if loose.is_some_and(|l| keeping_loose.contains(&(path.as_str(), l))) {
                     loose_only += 1;
                 }
             }
