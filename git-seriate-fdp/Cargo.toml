@@ -22,6 +22,7 @@ prototext       = { workspace = true }
 prototext-core  = { workspace = true }
 prototext-graph = { workspace = true }
 prototext-upb   = { workspace = true }
+prototools-complete = { workspace = true }
 chrono          = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde_json      = "1"
 # A substring search at memory speed (spec 0509 S9).

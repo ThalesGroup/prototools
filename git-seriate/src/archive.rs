@@ -69,7 +69,9 @@ impl Archive {
     /// The archive written to `path`, or to standard output for `-`.
     pub fn write_to_path(&self, path: &std::path::Path) -> Result<(), Error> {
         if path.as_os_str() == "-" {
-            self.write_tar(std::io::BufWriter::new(std::io::stdout().lock()))
+            self.write_tar(std::io::BufWriter::new(
+                prototools_complete::stdout::Stdout::lock(),
+            ))
         } else {
             self.write_tar(std::io::BufWriter::new(std::fs::File::create(path)?))
         }

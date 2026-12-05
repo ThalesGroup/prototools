@@ -15,6 +15,7 @@ use git_seriate::store::Added;
 use git_seriate::Error;
 use git_seriate_fdp::advise;
 use git_seriate_fdp::extract::{extract_files_into, Options};
+use prototools_complete::{out, outln};
 
 #[derive(Subcommand)]
 enum Fdp {
@@ -171,7 +172,7 @@ fn main() -> ExitCode {
                         })?;
                         let mut line = git_seriate_fdp::hints::hints(&bytes);
                         line["file"] = file.display().to_string().into();
-                        println!("{line}");
+                        outln!("{line}");
                     }
                     return Ok(());
                 }
@@ -187,7 +188,7 @@ fn main() -> ExitCode {
                         states,
                     };
                     let (out, summary) = git_seriate_fdp::retention::run(repo, &options)?;
-                    print!("{out}");
+                    out!("{out}");
                     eprint!("{summary}");
                     return Ok(());
                 }
@@ -212,7 +213,7 @@ fn main() -> ExitCode {
                     git_seriate::cli::refuse_former_layout(repo, kit)?;
                     let mut text = String::new();
                     let status = advise::run(repo, kit, &advise::Generic, &options, &mut text)?;
-                    print!("{text}");
+                    out!("{text}");
                     if status != 0 {
                         std::process::exit(i32::from(status));
                     }
@@ -303,7 +304,7 @@ fn main() -> ExitCode {
                 if tar_out.as_deref() == Some(std::path::Path::new("-")) {
                     eprintln!("{line}");
                 } else {
-                    println!("{line}");
+                    outln!("{line}");
                 }
             };
             // An input's parts (spec 0495): its rest may hold nothing while

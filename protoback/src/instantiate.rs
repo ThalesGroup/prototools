@@ -185,7 +185,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             return ExitCode::from(1);
         }
         if !cli.quiet {
-            println!("{}", out.display());
+            prototools_complete::outln!("{}", out.display());
         }
     }
     ExitCode::SUCCESS

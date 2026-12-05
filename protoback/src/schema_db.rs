@@ -347,21 +347,24 @@ pub fn build(
         spans.push((raw.len() as u64, (raw.len() + bytes.len()) as u64));
         raw.extend_from_slice(bytes);
     }
-    // Four steps: the set, its bytes written, the graph, the index.
+    // Four steps: the index built, the graph, the index, the set written.
     let writing = console::phase("Writing schema DB", console::Label::OnTerminal, 4);
     let index = fds_index(&order, &decoded, &spans)
         .map_err(|e| Failure::Fatal(format!("Error: building the index: {e}")))?;
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    writing.advance(1);
-    std::fs::write(db_path, &raw)?;
-    writing.advance(1);
+    // The descriptor last (spec 0540 S2): a run failing while writing
+    // leaves no descriptor that prototext would take for a database. The
+    // stub directory was made before any work (`make_stub_dir`).
     let dir = db_path.with_extension("");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("hopcroft.rkyv"), rkyv)?;
+    let write = |path: &Path, bytes: &[u8]| {
+        std::fs::write(path, bytes)
+            .map_err(|e| Failure::Fatal(format!("Error: {}: {e}", path.display())))
+    };
     writing.advance(1);
-    std::fs::write(dir.join("index.rkyv"), index)?;
+    write(&dir.join("hopcroft.rkyv"), &rkyv)?;
+    writing.advance(1);
+    write(&dir.join("index.rkyv"), &index)?;
+    writing.advance(1);
+    write(db_path, &raw)?;
     writing.advance(1);
     writing.done();
     console::note(&format!("  descriptor: {}", db_path.display()));

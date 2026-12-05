@@ -417,3 +417,109 @@ fn fixture_no_panic_no_annotations() {
     eprintln!("fixture_no_panic_no_annotations: {ran} passed, {skipped} skipped");
     assert!(ran > 0, "no fixtures ran");
 }
+
+// ── Spec 0540: prototext in scripts ───────────────────────────────────────────
+
+/// S4: a reader gone (`prototext decode … | head`) stops prototext
+/// quietly, exit 0. Far more text than a pipe holds, the pipe's read end
+/// closed before prototext writes.
+#[test]
+fn closed_stdout_exits_zero() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e-closed-stdout");
+    std::fs::create_dir_all(&dir).unwrap();
+    let blob = dir.join("big.pb");
+    std::fs::write(&blob, [0x08u8, 0x01].repeat(100_000)).unwrap();
+    let mut child = prototext_cmd()
+        .args(["decode", "--raw"])
+        .arg(&blob)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+}
+
+/// S5: the top-level options parse the same after the subcommand.
+#[test]
+fn options_after_the_subcommand() {
+    use clap::Parser as _;
+    let parse = |args: &[&str]| format!("{:?}", prototext::Cli::try_parse_from(args).unwrap());
+    assert_eq!(
+        parse(&["prototext", "encode", "a.txtpb", "-o", "a.pb", "-q"]),
+        parse(&["prototext", "-o", "a.pb", "-q", "encode", "a.txtpb"]),
+    );
+    assert_eq!(
+        parse(&[
+            "prototext",
+            "decode",
+            "a.pb",
+            "--descriptor-set",
+            "d.desc",
+            "-I",
+            "in"
+        ]),
+        parse(&[
+            "prototext",
+            "--descriptor-set",
+            "d.desc",
+            "-I",
+            "in",
+            "decode",
+            "a.pb"
+        ]),
+    );
+    assert_eq!(
+        parse(&["prototext", "decode", "a.pb", "-O", "out"]),
+        parse(&["prototext", "-O", "out", "decode", "a.pb"]),
+    );
+}
+
+/// S6: every example of `prototext --help` parses.
+#[test]
+fn help_examples_parse() {
+    use clap::{CommandFactory as _, Parser as _};
+    // clap's own consistency checks, which release-like builds skip:
+    // global options clashing with a subcommand's.
+    prototext::Cli::command().debug_assert();
+    let help = prototext::Cli::command()
+        .get_after_help()
+        .expect("prototext's help has examples")
+        .to_string();
+    let examples = help
+        .replace("\\\n", " ")
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("prototext "))
+        .map(String::from)
+        .collect::<Vec<_>>();
+    assert_eq!(examples.len(), 5, "{help}");
+    for example in &examples {
+        let words: Vec<&str> = example.split_whitespace().collect();
+        if let Err(e) = prototext::Cli::try_parse_from(&words) {
+            panic!("{example}: {e}");
+        }
+    }
+}
+
+/// S3: without the scoring graph beside the descriptor, the message names
+/// the path looked for.
+#[test]
+fn missing_graph_names_its_path() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e-missing-graph");
+    std::fs::create_dir_all(&dir).unwrap();
+    // An empty FileDescriptorSet.
+    std::fs::write(dir.join("x.desc"), b"").unwrap();
+    std::fs::write(dir.join("a.pb"), [0x08u8, 0x01]).unwrap();
+    let out = prototext_cmd()
+        .current_dir(&dir)
+        .args(["list-schemas", "a.pb", "--descriptor-set", "x.desc"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("no x/hopcroft.rkyv"), "{stderr}");
+}

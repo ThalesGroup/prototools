@@ -294,3 +294,28 @@ fn inflate_origin_and_variants() {
     assert_eq!(std::fs::read(out_dir.join("pkg/a.pb")).unwrap(), clear);
     assert_eq!(std::fs::read(out_dir.join("pkg/a~2.pb")).unwrap(), other);
 }
+
+/// Spec 0540 S4: a reader gone (`protoscan … | head`) stops protoscan
+/// quietly, exit 0. Far more names than a pipe holds, the pipe's read end
+/// closed before protoscan writes.
+#[test]
+fn closed_stdout_exits_zero() {
+    let dir = scratch("closed-stdout");
+    let bin = dir.join("many.bin");
+    let mut data = Vec::new();
+    for i in 0..20_000 {
+        data.extend(fdp(&format!("closed/stdout/file_{i:05}.proto")));
+        data.push(0);
+    }
+    std::fs::write(&bin, data).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_protoscan"))
+        .arg(&bin)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("protoscan must run");
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}

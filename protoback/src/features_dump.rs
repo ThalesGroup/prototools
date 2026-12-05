@@ -42,7 +42,7 @@ pub fn print(run: &Run, name: &str) -> Result<(), String> {
         run,
         edition: f.edition(),
     };
-    print!("{}", dump_map(&dump.file(&f)));
+    prototools_complete::out!("{}", dump_map(&dump.file(&f)));
     Ok(())
 }
 

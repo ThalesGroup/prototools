@@ -78,3 +78,19 @@ fn nothing_written_nothing_reported() {
         assert!(!stderr.contains("protos:"), "{args:?}: {stderr}");
     }
 }
+
+/// Spec 0540 S1, S2: `--schema-db-out X.desc` with `X` a file fails before
+/// any work, naming `X/`, and writes no `X.desc`.
+#[test]
+fn schema_db_out_stub_is_a_file() {
+    let dir = setup("stub-is-a-file");
+    std::fs::write(dir.join("db"), "binary").unwrap();
+    let (status, stderr) = run(&dir, &["--no-proto-out", "--schema-db-out", "db.desc"]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(
+        stderr.contains("Error: db/: exists and is not a directory"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Building type graph"), "{stderr}");
+    assert!(!dir.join("db.desc").exists());
+}

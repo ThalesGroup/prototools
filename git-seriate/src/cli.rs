@@ -7,10 +7,13 @@
 //! end with its own and its own extra commands.
 
 use std::collections::{BTreeSet, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use prototools_complete::outln;
+use prototools_complete::stdout::Stdout;
 
 use crate::commands::{self, render};
 use crate::format::Source;
@@ -592,8 +595,7 @@ fn parse_phases(names: &[String]) -> Result<Option<Vec<seriation::Step>>, Error>
 /// --order-out`, `--highs-arrows-out`, `--highs-verdicts-out`).
 fn write_text(file: &Path, text: &str) -> Result<(), Error> {
     if file == Path::new("-") {
-        print!("{text}");
-        Ok(())
+        Stdout::lock().write_all(text.as_bytes()).map_err(Error::Io)
     } else {
         std::fs::write(file, text).map_err(|e| Error::Refused(format!("{}: {e}", file.display())))
     }
@@ -748,12 +750,7 @@ fn dispatch<E: Subcommand>(
                             &mut std::io::stderr(),
                         )?;
                     } else {
-                        render::added(
-                            &added,
-                            &shown,
-                            &mut std::io::stdout(),
-                            &mut std::io::stderr(),
-                        )?;
+                        render::added(&added, &shown, &mut Stdout::lock(), &mut std::io::stderr())?;
                     }
                 }
                 None => {
@@ -767,12 +764,7 @@ fn dispatch<E: Subcommand>(
                         },
                         Err(_) => return result.map(drop),
                     };
-                    render::add(
-                        outcome,
-                        &shown,
-                        &mut std::io::stdout(),
-                        &mut std::io::stderr(),
-                    )?;
+                    render::add(outcome, &shown, &mut Stdout::lock(), &mut std::io::stderr())?;
                     result?;
                 }
             }
@@ -799,7 +791,7 @@ fn dispatch<E: Subcommand>(
                     .transpose()?,
             };
             let outcome = commands::score(&repo, kit, &options)?;
-            render::score(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+            render::score(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
         }
         Command::Settle {
             into,
@@ -898,7 +890,7 @@ fn dispatch<E: Subcommand>(
                     write_text(file, &text(settled))?;
                 }
             }
-            render::settle(outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+            render::settle(outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
             result?;
         }
         Command::Forget {
@@ -909,7 +901,7 @@ fn dispatch<E: Subcommand>(
         } => {
             let options = commands::ForgetOptions { into, dry_run };
             let outcome = commands::forget(&repo, kit, &identities, &reason, &options)?;
-            render::forget(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+            render::forget(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
         }
         Command::Compact {
             into,
@@ -923,11 +915,11 @@ fn dispatch<E: Subcommand>(
                 dry_run,
             };
             let outcome = commands::compact(&repo, kit, parse_date(&cutoff)?, &options)?;
-            render::compact(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+            render::compact(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
         }
         Command::List { record_only } => {
             let rows = commands::list(&repo, kit, &commands::ListStoreOptions { record_only })?;
-            render::list(&rows, &mut std::io::stdout())?;
+            render::list(&rows, &mut Stdout::lock())?;
         }
         Command::Drop(args) => {
             eprintln!("warning: drop is now prune, which says what it does: use prune");
@@ -951,12 +943,12 @@ fn dispatch<E: Subcommand>(
             match commands::import(&repo, kit, &absolute, &commands::ImportOptions::default()) {
                 Ok(mut outcome) => {
                     shown(&mut outcome);
-                    render::import(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+                    render::import(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
                 }
                 Err(Error::MeetingRefused(mut r)) => {
                     if let commands::Refused::Import(o) = r.as_mut() {
                         shown(o);
-                        render::import(o, &mut std::io::stdout(), &mut std::io::stderr())?;
+                        render::import(o, &mut Stdout::lock(), &mut std::io::stderr())?;
                     }
                     return Err(Error::MeetingRefused(r));
                 }
@@ -983,7 +975,7 @@ fn dispatch<E: Subcommand>(
                     *dir = out.join(rest);
                 }
             }
-            render::roots(&outcome, &mut std::io::stdout(), &mut std::io::stderr())?;
+            render::roots(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
         }
         Command::Accept {
             reason,
@@ -998,7 +990,7 @@ fn dispatch<E: Subcommand>(
         } => {
             let moved = crate::layout::migrate_snapshots(&repo, dry_run, kit.legacy.as_deref())?;
             let verb = if dry_run { "would move" } else { "moved" };
-            println!(
+            outln!(
                 "{verb} {} snapshot(s) to {}",
                 moved.len(),
                 crate::layout::SNAPSHOTS
@@ -1006,10 +998,10 @@ fn dispatch<E: Subcommand>(
             if let Some(h) = history {
                 let done = history::migrate_history(&repo, &h, into.as_deref(), dry_run)?;
                 let verb = if dry_run { "would write" } else { "wrote" };
-                println!("{verb} history {h} as {}", done.branch);
+                outln!("{verb} history {h} as {}", done.branch);
                 match &done.kept {
-                    Some(kept) => println!("its former branch kept as {kept}"),
-                    None => println!("{h} left as it is"),
+                    Some(kept) => outln!("its former branch kept as {kept}"),
+                    None => outln!("{h} left as it is"),
                 }
             }
         }
@@ -1027,7 +1019,7 @@ fn lineage(repo: &gix::Repository, action: LineageAction, kit: &Kit) -> Result<(
         LineageAction::List { name } => {
             let list = commands::ListOptions { lineage: name };
             let rows = commands::lineage_list(repo, kit, &list)?;
-            return render::lineage_list(&rows, &mut std::io::stdout());
+            return render::lineage_list(&rows, &mut Stdout::lock());
         }
         LineageAction::Set {
             from: Some(file),
@@ -1082,7 +1074,7 @@ fn lineage(repo: &gix::Repository, action: LineageAction, kit: &Kit) -> Result<(
         }
     }
     let outcome = commands::lineage_set(repo, kit, &options)?;
-    render::lineage_set(&outcome, &mut std::io::stdout())
+    render::lineage_set(&outcome, &mut Stdout::lock())
 }
 
 /// A repository whose snapshots are still branches, as before spec 0499,
@@ -1111,7 +1103,7 @@ fn prune(repo: &gix::Repository, args: PruneArgs, kit: &Kit) -> Result<(), Error
         dry_run: args.dry_run,
     };
     let outcome = commands::prune(repo, kit, selection, &options)?;
-    render::prune(&outcome, &mut std::io::stdout())
+    render::prune(&outcome, &mut Stdout::lock())
 }
 
 /// The command's meetings with the histories (spec 0500), with the kit's
@@ -1232,10 +1224,10 @@ fn accept(
         let mut fields = line.split('\t');
         let identity = fields.next().unwrap_or("");
         let commit = fields.next().unwrap_or("");
-        println!("{verb} {identity} ({})", &commit[..commit.len().min(8)]);
+        outln!("{verb} {identity} ({})", &commit[..commit.len().min(8)]);
     }
     if !dry_run && !lines.is_empty() {
-        println!(
+        outln!(
             "recorded in {}; settle to re-canonicalize from them",
             crate::meet::ACCEPTED
         );

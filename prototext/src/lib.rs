@@ -103,6 +103,7 @@ pub struct Cli {
     #[arg(
         long = "descriptor-set",
         alias = "descriptor",
+        global = true,
         value_name = "DESCRIPTOR_SET_FILE",
         env = "PROTOTEXT_DESCRIPTOR_SET",
         add = ArgValueCompleter::new(complete_descriptor_path),
@@ -114,6 +115,7 @@ pub struct Cli {
     #[arg(
         short = 'o',
         long = "output",
+        global = true,
         value_name = "PATH",
         conflicts_with = "output_root",
         add = ArgValueCompleter::new(complete_any_path),
@@ -125,6 +127,7 @@ pub struct Cli {
     #[arg(
         short = 'O',
         long = "output-root",
+        global = true,
         value_name = "DIR",
         conflicts_with_all = ["output"],
         add = ArgValueCompleter::new(complete_dir_path),
@@ -137,6 +140,7 @@ pub struct Cli {
     #[arg(
         short = 'I',
         long = "input-root",
+        global = true,
         value_name = "DIR",
         add = ArgValueCompleter::new(complete_dir_path),
     )]
@@ -144,7 +148,7 @@ pub struct Cli {
 
     // ── Other ─────────────────────────────────────────────────────────────────
     /// Suppress warnings on stderr (errors are always printed).
-    #[arg(short = 'q', long = "quiet")]
+    #[arg(short = 'q', long = "quiet", global = true)]
     pub quiet: bool,
 
     // ── Subcommand ────────────────────────────────────────────────────────────

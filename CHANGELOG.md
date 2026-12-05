@@ -50,6 +50,21 @@ user of `main`:
   different versions`; `PhaseReport::version_pairs` and
   `Scores::version_pairs` give N as data (spec 0539 S5). No other line
   moves.
+- All CLIs (prototext, protoscan, protoback, protolens, git-seriate,
+  git-seriate-fdp): a closed stdout (`… | head`) ends the run quietly
+  with exit 0, where they printed `writing stdout: Broken pipe` and
+  exited 1, or panicked (spec 0540 S4). Every write to stdout goes
+  through `prototools_complete::stdout::Stdout` and its `out!`/`outln!`.
+- prototext: `--descriptor-set`, `-o/--output`, `-O/--output-root`,
+  `-I/--input-root` and `-q/--quiet` are accepted after the subcommand
+  too (spec 0540 S5): the help's `prototext encode foo.txtpb -o foo.pb`
+  now works. protolens: every top-level option but `--load-overrides`,
+  likewise.
+- protoback `--schema-db-out X.desc`: the stub directory `X/` is made
+  before any work, and a failure names it (`X/: exists and is not a
+  directory`); the database is written graph, index, then `X.desc` last,
+  each failure naming its file (spec 0540 S1, S2). prototext names the
+  graph it looked for (`no X/hopcroft.rkyv`) (S3).
 
 ### Changed, needing action
 

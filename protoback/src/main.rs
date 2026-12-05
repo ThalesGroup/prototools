@@ -486,6 +486,9 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
     if let Err(e) = stub_check(&cli, out_repo.as_deref()) {
         return usage(&e);
     }
+    if let Err(e) = make_stub_dir(&cli) {
+        return failed(&format!("Error: {e}"), |m| eprintln!("{m}"));
+    }
     // reproto's `--hide` check: `desc:` patterns only, normalised as
     // seeds and prunes are. show.py then matches them against bare FQDNs
     // (spec 0430 S8).
@@ -1004,6 +1007,27 @@ fn stub_check(cli: &Cli, proto_out: Option<&Path>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Spec 0540 S1: `--schema-db-out`'s parent and stub directory, made
+/// before any work, so that a stub that cannot be made fails the run
+/// before anything is written, naming its path.
+fn make_stub_dir(cli: &Cli) -> Result<(), String> {
+    let Some(db) = cli
+        .build_schema_db
+        .as_ref()
+        .or(cli.build_schema_db_deprecated.as_ref())
+    else {
+        return Ok(());
+    };
+    let stub = db.with_extension("");
+    if stub.exists() && !stub.is_dir() {
+        return Err(format!(
+            "{}/: exists and is not a directory",
+            stub.display()
+        ));
+    }
+    std::fs::create_dir_all(&stub).map_err(|e| format!("{}/: {e}", stub.display()))
 }
 
 /// Python's `Path.resolve()` (non-strict): absolute, the longest existing

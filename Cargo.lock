@@ -1390,6 +1390,7 @@ dependencies = [
  "prototext-core",
  "prototext-graph",
  "prototext-upb",
+ "prototools-complete",
  "serde_json",
  "serde_yaml",
  "seriation",

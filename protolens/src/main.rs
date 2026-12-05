@@ -53,6 +53,7 @@ struct Cli {
     /// (spec 0090), so a single `PROTOTEXT_DESCRIPTOR_SET` covers the
     /// whole toolset.
     #[arg(
+        global = true,
         long = "descriptor-set",
         env = complete::DESCRIPTOR_SET_ENV,
         add = ArgValueCompleter::new(complete::complete_any_path),
@@ -70,6 +71,7 @@ struct Cli {
     /// optional — `v` reports a message rather than failing at startup
     /// when no root is found either way.
     #[arg(
+        global = true,
         long = "proto-root",
         short = 'I',
         env = "PROTOTEXT_PROTO_ROOT",
@@ -82,6 +84,7 @@ struct Cli {
     /// it); if inference is unavailable or inconclusive, the blob is
     /// rendered with no known type.
     #[arg(
+        global = true,
         short = 't',
         long = "type",
         conflicts_with = "raw",
@@ -96,11 +99,11 @@ struct Cli {
     /// in; it is also the way to look at a blob whose inferred type is
     /// wrong. A type can still be chosen interactively afterwards, via
     /// the override pane.
-    #[arg(long = "raw")]
+    #[arg(global = true, long = "raw")]
     raw: bool,
 
     /// Number of spaces per nesting level in the rendered text.
-    #[arg(long = "indent", default_value_t = 2)]
+    #[arg(global = true, long = "indent", default_value_t = 2)]
     indent: usize,
 
     /// The lowest score an inferred root type may have and still be used
@@ -111,6 +114,7 @@ struct Cli {
     /// more than it explains them. Ignored with --type and --raw. Shares
     /// its env var with `prototext`.
     #[arg(
+        global = true,
         long = "min-score",
         value_name = "N",
         default_value = "0",
@@ -132,6 +136,7 @@ struct Cli {
     /// Defaults to every available CPU; `1` restores the single-threaded
     /// sweep.
     #[arg(
+        global = true,
         long = "jobs",
         short = 'j',
         default_value_t = sweep::available_cpus() as u64,
@@ -142,7 +147,7 @@ struct Cli {
     /// Syntax-highlighting color palette (spec 0116 §9). `system` probes
     /// the terminal's actual background once at startup and resolves to
     /// `dark` or `light`.
-    #[arg(long = "theme", value_enum, default_value = "system")]
+    #[arg(global = true, long = "theme", value_enum, default_value = "system")]
     theme: theme::ThemeKind,
 
     /// Maximum number of interior bytes of a live-preview override
@@ -154,6 +159,7 @@ struct Cli {
     /// A *confirmed* override is always rendered completely, regardless
     /// of this value.
     #[arg(
+        global = true,
         long = "override-preview-byte-budget",
         default_value_t = tui::App::OVERRIDE_PREVIEW_BYTE_BUDGET_DEFAULT,
     )]
@@ -177,7 +183,7 @@ struct Cli {
     /// A file whose first 13 bytes are `#@ prototext:` is normally
     /// decoded from the textual form instead. This says not to, for the
     /// rare binary blob that happens to begin with those bytes.
-    #[arg(long = "assume-binary")]
+    #[arg(global = true, long = "assume-binary")]
     assume_binary: bool,
 
     /// Read the blob into memory instead of mapping it (spec 0216 S29).
@@ -192,7 +198,7 @@ struct Cli {
     /// Mapping is declined by itself for a small blob and for anything
     /// that is not a regular file, so this is only needed for the case
     /// the size test cannot see.
-    #[arg(long = "eager-read")]
+    #[arg(global = true, long = "eager-read")]
     eager_read: bool,
 
     /// Guided walk through the blob to load (spec 0271). A missing or
@@ -201,26 +207,27 @@ struct Cli {
     /// With no `--script`, the blob path with its extension replaced by
     /// `.script` is loaded if it exists.
     #[arg(
+        global = true,
         long = "script",
         add = ArgValueCompleter::new(complete::complete_any_path),
     )]
     script: Option<PathBuf>,
 
     /// Do not look for a script beside the blob (spec 0271 S1).
-    #[arg(long = "no-script", conflicts_with = "script")]
+    #[arg(global = true, long = "no-script", conflicts_with = "script")]
     no_script: bool,
 
     /// Do not charge records whose packing contradicts the schema's
     /// declaration (spec 0371). By default such a record scores net zero,
     /// which is right when blobs and schemas come from the same build; turn
     /// it off for a corpus whose writers ignore the declaration.
-    #[arg(long = "no-packing-penalty")]
+    #[arg(global = true, long = "no-packing-penalty")]
     no_packing_penalty: bool,
 
     /// Rows for the script pane, overriding its computed height: the
     /// script's tallest step, at most a third of the terminal (spec 0400
     /// S1).
-    #[arg(long = "script-height", value_parser = clap::value_parser!(u16).range(1..))]
+    #[arg(global = true, long = "script-height", value_parser = clap::value_parser!(u16).range(1..))]
     script_height: Option<u16>,
 
     /// Binary protobuf to decode.
@@ -432,11 +439,11 @@ fn size_suffix(p: &Path) -> String {
 /// The flush is the point: Rust's runtime flushes stdout at exit but
 /// discards the error, so without this an export into a full disk writes
 /// a truncated stream and still exits `0` — and the exit code is the only
-/// signal a script piping protolens into a build receives.
+/// signal a script piping protolens into a build receives. A reader gone
+/// (`… | head`) ends the process quietly, exit 0 (spec 0540 S4).
 fn write_stdout(bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
+    let mut out = prototools_complete::stdout::Stdout::lock();
     out.write_all(bytes)?;
     out.flush()
 }
@@ -972,6 +979,13 @@ fn write_output(bytes: &[u8], output: Option<&Path>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// clap's own consistency checks, which release-like builds skip: a
+    /// global option clashing with a subcommand's (spec 0540 S5).
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
 
     #[test]
     fn resolve_proto_root_keeps_an_explicit_value_regardless_of_the_fallback_dir() {

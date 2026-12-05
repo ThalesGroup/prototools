@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Spec 0406: bash completion from the raw command line.
+//! Plumbing shared by the prototools CLIs: [`stdout`] (spec 0540), and
+//! bash completion from the raw command line (spec 0406), below.
 //!
 //! clap_complete's own bash script hands the binary `COMP_WORDS`, which bash
 //! has already split at `COMP_WORDBREAKS` (`=`, `:` and others): the engine
@@ -16,6 +17,7 @@
 //! unchanged.
 
 pub mod args;
+pub mod stdout;
 
 use std::borrow::Cow;
 use std::ffi::OsString;

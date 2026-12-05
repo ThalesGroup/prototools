@@ -23,6 +23,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use fdp_scan::{InflateLimits, Origin, ScanOptions, Visit};
 use prototext_upb::descriptor::{Encode, FileDescriptorProto};
+use prototools_complete::stdout::Stdout;
 
 /// Find the protobuf descriptors embedded in a binary.
 ///
@@ -119,7 +120,7 @@ fn is_deprecated_proto_out(arg: &OsStr) -> bool {
 /// Prints each descriptor's name and writes it as `--proto-out` asks.
 fn scan(data: &[u8], cli: &Cli) -> Result<(), String> {
     let mut out = Out {
-        stdout: std::io::stdout().lock(),
+        stdout: Stdout::lock(),
         dir: cli.proto_out.as_deref(),
         origin: cli.origin,
         written: HashMap::new(),
@@ -165,7 +166,7 @@ fn scan(data: &[u8], cli: &Cli) -> Result<(), String> {
 
 /// Where descriptors go.
 struct Out<'a> {
-    stdout: std::io::StdoutLock<'a>,
+    stdout: Stdout,
     dir: Option<&'a Path>,
     origin: bool,
     /// Per path written under `dir`, the bytes of each variant, in order:

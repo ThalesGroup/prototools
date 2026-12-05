@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use prototools_complete::outln;
+use prototools_complete::stdout::Stdout;
 use serde::Serialize;
 
 use prototext_core::schema::{Kind, LoadReport, Message, Pool};
@@ -45,6 +47,26 @@ pub struct DescriptorContext {
     /// The files of an eagerly loaded set that could not be loaded (spec
     /// 0415 S3); `run` warns about each.
     pub report: LoadReport,
+}
+
+/// The scoring graph beside a descriptor `X.desc`: `X/hopcroft.rkyv`.
+pub fn graph_path(descriptor: &Path) -> PathBuf {
+    descriptor.with_extension("").join("hopcroft.rkyv")
+}
+
+/// Why a command needing the scoring graph has none (spec 0540 S3): the
+/// path looked for, when there is a descriptor.
+fn no_graph(command: &str, descriptor: Option<&Path>) -> String {
+    match descriptor {
+        Some(p) => format!(
+            "{command} requires a DB-backed descriptor: no {}",
+            graph_path(p).display()
+        ),
+        None => format!(
+            "{command} requires --descriptor-set with a sibling hopcroft.rkyv, \
+             or a wkt-db-enabled build"
+        ),
+    }
 }
 
 impl DescriptorContext {
@@ -86,9 +108,8 @@ impl DescriptorContext {
                 })
             }
             Some(p) => {
-                let stem = p.with_extension("");
-                let rkyv_path = stem.join("hopcroft.rkyv");
-                let index_path = stem.join("index.rkyv");
+                let rkyv_path = graph_path(p);
+                let index_path = p.with_extension("").join("index.rkyv");
 
                 let graph =
                     if rkyv_path.exists() {
@@ -376,7 +397,7 @@ pub fn write_output(data: &[u8], explicit_output: Option<&Path>) -> Result<(), S
         }
         std::fs::write(path, data).map_err(|e| format!("writing '{}': {}", path.display(), e))
     } else {
-        io::stdout()
+        Stdout::lock()
             .write_all(data)
             .map_err(|e| format!("writing stdout: {}", e))
     }
@@ -507,15 +528,7 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
 
             let auto_infer = r#type.is_none() && !raw;
             if auto_infer && desc_ctx.graph.is_none() {
-                return Err(if cli.descriptor.is_some() {
-                    "decode auto-inference requires a DB-backed descriptor \
-                     (no hopcroft.rkyv found alongside the descriptor file)"
-                        .into()
-                } else {
-                    "decode auto-inference requires --descriptor-set with a sibling \
-                     hopcroft.rkyv, or a wkt-db-enabled build"
-                        .into()
-                });
+                return Err(no_graph("decode auto-inference", cli.descriptor.as_deref()));
             }
 
             run_decode(
@@ -567,15 +580,10 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             no_packing_penalty,
             paths,
         } => {
-            let graph = desc_ctx.graph.as_ref().ok_or_else(|| {
-                if cli.descriptor.is_some() {
-                    "list-schemas requires a DB-backed descriptor \
-                     (no hopcroft.rkyv found alongside the descriptor file)"
-                } else {
-                    "list-schemas requires --descriptor-set with a sibling hopcroft.rkyv, \
-                     or a wkt-db-enabled build"
-                }
-            })?;
+            let graph = desc_ctx
+                .graph
+                .as_ref()
+                .ok_or_else(|| no_graph("list-schemas", cli.descriptor.as_deref()))?;
             let scoring_opts = ScoringOpts {
                 expand_any: !no_expand_any,
                 packing_penalty: !no_packing_penalty,
@@ -602,15 +610,10 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             no_packing_penalty,
             paths,
         } => {
-            let graph = desc_ctx.graph.as_ref().ok_or_else(|| {
-                if cli.descriptor.is_some() {
-                    "score requires a DB-backed descriptor \
-                     (no hopcroft.rkyv found alongside the descriptor file)"
-                } else {
-                    "score requires --descriptor-set with a sibling hopcroft.rkyv, \
-                     or a wkt-db-enabled build"
-                }
-            })?;
+            let graph = desc_ctx
+                .graph
+                .as_ref()
+                .ok_or_else(|| no_graph("score", cli.descriptor.as_deref()))?;
             let scoring_opts = ScoringOpts {
                 expand_any: !no_expand_any,
                 packing_penalty: !no_packing_penalty,
@@ -1129,7 +1132,7 @@ fn run_list_schemas(
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    let mut out = io::stdout();
+    let mut out = Stdout::lock();
 
     // Called rather than closed over: the result borrows its argument in the
     // pass-through case, and a closure's return type cannot name the lifetime
@@ -1286,7 +1289,7 @@ fn run_score(
     }
 
     let yaml = serde_yaml::to_string(&entries).map_err(|e| format!("serializing YAML: {}", e))?;
-    io::stdout()
+    Stdout::lock()
         .write_all(yaml.as_bytes())
         .map_err(|e| format!("writing stdout: {}", e))
 }
@@ -1378,7 +1381,7 @@ fn run_is_canonical(
             }
         };
         let report = FileReport::from_annotated("<stdin>".into(), &annotated);
-        println!("{}", report.render());
+        outln!("{}", report.render());
         any_anomalous = report.anomalous();
     } else {
         // Expand directly (not via expand_all_paths, which exits 1): an
@@ -1410,7 +1413,7 @@ fn run_is_canonical(
                 }
             };
             let report = FileReport::from_annotated(path, &annotated);
-            println!("{}", report.render());
+            outln!("{}", report.render());
             any_anomalous |= report.anomalous();
         }
     }

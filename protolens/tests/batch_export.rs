@@ -251,6 +251,37 @@ fn export_root_produces_the_expected_prototext() {
     );
 }
 
+/// Spec 0540 S5: the top-level options are accepted after the
+/// subcommand too, with the same result as before it.
+#[test]
+fn options_after_the_subcommand() {
+    let (descriptor, blob) = outer_inner_fixture();
+    let before = run(&[
+        "--descriptor-set",
+        descriptor.path(),
+        "--type",
+        "test.Outer",
+        blob.path(),
+        "export",
+        "/",
+    ]);
+    let after = run(&[
+        blob.path(),
+        "export",
+        "/",
+        "--descriptor-set",
+        descriptor.path(),
+        "--type",
+        "test.Outer",
+    ]);
+    assert!(
+        after.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+    assert_eq!(after.stdout, before.stdout);
+}
+
 // ── Item 3: `--load-overrides` alongside a MessageSet auto-override ──────
 
 #[test]
