@@ -37,8 +37,20 @@ user of `main`:
   filter crates, `imara-diff`, `miniz_oxide`, `xattr`, …). No tool's
   behavior changes.
 
+### Changed, needing action
+
+- git-seriate: a bare `prune` (or `drop`) is refused, deleting nothing
+  (spec 0538): say `--glob PATTERN`, or `--all` for what a bare `prune`
+  deleted, every snapshot of the store, held by a history or not. A script
+  running a bare `prune` must add `--all`.
+
 ### Added
 
+- git-seriate: `prune --dry-run` lists what would be deleted (spec 0538);
+  `prune` marks each snapshot no history holds (`held by no history`: it
+  cannot be rebuilt) and counts them; its help says what it selects. In
+  the library, `PruneOptions::dry_run`, and `PruneOutcome::deleted` is
+  rows, `PrunedRow { identity, held }`.
 - git-seriate: `score`, `list`, `forget`, `prune`, `compact`, `add` and
   `import` as library functions too (spec 0537), in 0536's shape. What a
   destructive command requires is a parameter (`prune`'s `Prune::All` or

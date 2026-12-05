@@ -630,19 +630,39 @@ pub enum Prune {
 pub struct PruneOptions {
     /// The record-only snapshots instead.
     pub record_only: bool,
+    /// Delete nothing: the outcome lists what would be (spec 0538 S2).
+    pub dry_run: bool,
 }
 
-/// What `prune` deleted.
+/// One snapshot deleted, or that would be (spec 0538 S3).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrunedRow {
+    pub identity: String,
+    /// Whether a history holds it: if not, it cannot be rebuilt.
+    pub held: bool,
+}
+
+/// What `prune` deleted, or would with `dry_run`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PruneOutcome {
-    pub deleted: Vec<String>,
+    pub deleted: Vec<PrunedRow>,
     /// Of those, how many had a raw form their history doesn't hold (spec
     /// 0500 S5): it rebuilds them as it holds them.
     pub raw_forms_lost: usize,
+    pub dry_run: bool,
 }
 
-/// `prune` (0537 S2): no dry run, no backup set, as today.
+impl PruneOutcome {
+    /// How many no history holds: lost for good.
+    pub fn held_by_none(&self) -> usize {
+        self.deleted.iter().filter(|r| !r.held).count()
+    }
+}
+
+/// `prune` (0537 S2, 0538): no backup set, as today; with `dry_run`,
+/// nothing deleted.
 pub fn prune(
     repo: &gix::Repository,
     kit: &Kit,
@@ -655,16 +675,25 @@ pub fn prune(
         Prune::All => None,
         Prune::Glob(g) => Some(g.as_str()),
     };
+    let selected = crate::store::to_prune(repo, glob, options.record_only, legacy)?;
     // Raw forms are lost by design (spec 0500 S5): said, not refused.
-    let raw_forms_lost = crate::meet::raw_forms_lost(
-        repo,
-        &crate::store::to_prune(repo, glob, options.record_only, legacy)?,
-        legacy,
-    )?;
-    let deleted = crate::store::prune(repo, glob, options.record_only, legacy)?;
+    let raw_forms_lost = crate::meet::raw_forms_lost(repo, &selected, legacy)?;
+    let held = crate::meet::held_identities(repo, legacy)?;
+    let identities = if options.dry_run {
+        selected.into_iter().map(|l| l.identity).collect()
+    } else {
+        crate::store::prune(repo, glob, options.record_only, legacy)?
+    };
     Ok(PruneOutcome {
-        deleted,
+        deleted: identities
+            .into_iter()
+            .map(|identity| PrunedRow {
+                held: held.contains(&identity),
+                identity,
+            })
+            .collect(),
         raw_forms_lost,
+        dry_run: options.dry_run,
     })
 }
 

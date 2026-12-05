@@ -247,19 +247,46 @@ pub fn forget(o: &ForgetOutcome, out: &mut dyn Write, err: &mut dyn Write) -> Re
     Ok(())
 }
 
-/// `prune`'s lines.
+/// `prune`'s lines (spec 0538 S2, S3): each snapshot, marked when no
+/// history holds it; the raw forms lost; how many are lost for good.
 pub fn prune(o: &PruneOutcome, out: &mut dyn Write) -> Result<(), Error> {
-    for identity in &o.deleted {
-        writeln!(out, "deleted {identity}")?;
+    let verb = if o.dry_run { "would delete" } else { "deleted" };
+    for r in &o.deleted {
+        let mark = if r.held { "" } else { ", held by no history" };
+        writeln!(out, "{verb} {}{mark}", r.identity)?;
     }
+    let n = o.deleted.len();
     if o.raw_forms_lost > 0 {
-        writeln!(
-            out,
-            "{} of the {} snapshot(s) deleted had a raw form their history doesn't hold: it \
-             rebuilds them as it holds them",
-            o.raw_forms_lost,
-            o.deleted.len()
-        )?;
+        if o.dry_run {
+            writeln!(
+                out,
+                "{} of the {n} snapshot(s) to delete have a raw form their history doesn't hold: \
+                 it would rebuild them as it holds them",
+                o.raw_forms_lost
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{} of the {n} snapshot(s) deleted had a raw form their history doesn't hold: it \
+                 rebuilds them as it holds them",
+                o.raw_forms_lost
+            )?;
+        }
+    }
+    let none = o.held_by_none();
+    if none > 0 {
+        if o.dry_run {
+            writeln!(
+                out,
+                "{none} of the {n} snapshot(s) are held by no history and cannot be rebuilt"
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{none} of the {n} snapshot(s) deleted were held by no history: they cannot be \
+                 rebuilt"
+            )?;
+        }
     }
     Ok(())
 }

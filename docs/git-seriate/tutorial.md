@@ -273,15 +273,21 @@ Once settled, a snapshot lives in the history: `settle` can rebuild it
 from its history commit when it needs it. So the store's copies can go:
 
 ```console
-$ git seriate prune
+$ git seriate prune --all --dry-run
+would delete rack-c
+would delete rack-d
+$ git seriate prune --all
 deleted rack-c
 deleted rack-d
 ```
 
-`prune --glob 'rack-*'` deletes only those matching. Pruning removes no
-snapshot: the history still holds them, in canonical form; it says how
-many raw forms it loses, which the history can't give back. (`prune` was
-once called `drop`, which still works, and warns.)
+`prune` deletes nothing unless told what: `--glob 'rack-*'` deletes only
+those matching, `--all` every snapshot of the store; `--dry-run` lists
+them first. Here pruning removes no snapshot: the history still holds
+them, in canonical form; it says how many raw forms it loses, which the
+history can't give back. A snapshot no history holds yet, extracted but
+not settled, would be marked `held by no history`: pruned, it is lost.
+(`prune` was once called `drop`, which still works, and warns.)
 
 When an original comes back, imported or extracted again, git-seriate
 meets it with the history: the history's own snapshot is taken, and

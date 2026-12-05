@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{self, render};
 use crate::format::Source;
@@ -298,26 +298,15 @@ enum Command<E: Subcommand> {
         #[arg(required = true)]
         identities: Vec<String>,
     },
-    /// Delete snapshots the history holds: it rebuilds one when it needs
-    /// it. (Formerly `drop`.)
-    Prune {
-        /// Only the snapshots matching this glob.
-        #[arg(long)]
-        glob: Option<String>,
-        /// The record-only ones instead.
-        #[arg(long)]
-        record_only: bool,
-    },
+    /// Delete snapshots from the store: those matching --glob, or every
+    /// one with --all, held by a history or not. A history rebuilds the
+    /// snapshots it holds, without the raw forms it doesn't hold (spec
+    /// 0500 S5); those held by none are lost. --dry-run lists them first.
+    /// (Formerly `drop`.)
+    Prune(PruneArgs),
     /// `prune`, under its former name: warns, then prunes.
     #[command(hide = true)]
-    Drop {
-        /// Only the snapshots matching this glob.
-        #[arg(long)]
-        glob: Option<String>,
-        /// The record-only ones instead.
-        #[arg(long)]
-        record_only: bool,
-    },
+    Drop(PruneArgs),
     /// Copy the snapshots of other repositories, of either layout.
     Import {
         /// The repositories to copy them from.
@@ -376,6 +365,23 @@ enum Command<E: Subcommand> {
         /// A history of before spec 0499, a branch.
         history: Option<String>,
     },
+}
+
+/// `prune`'s and `drop`'s arguments (spec 0538): a selection required.
+#[derive(Args)]
+struct PruneArgs {
+    /// The snapshots matching this glob.
+    #[arg(long, conflicts_with = "all")]
+    glob: Option<String>,
+    /// Every snapshot of the store, held by a history or not.
+    #[arg(long)]
+    all: bool,
+    /// The record-only ones instead.
+    #[arg(long)]
+    record_only: bool,
+    /// List what would be deleted, and delete nothing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Subcommand)]
@@ -923,11 +929,11 @@ fn dispatch<E: Subcommand>(
             let rows = commands::list(&repo, kit, &commands::ListStoreOptions { record_only })?;
             render::list(&rows, &mut std::io::stdout())?;
         }
-        Command::Drop { glob, record_only } => {
+        Command::Drop(args) => {
             eprintln!("warning: drop is now prune, which says what it does: use prune");
-            prune(&repo, glob, record_only, kit)?;
+            prune(&repo, args, kit)?;
         }
-        Command::Prune { glob, record_only } => prune(&repo, glob, record_only, kit)?,
+        Command::Prune(args) => prune(&repo, args, kit)?,
         Command::Import { repos } => {
             // The function takes absolute paths (spec 0537 S3); each is
             // printed as given, as always.
@@ -1086,24 +1092,25 @@ pub fn refuse_former_layout(repo: &gix::Repository, kit: &Kit) -> Result<(), Err
     store::refuse_former_layout(repo, kit.legacy.as_deref())
 }
 
-/// `prune` and `drop`, through the library's function (spec 0537 S2): no
-/// glob is `Prune::All`, spelled out there.
-fn prune(
-    repo: &gix::Repository,
-    glob: Option<String>,
-    record_only: bool,
-    kit: &Kit,
-) -> Result<(), Error> {
-    let selection = match glob {
-        Some(g) => commands::Prune::Glob(g),
-        None => commands::Prune::All,
+/// `prune` and `drop`, through the library's function: a selection
+/// required (spec 0538 S1), `--all` being `Prune::All` (spec 0537 S2).
+fn prune(repo: &gix::Repository, args: PruneArgs, kit: &Kit) -> Result<(), Error> {
+    let selection =
+        match (args.glob, args.all) {
+            (Some(g), _) => commands::Prune::Glob(g),
+            (None, true) => commands::Prune::All,
+            (None, false) => return Err(Error::Refused(
+                "prune: say what to delete: --glob PATTERN, or --all for every snapshot of the \
+                 store (held by a history or not; those held by none cannot be rebuilt). \
+                 --dry-run lists them first."
+                    .into(),
+            )),
+        };
+    let options = commands::PruneOptions {
+        record_only: args.record_only,
+        dry_run: args.dry_run,
     };
-    let outcome = commands::prune(
-        repo,
-        kit,
-        selection,
-        &commands::PruneOptions { record_only },
-    )?;
+    let outcome = commands::prune(repo, kit, selection, &options)?;
     render::prune(&outcome, &mut std::io::stdout())
 }
 
@@ -1460,10 +1467,11 @@ mod tests {
             record_only,
             commands::ListStoreOptions::default().record_only
         );
-        let Command::Prune { record_only, .. } = parse(&["prune", "--glob", "x"]) else {
+        let Command::Prune(args) = parse(&["prune", "--glob", "x"]) else {
             panic!("not prune")
         };
-        assert_eq!(record_only, commands::PruneOptions::default().record_only);
+        let d = commands::PruneOptions::default();
+        assert_eq!((args.record_only, args.dry_run), (d.record_only, d.dry_run));
         let Command::Forget { into, dry_run, .. } = parse(&["forget", "--reason", "r", "s0"])
         else {
             panic!("not forget")

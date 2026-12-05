@@ -241,5 +241,7 @@ refusal (`add`, `import`), `prune`'s lost raw forms, `add`'s archive.
   `.git/HEAD` printed `warning: .git/HEAD: refused (invalid: The .git name
   may never be used)` and added the rest; it still does.
 - No change to the command line's behavior.
-- N4 decided since (2026-12-05): a bare `prune` to be refused, a glob or
-  `--all` required, with a dry run and the help corrected: its own spec.
+- N4 decided since (2026-12-05) and done by spec 0538: a bare `prune`
+  refused, `--glob` or `--all` required, a dry run, each snapshot no
+  history holds marked; `PruneOutcome::deleted` became rows
+  (`PrunedRow`).

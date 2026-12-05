@@ -303,11 +303,20 @@ fn drop_and_record_only_branches() {
     assert_eq!(out, "r/1\n");
     let (ok, out, _) = git_seriate(&repo_path, &["drop", "--glob", "a/*"]);
     assert!(ok);
-    assert_eq!(out, "deleted a/1\ndeleted a/2\n");
+    // No history holds them: marked, and counted (spec 0538 S3).
+    assert_eq!(
+        out,
+        "deleted a/1, held by no history\ndeleted a/2, held by no history\n\
+         2 of the 2 snapshot(s) deleted were held by no history: they cannot be rebuilt\n"
+    );
     let (_, out, _) = git_seriate(&repo_path, &["list"]);
     assert_eq!(out, "b/1\n", "the record-only branch is not a snapshot's");
-    let (_, out, _) = git_seriate(&repo_path, &["drop", "--record-only"]);
-    assert_eq!(out, "deleted r/1\n");
+    let (_, out, _) = git_seriate(&repo_path, &["drop", "--record-only", "--all"]);
+    assert_eq!(
+        out,
+        "deleted r/1, held by no history\n\
+         1 of the 1 snapshot(s) deleted were held by no history: they cannot be rebuilt\n"
+    );
 }
 
 #[test]

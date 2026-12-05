@@ -227,7 +227,7 @@ fn a_snapshot_known_only_to_a_history_may_be_stated() {
     let repo = repo(tmp.path());
     let (ok, _, err) = git_seriate(&repo, &["settle", "--into", "main"]);
     assert!(ok, "{err}");
-    let (ok, _, err) = git_seriate(&repo, &["prune"]);
+    let (ok, _, err) = git_seriate(&repo, &["prune", "--all"]);
     assert!(ok, "{err}");
     assert_eq!(git(&repo, &["for-each-ref", "refs/seriate/snapshots/"]), "");
     let (ok, out, err) = git_seriate(&repo, &["lineage", "set", "bundler", "s1"]);

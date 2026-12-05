@@ -469,6 +469,14 @@ fn history_blobs(repo: &gix::Repository, h: &Held) -> Result<Vec<(String, Object
     Ok(out)
 }
 
+/// The identities of the snapshots some history holds (spec 0538 S3).
+pub(crate) fn held_identities(
+    repo: &gix::Repository,
+    legacy: Option<&dyn LegacyReader>,
+) -> Result<std::collections::HashSet<String>, Error> {
+    Ok(held(repo, legacy)?.into_keys().collect())
+}
+
 /// Every snapshot commit of every history's lineages, by identity.
 fn held(
     repo: &gix::Repository,

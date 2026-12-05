@@ -106,6 +106,11 @@ fn copy(from: &Path, to: &Path) -> PathBuf {
     to.to_path_buf()
 }
 
+/// The identities of `prune`'s rows.
+fn names(rows: &[commands::PrunedRow]) -> Vec<&str> {
+    rows.iter().map(|r| r.identity.as_str()).collect()
+}
+
 fn rendered(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>)) -> (String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     f(&mut out, &mut err);
@@ -229,7 +234,7 @@ fn renderers_give_the_binary_s_text() {
     assert_eq!(ours, ok(&path, &["prune", "--glob", "s1"]));
     let outcome = commands::prune(&o2, &kit, Prune::All, &PruneOptions::default()).unwrap();
     let ours = rendered(|a, _| render::prune(&outcome, a).unwrap());
-    assert_eq!(ours, ok(&path, &["prune"]));
+    assert_eq!(ours, ok(&path, &["prune", "--all"]));
 
     // add, to the store and to an archive.
     let dir = dir_with(tmp.path(), "new", &[("b.txt", "b\n")]);
@@ -310,10 +315,10 @@ fn the_destructive_three_need_their_selection() {
             .collect::<Vec<_>>()
     };
     let o = commands::prune(&r, &kit, Prune::Glob("s1".into()), &PruneOptions::default()).unwrap();
-    assert_eq!(o.deleted, ["s1"]);
+    assert_eq!(names(&o.deleted), ["s1"]);
     assert_eq!(listed(), ["s0", "s2"]);
     let o = commands::prune(&r, &kit, Prune::All, &PruneOptions::default()).unwrap();
-    assert_eq!(o.deleted, ["s0", "s2"]);
+    assert_eq!(names(&o.deleted), ["s0", "s2"]);
     assert!(listed().is_empty());
 }
 
