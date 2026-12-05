@@ -68,6 +68,15 @@ user of `main`:
 
 ### Changed, needing action
 
+- git-seriate-fdp `advise` (spec 0541): `fixups.yaml` never moves a file
+  into one it prunes. Groups are decided newest first, backward moves
+  after forward ones; a forward move into a file then moved backward
+  goes on to that file's older holder, saying so. Equally new files with
+  the same definitions are no longer a tie: the shortest path is kept,
+  the others move onto it (section "Identical files under several
+  paths"). `--report` reads W3 and puts it under its tie. Run `advise
+  --out` again: `--check` reports the fixups stale.
+
 - git-seriate: a bare `prune` (or `drop`) is refused, deleting nothing
   (spec 0538): say `--glob PATTERN`, or `--all` for what a bare `prune`
   deleted, every snapshot of the store, held by a history or not. A script

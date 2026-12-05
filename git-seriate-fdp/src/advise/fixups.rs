@@ -56,7 +56,7 @@ const PRUNE_SECTIONS: [(Kind, &str, &str); 3] = [
     ),
 ];
 
-const MOVE_SECTIONS: [(Kind, &str, &str); 2] = [
+const MOVE_SECTIONS: [(Kind, &str, &str); 3] = [
     (
         Kind::Moves,
         "Moved or renamed files (forward)",
@@ -70,6 +70,12 @@ const MOVE_SECTIONS: [(Kind, &str, &str); 2] = [
         "A newer file holds part of an older one, identically, and nothing of its own. The \
          older file holds symbols nothing else defines, so it stays; the newer one goes, and \
          its importers import the older one. Nothing is lost.",
+    ),
+    (
+        Kind::Duplicates,
+        "Identical files under several paths",
+        "Equally new files with the same definitions under different paths: one is kept, the \
+         shortest path; the others go, and their importers import it. Nothing is lost.",
     ),
 ];
 

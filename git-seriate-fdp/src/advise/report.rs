@@ -15,8 +15,8 @@ use super::Source;
 
 /// The codes read back: a file refused (W19, W6), a type no file defines
 /// (W4), an import no file has (W5), a type a move cost an importer (W24,
-/// spec 0455 S1).
-const FILE_CODES: [&str; 5] = ["W19", "W6", "W4", "W5", "W24"];
+/// spec 0455 S1), a duplicate pruned (W3, spec 0541 S5).
+const FILE_CODES: [&str; 6] = ["W19", "W6", "W4", "W5", "W24", "W3"];
 
 /// One warning of the report, read.
 struct Finding<'r> {
@@ -67,12 +67,17 @@ pub fn apply(
             continue;
         }
         let fields = &w["fields"];
-        let Some(name) = fields["file"].as_str().or(fields["importer"].as_str()) else {
+        let Some(name) = fields["file"]
+            .as_str()
+            .or(fields["importer"].as_str())
+            .or(fields["pruned"].as_str())
+        else {
             continue;
         };
         let path = path(name);
         let what = fields["reason"]
             .as_str()
+            .or((code == "W3").then_some("duplicate"))
             .or(fields["type"].as_str())
             .or(fields["import"].as_str())
             .map(str::to_string)
@@ -119,6 +124,10 @@ pub fn apply(
                     })
                     .or_else(|| first_problem(&f.path, problems))
             }
+            "W3" => problems
+                .iter()
+                .position(|p| p.kind == ProblemKind::Tie && p.files.contains(&f.path))
+                .or_else(|| first_problem(&f.path, problems)),
             "W19" | "W6" => problems
                 .iter()
                 .position(|p| p.kind == ProblemKind::Refused && p.files.first() == Some(&f.path))
@@ -473,6 +482,53 @@ mod tests {
         let unforeseen: Vec<_> = ps.iter().filter(|p| p.kind == ProblemKind::Build).collect();
         assert_eq!(unforeseen.len(), 1, "{ps:?}");
         assert!(unforeseen[0].detail.contains("other.proto"), "{ps:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Spec 0541 S5: the W3 of a tied file goes under its tie, foreseen.
+    #[test]
+    fn w3_attaches_to_its_tie() {
+        let dir = scratch("w3");
+        let file = |path: &str, text: &str| SnapshotFile {
+            path: path.into(),
+            fdp: parse_descriptor(text, false).unwrap(),
+            written_at: 0,
+            written_by: String::new(),
+        };
+        let input = Input {
+            files: vec![
+                file("a.pb", r#"name: "a.proto" message_type { name: "M" }"#),
+                file(
+                    "b.pb",
+                    r#"name: "b.proto" message_type { name: "M" field { name: "x" number: 1 } }"#,
+                ),
+            ],
+            sources: vec![Source {
+                identity: "s".into(),
+                build_time: 1,
+                order_hint: None,
+                group: None,
+                paths: ["a.pb".to_string(), "b.pb".to_string()]
+                    .into_iter()
+                    .collect(),
+                metadata: vec![],
+            }],
+        };
+        let a = analyze(&input);
+        let mut ps = problems(&a, &input);
+        let w3 = json!({ "code": "W3",
+            "message": "file:b.proto pruned — duplicate symbols with: file:a.proto (1 symbol)",
+            "fields": { "pruned": "b.proto", "with": [{ "file": "a.proto", "symbols": 1 }] } });
+        let r = build_report(&dir, &input, json!([w3]), json!([]));
+        apply(&r, &a, &input.sources, &HashMap::new(), &mut ps).unwrap();
+        // advise's own pool refuses b.pb too (its duplicate symbol); the W3
+        // goes under the tie.
+        assert_eq!(
+            summary(&ps),
+            [("refused", "b.pb", 0), ("tie", "a.pb", 1)],
+            "{ps:?}"
+        );
+        assert!(ps[1].build[0].starts_with("W3: "), "{ps:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

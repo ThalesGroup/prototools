@@ -11,12 +11,13 @@ use super::fixups::{kind_title, stamp};
 use super::problems::{Problem, ProblemKind};
 use super::Input;
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     Kind::Copies,
     Kind::Versions,
     Kind::Numbers,
     Kind::Moves,
     Kind::Backward,
+    Kind::Duplicates,
 ];
 
 /// ` [L, …]`: the lineages a problem's files were taken from, over a

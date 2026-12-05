@@ -50,6 +50,9 @@ pub enum Kind {
     /// A newer file holding part of an older one, identically: it moves
     /// back onto the older one.
     Backward,
+    /// Equally new files with the same definitions under several paths:
+    /// one kept, the others move onto it (spec 0541 S3).
+    Duplicates,
 }
 
 /// One entry of `fixups.yaml` (oss-prototools spec 0445).
@@ -236,16 +239,58 @@ fn decide(a: &mut Analysis) {
         }
     }
 
+    // Newest group first (spec 0541 S1): a forward move's target is its
+    // group's newest file, which only a group with a newer file, decided
+    // before, can have pruned; the guard below sees it.
+    let mut groups: Vec<(Vec<&str>, bool)> = groups.into_iter().collect();
+    groups.sort_by_key(|(g, _)| std::cmp::Reverse(g.iter().map(|p| a.age(p).time).max()));
+
     let mut ties = Vec::new();
+    // Backward moves, (newer, older), decided after every forward one (S2).
+    let mut backward: Vec<(&str, &str, usize)> = Vec::new();
     for (group, shares_symbol) in groups {
         let mut ps: Vec<&str> = group.into_iter().filter(|p| !pruned.contains(*p)).collect();
         if ps.len() < 2 {
             continue;
         }
         ps.sort_by_key(|p| std::cmp::Reverse(a.age(p).time)); // stable: path order on ties
-        if a.age(ps[0]).time == a.age(ps[1]).time {
-            ties.push(ps.iter().map(|p| p.to_string()).collect());
-            continue;
+        let newest_time = a.age(ps[0]).time;
+        let equally_new = ps
+            .iter()
+            .take_while(|p| a.age(p).time == newest_time)
+            .count();
+        if equally_new > 1 {
+            let top = &ps[..equally_new];
+            let same = top
+                .iter()
+                .all(|x| identical(a, top[0], x) && identical(a, x, top[0]));
+            if !shares_symbol || !same {
+                ties.push(ps.iter().map(|p| p.to_string()).collect());
+                continue;
+            }
+            // Equally new, the same definitions (S3): one kept, the
+            // shortest path, then the first.
+            let keep = *top
+                .iter()
+                .min_by_key(|p| (p.len(), **p))
+                .expect("two or more");
+            for &d in top.iter().filter(|d| **d != keep) {
+                pruned.insert(d.to_string());
+                decisions.push(Decision {
+                    directive: Directive::Move {
+                        old: a.info(d).name.clone(),
+                        new: a.info(keep).name.clone(),
+                    },
+                    kind: Kind::Duplicates,
+                    comment: format!(
+                        "the same definitions as {} ({}), equally new: one kept, the shortest path",
+                        a.info(keep).name,
+                        a.age(keep).describe()
+                    ),
+                });
+            }
+            ps.retain(|p| *p == keep || a.age(p).time != newest_time);
+            ps.sort_by_key(|p| std::cmp::Reverse(a.age(p).time));
         }
         let newest = ps[0];
         for &old in &ps[1..] {
@@ -273,22 +318,7 @@ fn decide(a: &mut Analysis) {
                     ),
                 });
             } else if !only_old.is_empty() && n.is_subset(&o) && identical(a, old, newest) {
-                pruned.insert(newest.to_string());
-                decisions.push(Decision {
-                    directive: Directive::Move {
-                        old: name_new.clone(),
-                        new: name_old.clone(),
-                    },
-                    kind: Kind::Backward,
-                    comment: format!(
-                        "part of {name_old} split off ({}): all {} of its symbols are in {name_old} \
-                         ({}), identically, and {} more are defined nowhere else",
-                        a.age(newest).describe(),
-                        n.len(),
-                        a.age(old).describe(),
-                        only_old.len()
-                    ),
-                });
+                backward.push((newest, old, only_old.len()));
             } else {
                 pruned.insert(old.to_string());
                 let lost = if only_old.is_empty() {
@@ -315,6 +345,60 @@ fn decide(a: &mut Analysis) {
                     ),
                 });
             }
+        }
+    }
+
+    // Backward moves (S2), on the files still kept: the older one pruned
+    // meanwhile, the newer stays, the other holder of its symbols gone.
+    for (newer, older, only_older) in backward {
+        if pruned.contains(newer) || pruned.contains(older) {
+            continue;
+        }
+        let name_newer = a.info(newer).name.clone();
+        let name_older = a.info(older).name.clone();
+        pruned.insert(newer.to_string());
+        // What moved into the newer one moves on to the older one, which
+        // holds all of it identically: nothing more is lost.
+        for d in &mut decisions {
+            if let Directive::Move { new, .. } = &mut d.directive {
+                if *new == name_newer {
+                    *new = name_older.clone();
+                    d.comment.push_str(&format!(
+                        "; {name_newer} is itself part of {name_older}: moved there"
+                    ));
+                }
+            }
+        }
+        decisions.push(Decision {
+            directive: Directive::Move {
+                old: name_newer,
+                new: name_older.clone(),
+            },
+            kind: Kind::Backward,
+            comment: format!(
+                "part of {name_older} split off ({}): all {} of its symbols are in {name_older} \
+                 ({}), identically, and {only_older} more are defined nowhere else",
+                a.age(newer).describe(),
+                a.info(newer).symbols.iter().collect::<BTreeSet<_>>().len(),
+                a.age(older).describe(),
+            ),
+        });
+    }
+
+    // S4: every move's target kept.
+    let kept: BTreeSet<&str> = a
+        .files
+        .iter()
+        .filter(|(p, _)| !pruned.contains(*p))
+        .map(|(_, f)| f.info.name.as_str())
+        .collect();
+    for d in &decisions {
+        if let Directive::Move { new, .. } = &d.directive {
+            assert!(
+                kept.contains(new.as_str()),
+                "advise: {} moves into a file it prunes (spec 0541 S4)",
+                d.directive.render()
+            );
         }
     }
 
@@ -490,17 +574,161 @@ mod tests {
         assert_eq!(rendered(&a), [(Kind::Numbers, "file:x1.proto".into())]);
     }
 
+    /// Equally new, differing: which to keep is a person's call
+    /// (spec 0454 S3, 0541 N1).
     #[test]
     fn tie_has_no_decision() {
         let a = analyze(&Input {
             files: vec![
                 file("a.pb", r#"name: "a.proto" message_type { name: "M" }"#),
-                file("b.pb", r#"name: "b.proto" message_type { name: "M" }"#),
+                file(
+                    "b.pb",
+                    r#"name: "b.proto" message_type { name: "M" field { name: "x" number: 1 } }"#,
+                ),
             ],
             sources: vec![source("s", NEW, &["a.pb", "b.pb"])],
         });
         assert!(a.decisions.is_empty());
         assert_eq!(a.ties, vec![vec!["a.pb".to_string(), "b.pb".to_string()]]);
+    }
+
+    const MID: i64 = 1_650_000_000;
+
+    /// Spec 0541 test 1: A older than B older than C, A sharing a symbol
+    /// with B only, B one with C. B moves to C; A, alone with its symbol
+    /// once B is gone, stays. In either path order of the two groups.
+    #[test]
+    fn forward_chain_in_any_order() {
+        for a_path in ["a", "z"] {
+            let a = analyze(&Input {
+                files: vec![
+                    file(
+                        &format!("{a_path}.pb"),
+                        &format!(
+                            r#"name: "{a_path}.proto" package: "p" message_type {{ name: "X" }}"#
+                        ),
+                    ),
+                    file(
+                        "b.pb",
+                        r#"name: "b.proto" package: "p" message_type { name: "X" field { name: "f" number: 1 } } message_type { name: "Y" }"#,
+                    ),
+                    file(
+                        "c.pb",
+                        r#"name: "c.proto" package: "p" message_type { name: "Y" field { name: "g" number: 1 } }"#,
+                    ),
+                ],
+                sources: vec![
+                    source("o", OLD, &[&format!("{a_path}.pb")]),
+                    source("m", MID, &["b.pb"]),
+                    source("n", NEW, &["c.pb"]),
+                ],
+            });
+            assert_eq!(
+                rendered(&a),
+                [(Kind::Moves, "b.proto: c.proto".into())],
+                "{a_path}"
+            );
+        }
+    }
+
+    /// Spec 0541 test 2: U newer, part of T identically; C sharing part of
+    /// T differently. T moves forward to C; U, its other holder gone,
+    /// stays. Whether U or C is the newer.
+    #[test]
+    fn backward_then_forward() {
+        for (u_time, c_time) in [(MID, NEW), (NEW, MID)] {
+            let a = analyze(&Input {
+                files: vec![
+                    file(
+                        "t.pb",
+                        r#"name: "t.proto" package: "p" message_type { name: "P" } message_type { name: "Q" } message_type { name: "R" }"#,
+                    ),
+                    file(
+                        "u.pb",
+                        r#"name: "u.proto" package: "p" message_type { name: "P" }"#,
+                    ),
+                    file(
+                        "c.pb",
+                        r#"name: "c.proto" package: "p" message_type { name: "Q" field { name: "q" number: 1 } }"#,
+                    ),
+                ],
+                sources: vec![
+                    source("t", OLD, &["t.pb"]),
+                    source("u", u_time, &["u.pb"]),
+                    source("c", c_time, &["c.pb"]),
+                ],
+            });
+            assert_eq!(
+                rendered(&a),
+                [(Kind::Moves, "t.proto: c.proto".into())],
+                "{u_time} {c_time}"
+            );
+        }
+    }
+
+    /// Spec 0541 test 3: O moves forward to X; X, part of T identically,
+    /// moves back onto T; O's move goes on to T, saying so.
+    #[test]
+    fn forward_into_a_backward_mover() {
+        let a = analyze(&Input {
+            files: vec![
+                file(
+                    "t.pb",
+                    r#"name: "t.proto" package: "p" message_type { name: "P" } message_type { name: "R" }"#,
+                ),
+                file(
+                    "o.pb",
+                    r#"name: "o.proto" package: "p" message_type { name: "P" field { name: "f" number: 1 } }"#,
+                ),
+                file(
+                    "x.pb",
+                    r#"name: "x.proto" package: "p" message_type { name: "P" }"#,
+                ),
+            ],
+            sources: vec![
+                source("t", OLD, &["t.pb"]),
+                source("o", MID, &["o.pb"]),
+                source("x", NEW, &["x.pb"]),
+            ],
+        });
+        assert_eq!(
+            rendered(&a),
+            [
+                (Kind::Moves, "o.proto: t.proto".into()),
+                (Kind::Backward, "x.proto: t.proto".into())
+            ]
+        );
+        let o = a.decisions.iter().find(|d| d.kind == Kind::Moves).unwrap();
+        assert!(
+            o.comment
+                .ends_with("; x.proto is itself part of t.proto: moved there"),
+            "{}",
+            o.comment
+        );
+    }
+
+    /// Spec 0541 test 4: equally new, the same definitions under two
+    /// paths: the longer moves onto the shorter, no tie.
+    #[test]
+    fn equally_new_duplicates() {
+        let a = analyze(&Input {
+            files: vec![
+                file(
+                    "x/long.pb",
+                    r#"name: "x/long.proto" package: "p" message_type { name: "M" }"#,
+                ),
+                file(
+                    "b.pb",
+                    r#"name: "b.proto" package: "p" message_type { name: "M" }"#,
+                ),
+            ],
+            sources: vec![source("s", NEW, &["x/long.pb", "b.pb"])],
+        });
+        assert_eq!(
+            rendered(&a),
+            [(Kind::Duplicates, "x/long.proto: b.proto".into())]
+        );
+        assert!(a.ties.is_empty(), "{:?}", a.ties);
     }
 
     #[test]
