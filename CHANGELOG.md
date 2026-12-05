@@ -36,6 +36,10 @@ user of `main`:
   `zlib-rs` (`std`). The lock gains 19 crates (gix's index, worktree and
   filter crates, `imara-diff`, `miniz_oxide`, `xattr`, …). No tool's
   behavior changes.
+- git-seriate: the containment and highs phases ask the comparator once
+  per pair of versions of a file, not once per pair of snapshots holding
+  them (spec 0539). Output unchanged, byte for byte; a highs sort of 897
+  snapshots, 15.1 million pairs compared, takes 23 s instead of 523 s.
 
 ### Changed, needing action
 

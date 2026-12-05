@@ -5,11 +5,11 @@
 //! The sort's state, loading (phase 0), the build-time sort (phase 1), and
 //! the edge graph of phase 3 with its search.
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::greedy::Search;
+use crate::versions::FileVersions;
 use crate::{
     kendall, Comparator, Containment, Contents, Error, FileId, Phase, PhaseReport, Snapshot,
     VersionId,
@@ -213,7 +213,8 @@ impl SortState {
             // Each version of this file fetched when a comparison first
             // needs it, once, dropped before the next file: a version no
             // pair within the window names is never read (spec 0470 S3).
-            let mut bytes: HashMap<VersionId, Vec<u8>> = HashMap::new();
+            // Each ordered pair of versions compared once (spec 0539).
+            let mut versions = FileVersions::new(self.file_ids[fid], comparator);
             for (i, u) in instances.iter().enumerate() {
                 for v in &instances[i + 1..] {
                     let (tu, tv) = (
@@ -228,17 +229,8 @@ impl SortState {
                         edges.push((v.sid, u.sid));
                         continue;
                     }
-                    for version in [u.version, v.version] {
-                        if let Entry::Vacant(slot) = bytes.entry(version) {
-                            slot.insert(
-                                contents
-                                    .fetch(self.file_ids[fid], version)
-                                    .map_err(Error::Contents)?,
-                            );
-                        }
-                    }
                     comparisons += 1;
-                    match comparator.compare(&bytes[&u.version], &bytes[&v.version]) {
+                    match versions.compare(contents, u.version, v.version)? {
                         Containment::FirstInSecond => {
                             edges.push((u.sid, v.sid));
                             signals += 1;

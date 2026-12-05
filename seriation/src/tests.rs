@@ -343,6 +343,55 @@ fn versions_out_of_the_window_are_not_fetched() {
     assert_eq!(sorted.order.len(), 4);
 }
 
+/// Spec 0539 test 1: each ordered pair of distinct versions of a file is
+/// put to the comparator once per phase, while the phase still counts every
+/// pair of instances it compared.
+#[test]
+fn each_pair_of_versions_is_compared_once() {
+    use std::cell::RefCell;
+    /// The calls per ordered pair of versions.
+    type Calls = HashMap<(Vec<u8>, Vec<u8>), usize>;
+    #[derive(Default)]
+    struct Counting(RefCell<Calls>);
+    impl Comparator for Counting {
+        fn compare(&self, a: &[u8], b: &[u8]) -> Containment {
+            *self
+                .0
+                .borrow_mut()
+                .entry((a.to_vec(), b.to_vec()))
+                .or_default() += 1;
+            LinesChars.compare(a, b)
+        }
+    }
+    let (snapshots, mut texts) = history(7, 40, 3, 12);
+    // Pairs of instances of different versions, every one within the window.
+    let mut pairs = 0u64;
+    for f in 0..3u32 {
+        let versions: Vec<VersionId> = snapshots
+            .iter()
+            .flat_map(|s| s.items.iter().filter(|i| i.0 == f).map(|i| i.1))
+            .collect();
+        for (i, u) in versions.iter().enumerate() {
+            pairs += versions[i + 1..].iter().filter(|v| *v != u).count() as u64;
+        }
+    }
+    let window = std::time::Duration::from_secs(10 * 365 * 86_400);
+    for phases in [None, Some(vec![Step::Exact])] {
+        let counting = Counting::default();
+        let settings = Settings {
+            phases,
+            window,
+            ..Settings::default()
+        };
+        let sorted = sort(&snapshots, &mut texts, &counting, &settings).unwrap();
+        let calls = counting.0.into_inner();
+        assert!(calls.values().all(|&n| n == 1), "{calls:?}");
+        let compared = sorted.phases.iter().map(|p| p.comparisons).max().unwrap();
+        assert_eq!(compared, pairs);
+        assert!((calls.len() as u64) < pairs, "{} of {pairs}", calls.len());
+    }
+}
+
 /// Spec 0507 test 1 (S4): `score` on the order `sort` returns gives the
 /// scores `sort` reports for its last phase, tau included.
 #[test]

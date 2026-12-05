@@ -24,6 +24,7 @@ pub mod minimum;
 mod order_hints;
 mod state;
 mod text;
+mod versions;
 
 use std::fmt;
 use std::time::Duration;
@@ -104,6 +105,10 @@ pub trait Contents {
 }
 
 /// Which of two versions of a file contains the other.
+///
+/// Asked once per ordered pair of distinct versions of a file and phase:
+/// the answer is reused for every pair of instances holding those versions
+/// (spec 0539). So it must depend on the two versions' bytes only.
 pub trait Comparator {
     fn compare(&self, a: &[u8], b: &[u8]) -> Containment;
     /// Its name, as the command line selects it and the history's record
@@ -267,8 +272,10 @@ pub struct PhaseReport {
     /// Snapshots moved: positions changed for phase 1, moves made for the
     /// others.
     pub moves: usize,
-    /// Phase 3 only: pairs of different versions the comparator was asked
-    /// about, and how many of them it ordered.
+    /// Phase 3 and the exact phase: pairs of instances of different
+    /// versions compared, and how many of them were ordered. Counted per
+    /// pair of instances: the comparator is asked once per ordered pair of
+    /// versions (spec 0539).
     pub comparisons: u64,
     pub signals: u64,
     /// Phase 3 only: versions the comparator couldn't read (spec 0512 S3).

@@ -8,16 +8,16 @@
 //! ties by the incoming order.
 
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 use std::time::Instant;
 
 use crate::minimum::{scc, Arrow, ExactMinima, Highs, LoopMinima, Minima};
 use crate::state::SortState;
+use crate::versions::FileVersions;
 use crate::{
     ArrowRecord, ArrowSource, ArrowStatus, Comparator, ComponentReport, Containment, Contents,
     DominanceCounts, Error, ExactReport, FileVerdict, Lopsided, Outcome, Phase, PhaseReport,
-    ProducerCounts, Rule, Settings, Sources, VerdictRecord, VerdictScope, VersionId,
+    ProducerCounts, Rule, Settings, Sources, VerdictRecord, VerdictScope,
 };
 
 /// Run the phase from the current order. `hints`: Hints ran earlier in the
@@ -734,7 +734,8 @@ fn verdicts(
         if instances.len() < 2 {
             continue;
         }
-        let mut bytes: HashMap<VersionId, Vec<u8>> = HashMap::new();
+        // Each ordered pair of versions compared once (spec 0539).
+        let mut versions = FileVersions::new(state.file_ids[fid], comparator);
         for (i, u) in instances.iter().enumerate() {
             for v in &instances[i + 1..] {
                 if u.version == v.version {
@@ -750,18 +751,9 @@ fn verdicts(
                 if tu.abs_diff(tv) > window {
                     continue;
                 }
-                for version in [u.version, v.version] {
-                    if let Entry::Vacant(slot) = bytes.entry(version) {
-                        slot.insert(
-                            contents
-                                .fetch(state.file_ids[fid], version)
-                                .map_err(Error::Contents)?,
-                        );
-                    }
-                }
                 comparisons += 1;
                 let (a, b) = (u.sid.min(v.sid), u.sid.max(v.sid));
-                let older_first = match comparator.compare(&bytes[&u.version], &bytes[&v.version]) {
+                let older_first = match versions.compare(contents, u.version, v.version)? {
                     Containment::FirstInSecond => Some(true),
                     Containment::SecondInFirst => Some(false),
                     Containment::Equal => continue,
