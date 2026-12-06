@@ -10,7 +10,9 @@
 #   tests/consumer/lock-cases.sh <nix/consumer-lock.py> <registry dir> <work dir>
 #
 # A fixture workspace, `us`, plays our part: us-core depends on fixture-a,
-# fixture-f and fixture-g 1.0; its lock is made against the registry's
+# fixture-f, fixture-g 1.0, fixture-h 0.9 and 0.10 (two versions whose
+# order as text is not cargo's, spec 0546), and fixture-i without its
+# `extra` feature; its lock is made against the registry's
 # older versions only, as a real lock outlives newer releases. Each case
 # adds a consumer crate to an overlay of it.
 set -euo pipefail
@@ -28,9 +30,12 @@ source_config() {
 # Our part: the fixture workspace and its lock, on the older versions.
 us=$work/us
 mkdir -p "$us/us-core/src" "$work/old"
-for c in fixture-a-1.0.0 fixture-f-1.0.0 fixture-g-1.0.0; do cp -r "$registry/$c" "$work/old/"; done
+for c in fixture-a-1.0.0 fixture-f-1.0.0 fixture-g-1.0.0 fixture-h-0.9.0 fixture-h-0.10.0 \
+    fixture-i-1.0.0 fixture-j-1.0.0; do
+  cp -r "$registry/$c" "$work/old/"
+done
 printf '[workspace]\nresolver = "2"\nmembers = [\n    "us-core",\n]\n' > "$us/Cargo.toml"
-printf '[package]\nname = "us-core"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nfixture-a = "1.0"\nfixture-f = "1.0"\nfixture-g = "1.0"\n' \
+printf '[package]\nname = "us-core"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nfixture-a = "1.0"\nfixture-f = "1.0"\nfixture-g = "1.0"\nfixture-h = "0.9"\nfixture-h10 = { package = "fixture-h", version = "0.10" }\nfixture-i = "1.0"\n' \
   > "$us/us-core/Cargo.toml"
 : > "$us/us-core/src/lib.rs"
 source_config "$us" "$work/old"
@@ -95,4 +100,19 @@ python3 -I "$tool" joint "$our_lock" "$o" "$us" "$work/pinback" --start-unpinned
 grep -qF "fixture-f pinned back" "$work/pinback.out" || fail "pin-back: fixture-f not pinned back"
 [ "$(cat "$work/pinback/moved.txt")" = "fixture-a 1.0.0 -> 1.1.0" ] || fail "pin-back: moved set"
 
-echo "lock-cases: all five cases pass"
+# 6. Spec 0546: our two fixture-h, written in cargo's order (0.9.0 first),
+#    so that the --locked check passes.
+grep -n '^version = "0\.\(9\|10\)\.0"$' "$work/second.lock" | head -2 | cut -d'"' -f2 | tr '\n' ' ' \
+  | grep -qx '0.9.0 0.10.0 ' || fail "order: fixture-h's entries not in cargo's order"
+
+# 7. Spec 0546: the consumer turns on fixture-i's `extra`, which gives our
+#    fixture-i an edge to fixture-j: kept, reported, the lock written.
+o=$(overlay feature 'fixture-i = { version = "1", features = ["extra"] }\n')
+python3 -I "$tool" consumer "$our_lock" "$o" "$work/feature.lock" > "$work/feature.out" \
+  || fail "feature: consumerLock failed"
+grep -qF "your features give our fixture-i 1.0.0 -> fixture-j 1.0.0" "$work/feature.out" \
+  || fail "feature: the gained edge not reported"
+awk '/^name = "fixture-i"$/ { p = 1 } p && /fixture-j/ { print; exit }' "$work/feature.lock" \
+  | grep -qF '"fixture-j"' || fail "feature: the gained edge not in the lock"
+
+echo "lock-cases: all seven cases pass"

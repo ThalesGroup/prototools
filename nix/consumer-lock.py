@@ -48,9 +48,24 @@ def packages(text):
     return tomllib.loads(text).get("package", [])
 
 
+def version_key(version):
+    """A version as cargo orders them (semver): numbers as numbers, a
+    pre-release before its release; "0.9.6" before "0.10.3"."""
+    core, _, pre = version.partition("+")[0].partition("-")
+    nums = [int(x) if x.isdigit() else 0 for x in core.split(".")]
+    return (nums, pre == "", pre)
+
+
+def entry_key(key):
+    """A package entry's place in a lock: name, then version, then source,
+    as cargo writes them."""
+    name, version, source = key
+    return (name, version_key(version), source)
+
+
 def write_lock(head, entries, patch):
     out = head.rstrip("\n") + "\n"
-    for k in sorted(entries):
+    for k in sorted(entries, key=entry_key):
         out += "\n" + entries[k]
     if patch:
         out += "\n" + patch.rstrip("\n") + "\n"
@@ -87,11 +102,14 @@ def restore(ours_text, theirs_text, moved=frozenset()):
     """Our packages' entries in the consumer's lock, as ours, their
     dependency lines written in the consumer's lock's form (S1.3); a
     dependency on a package of `moved` (a joint determination's) keeps
-    cargo's line. Returns the new text, and our packages it lacks."""
+    cargo's line. An edge cargo gives one of our packages to a crate it
+    has none to in ours (a feature of the consumer's turned on, spec 0546)
+    is kept, and reported. Returns the new text, our packages it lacks, and
+    the edges kept."""
     ours, theirs = packages(ours_text), packages(theirs_text)
     head, entries, patch = blocks(theirs_text)
     _, our_entries, _ = blocks(ours_text)
-    gone = []
+    gone, gained = [], []
     for p in ours:
         key = (p["name"], p["version"], p.get("source", ""))
         if key not in entries:
@@ -105,12 +123,25 @@ def restore(ours_text, theirs_text, moved=frozenset()):
                 deps += [c for c in current if resolve_dep(c, theirs)[0] == dep[0] and c not in deps]
             else:
                 deps.append(written(dep, theirs))
+        ours_named = {resolve_dep(d, ours)[0] for d in p.get("dependencies", [])}
+        added = [c for c in current
+                 if resolve_dep(c, theirs)[0] not in ours_named and c not in deps]
+        if added:
+            gained += [f"{p['name']} {p['version']} -> {' '.join(resolve_dep(c, theirs)[:2])}"
+                       for c in added]
+            # Cargo writes dependency lines sorted: by name, then version.
+            deps = sorted(deps + added, key=lambda d: (
+                resolve_dep(d, theirs)[0], version_key(resolve_dep(d, theirs)[1])))
         block = our_entries[key]
         if deps:
             lines = "dependencies = [\n" + "".join(f' "{d}",\n' for d in deps) + "]\n"
-            block = re.sub(r"dependencies = \[\n(?:.*\n)*?\]\n", lambda _: lines, block)
+            if "dependencies = [" in block:
+                block = re.sub(r"dependencies = \[\n(?:.*\n)*?\]\n", lambda _: lines, block)
+            else:
+                # Cargo writes the list last, after the checksum.
+                block = block.rstrip("\n") + "\n" + lines
         entries[key] = block
-    return write_lock(head, entries, patch), gone
+    return write_lock(head, entries, patch), gone, gained
 
 
 # ── Cargo on the overlay ────────────────────────────────────────────────
@@ -191,10 +222,10 @@ def named_pin(err, names):
 
 def finish(overlay, ours_text, lock, moved=frozenset()):
     """Our entries restored in the lock's form, then cargo's --locked check."""
-    text, gone = restore(ours_text, lock, moved)
+    text, gone, gained = restore(ours_text, lock, moved)
     open(os.path.join(overlay, "Cargo.lock"), "w").write(text)
     ok, err = cargo(overlay, "--locked")
-    return ok, err, text, gone
+    return ok, err, text, gone, gained
 
 
 # ── The two commands ────────────────────────────────────────────────────
@@ -214,10 +245,17 @@ def consumer(ours_path, overlay, out):
               "to oss-prototools for a joint determination (jointLock, spec 0533 S3). Cargo "
               "says:\n" + translate(err), file=sys.stderr)
         return 2
-    ok, err, text, gone = finish(overlay, ours_text, lock)
+    ok, err, text, gone, gained = finish(overlay, ours_text, lock)
     if gone or not ok:
         print(f"consumer-lock: our entries can't be kept: {gone} {err}", file=sys.stderr)
         return 1
+    # Spec 0546: features of the consumer's on crates we lock.
+    for g in gained:
+        print(f"consumer-lock: your features give our {g}: a feature our build lacks")
+    if gained:
+        print("consumer-lock: kept in your lock. Build your consumer's passthru.stubFragment "
+              "and send it to oss-prototools (spec 0530 S2); once merged, our lock has these "
+              "edges, and your next consumer-lock finds them ours")
     # S1.4: the consumer's additions held back by the pins.
     ours_keys = {(p["name"], p["version"]) for p in packages(ours_text)}
     free_versions = {}
@@ -262,7 +300,7 @@ def joint(ours_path, overlay, workspace, outdir, start_unpinned=()):
     ok, _, lock = resolve(overlay, ours_text, pinned=True, unpinned=unpinned)
     # Unmoved entries of ours restored; the moved ones are cargo's.
     moved_names = frozenset(unpinned)
-    ok, err, text, gone = finish(overlay, ours_text, lock, moved_names)
+    ok, err, text, gone, _ = finish(overlay, ours_text, lock, moved_names)
     gone = [g for g in gone if g[0] not in moved_names]
     if gone or not ok:
         print(f"joint-lock: the joint lock can't keep our unmoved entries: {gone} {err}",

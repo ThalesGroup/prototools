@@ -93,6 +93,11 @@ user of `main`:
 
 ### Added
 
+- Build: `consumerLock` writes the consumer's lock in cargo's order (two
+  versions of a crate, `0.9.6` before `0.10.3`), and keeps an edge the
+  consumer's features give one of our packages, reporting it as a feature
+  our build lacks, to send us as a fragment (spec 0546, 0530 S2). It used
+  to fail its own `--locked` check on both.
 - Build: the lock only grows (spec 0545, invariant 0005). The preflight
   (`scripts/check`, every mode) runs `scripts/lock-guard`: a change to
   `Cargo.lock` may add packages, or edges to a package, but every package
