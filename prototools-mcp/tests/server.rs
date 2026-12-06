@@ -1,0 +1,605 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+//! prototools-mcp over a pipe (spec 0543 test plan 1-8, 11, 15): the
+//! server as an MCP client starts it, on descriptor.proto's own types.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{json, Value};
+
+// ── Fixtures ────────────────────────────────────────────────────────────
+
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn len_field(number: u64, payload: &[u8], out: &mut Vec<u8>) {
+    varint(number << 3 | 2, out);
+    varint(payload.len() as u64, out);
+    out.extend_from_slice(payload);
+}
+
+fn varint_field(number: u64, v: u64, out: &mut Vec<u8>) {
+    varint(number << 3, out);
+    varint(v, out);
+}
+
+/// A `FieldDescriptorProto`: name `f`, number 7, optional, string.
+fn field_proto() -> Vec<u8> {
+    let mut field = Vec::new();
+    len_field(1, b"f", &mut field);
+    varint_field(3, 7, &mut field);
+    varint_field(4, 1, &mut field);
+    varint_field(5, 9, &mut field);
+    len_field(10, b"f", &mut field);
+    field
+}
+
+/// A `DescriptorProto` holding only a name, which every type with a
+/// string field 1 fits as well.
+fn name_only(name: &[u8]) -> Vec<u8> {
+    let mut m = Vec::new();
+    len_field(1, name, &mut m);
+    m
+}
+
+/// A `FileDescriptorProto`: `name` (unless `without_name`), three
+/// `message_type`s named A, B and C, and field 99, which it doesn't
+/// declare, holding a `FieldDescriptorProto`.
+fn file_proto(without_name: bool) -> Vec<u8> {
+    let mut file = Vec::new();
+    if !without_name {
+        len_field(1, b"a.proto", &mut file);
+    }
+    for name in [b"A", b"B", b"C"] {
+        len_field(4, &name_only(name), &mut file);
+    }
+    len_field(99, &field_proto(), &mut file);
+    file
+}
+
+/// A file declaring an extension of `FieldOptions`, for `show_type`.
+fn extension_file() -> Vec<u8> {
+    let mut ext = Vec::new();
+    len_field(1, b"mark", &mut ext);
+    varint_field(3, 50000, &mut ext);
+    varint_field(4, 1, &mut ext);
+    varint_field(5, 8, &mut ext);
+    len_field(2, b".google.protobuf.FieldOptions", &mut ext);
+    let mut file = Vec::new();
+    len_field(1, b"t/ext.proto", &mut file);
+    len_field(2, b"t", &mut file);
+    len_field(3, b"google/protobuf/descriptor.proto", &mut file);
+    len_field(7, &ext, &mut file);
+    file
+}
+
+/// A 64-bit little-endian ELF: one `PT_LOAD` segment, file 0x100..0x200
+/// at 0x400100, holding `data` at its start.
+fn elf_with(data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"\x7fELF\x02\x01\x01");
+    b.resize(16, 0);
+    let h = |b: &mut Vec<u8>, v: u16| b.extend_from_slice(&v.to_le_bytes());
+    let w = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    let q = |b: &mut Vec<u8>, v: u64| b.extend_from_slice(&v.to_le_bytes());
+    h(&mut b, 2);
+    h(&mut b, 62);
+    w(&mut b, 1);
+    q(&mut b, 0x400100);
+    q(&mut b, 64); // phoff
+    q(&mut b, 0); // shoff
+    w(&mut b, 0);
+    h(&mut b, 64);
+    h(&mut b, 56);
+    h(&mut b, 1);
+    h(&mut b, 64);
+    h(&mut b, 0);
+    h(&mut b, 0);
+    w(&mut b, 1); // PT_LOAD
+    w(&mut b, 5);
+    q(&mut b, 0x100);
+    q(&mut b, 0x400100);
+    q(&mut b, 0x400100);
+    q(&mut b, 0x100);
+    q(&mut b, 0x100);
+    q(&mut b, 0x1000);
+    b.resize(0x100, 0);
+    b.extend_from_slice(data);
+    b.resize(0x200, 0);
+    b
+}
+
+/// A directory with the fixtures, removed on drop.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir =
+            std::env::temp_dir().join(format!("prototools-mcp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("db")).expect("mkdir");
+        // descriptor.proto's types with their scoring graph, as reproto
+        // lays a database out: db.desc and db/hopcroft.rkyv.
+        std::fs::write(dir.join("db.desc"), prototext::EMBEDDED_DESCRIPTOR).expect("write");
+        std::fs::write(dir.join("db/hopcroft.rkyv"), prototext::WKT_GRAPH).expect("write");
+        // The same, plus a file with an extension, without a graph.
+        let mut ext = prototext::EMBEDDED_DESCRIPTOR.to_vec();
+        len_field(1, &extension_file(), &mut ext);
+        std::fs::write(dir.join("ext.desc"), ext).expect("write");
+        let mut blob = b"NOISE".to_vec();
+        blob.extend_from_slice(&file_proto(false));
+        std::fs::write(dir.join("blob.pb"), &blob).expect("write");
+        std::fs::write(dir.join("elf"), elf_with(&field_proto())).expect("write");
+        Dir(dir)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().expect("UTF-8").to_string()
+    }
+
+    /// `blob.pb@5..END`: the file proto past its noise.
+    fn file_range(&self) -> String {
+        format!(
+            "{}@5..{}",
+            self.path("blob.pb"),
+            5 + file_proto(false).len()
+        )
+    }
+}
+
+// ── A client ────────────────────────────────────────────────────────────
+
+struct Client {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Client {
+    fn start(dir: &Dir, extra: &[&str]) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_prototools-mcp"))
+            .arg("--descriptor-set")
+            .arg(dir.0.join("db.desc"))
+            .arg("--root")
+            .arg(&dir.0)
+            .args(extra)
+            .env_remove("PROTOTEXT_DESCRIPTOR_SET")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the server");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut c = Client {
+            child,
+            stdin,
+            stdout,
+            id: 0,
+        };
+        let init = c.request(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        assert_eq!(
+            init["result"]["serverInfo"]["name"], "prototools-mcp",
+            "{init}"
+        );
+        c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        c
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.stdin, "{message}").expect("write");
+        self.stdin.flush().expect("flush");
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let id = self.id;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).expect("read");
+            assert!(!line.is_empty(), "the server closed stdout");
+            let v: Value = serde_json::from_str(&line).expect("a JSON-RPC message");
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+
+    /// A tool's result: `Ok` its JSON, `Err` its error message.
+    fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let r = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &r["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_string();
+        if result["isError"] == true {
+            Err(text)
+        } else {
+            Ok(serde_json::from_str(&text).expect("JSON"))
+        }
+    }
+
+    fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        self.call(tool, arguments)
+            .unwrap_or_else(|e| panic!("{tool}: {e}"))
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────
+
+#[test]
+fn handshake() {
+    let dir = Dir::new("handshake");
+    let mut c = Client::start(&dir, &[]);
+    let list = c.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().expect("tools");
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "address_range",
+            "decode",
+            "findings",
+            "guess_type",
+            "show_type"
+        ]
+    );
+    for t in tools {
+        assert_eq!(t["inputSchema"]["type"], "object", "{t}");
+        // S11: at most three sentences.
+        let d = t["description"].as_str().unwrap();
+        let sentences = d.matches(". ").count() + 1;
+        assert!(sentences <= 3, "{sentences} sentences: {d}");
+    }
+    let unknown = c.request("no/such/method", json!({}));
+    assert_eq!(unknown["error"]["code"], -32601, "{unknown}");
+}
+
+#[test]
+fn guess_type_verdicts() {
+    let dir = Dir::new("guess");
+    let mut c = Client::start(&dir, &[]);
+    let clear = c.ok("guess_type", json!({"blob": {"hex": hex(&field_proto())}}));
+    assert_eq!(clear["verdict"], "clear", "{clear}");
+    assert_eq!(
+        clear["candidates"][0]["type"],
+        "google.protobuf.FieldDescriptorProto"
+    );
+    assert!(clear["margin"].as_i64().unwrap() > 0);
+
+    let tie = c.ok(
+        "guess_type",
+        json!({"blob": {"hex": hex(&name_only(b"M"))}, "top": 2}),
+    );
+    assert_eq!(tie["verdict"], "ambiguous", "{tie}");
+    assert!(
+        tie["tied"].as_u64().unwrap() > 2,
+        "every tied type counted past top"
+    );
+    assert_eq!(tie["candidates"].as_array().unwrap().len(), 2);
+
+    // Bytes no type reads: a varint that never ends.
+    let none = c.ok(
+        "guess_type",
+        json!({"blob": {"hex": "08ffffffffffffffffffff"}}),
+    );
+    assert_eq!(none["verdict"], "none", "{none}");
+}
+
+#[test]
+fn decode_budgets_and_cursor() {
+    let dir = Dir::new("budgets");
+    let mut c = Client::start(&dir, &[]);
+    let args = |more: Value| {
+        let mut a = json!({"blob": {"path": dir.file_range()}, "type": "google.protobuf.FileDescriptorProto"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        a
+    };
+    let whole = c.ok("decode", args(json!({})));
+    assert_eq!(whole["truncated"], false);
+    let all: Vec<Value> = whole["fields"].as_array().unwrap().clone();
+
+    let shallow = c.ok("decode", args(json!({"max_depth": 1})));
+    let cut = shallow["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "99")
+        .expect("99");
+    assert_eq!(cut["cut"], true, "{cut}");
+    assert!(!shallow["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "99/1"));
+
+    let mut pieces = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut a = args(json!({"max_fields": 2}));
+        if let Some(cur) = &cursor {
+            a["cursor"] = Value::String(cur.clone());
+        }
+        let part = c.ok("decode", a);
+        pieces.extend(part["fields"].as_array().unwrap().clone());
+        match part["cursor"].as_str() {
+            Some(cur) => cursor = Some(cur.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(pieces, all, "the cursors give the whole message once");
+
+    let first = c.ok("decode", args(json!({"max_fields": 2})));
+    let mut changed = args(json!({"max_fields": 2, "max_depth": 2}));
+    changed["cursor"] = first["cursor"].clone();
+    let refused = c
+        .call("decode", changed)
+        .expect_err("a cursor with other arguments");
+    assert!(refused.contains("other arguments"), "{refused}");
+}
+
+#[test]
+fn decode_field_by_number() {
+    let dir = Dir::new("field");
+    let mut c = Client::start(&dir, &[]);
+    for without_name in [false, true] {
+        let pick = c.ok(
+            "decode",
+            json!({"blob": {"hex": hex(&file_proto(without_name))}, "type": "google.protobuf.FileDescriptorProto", "field": "4[2]/1"}),
+        );
+        let fields = pick["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 1, "{pick}");
+        assert_eq!(
+            fields[0]["value"], "C",
+            "the third message's name, name field present or not"
+        );
+        assert_eq!(fields[0]["path"], "4[2]/1");
+    }
+}
+
+#[test]
+fn decode_payload_feeds_back() {
+    let dir = Dir::new("payload");
+    let mut c = Client::start(&dir, &[]);
+    let whole = c.ok(
+        "decode",
+        json!({"blob": {"path": dir.file_range()}, "type": "google.protobuf.FileDescriptorProto"}),
+    );
+    let unknown = whole["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "99")
+        .expect("99");
+    let payload = unknown["payload"].as_str().expect("a payload range");
+    let back = c.ok("decode", json!({"blob": {"path": payload}}));
+    assert_eq!(
+        back["type"], "google.protobuf.FieldDescriptorProto",
+        "guessed: {back}"
+    );
+    assert_eq!(back["verdict"], "clear");
+    assert_eq!(back["fields"][0]["name"], "name");
+    assert_eq!(back["fields"][0]["value"], "f");
+}
+
+#[test]
+fn show_type_short_name() {
+    let dir = Dir::new("show");
+    let mut c = Client::start(&dir, &[]);
+    let one = c.ok("show_type", json!({"name": "FieldDescriptorProto"}));
+    assert_eq!(one["type"], "google.protobuf.FieldDescriptorProto");
+    let referenced: Vec<&str> = one["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["type"].as_str().unwrap())
+        .collect();
+    assert!(
+        referenced.contains(&"google.protobuf.FieldOptions"),
+        "{referenced:?}"
+    );
+
+    let several = c.ok("show_type", json!({"name": "Type"}));
+    assert!(several["count"].as_u64().unwrap() >= 2, "{several}");
+
+    let ext = c.ok("show_type", json!({"name": "google.protobuf.FieldOptions", "depth": 0, "descriptor_set": dir.path("ext.desc")}));
+    let exts = ext["extensions"].as_array().unwrap();
+    assert!(
+        exts.iter()
+            .any(|e| e["name"] == "t.mark" && e["number"] == 50000),
+        "{ext}"
+    );
+}
+
+#[test]
+fn roots_and_limits() {
+    let dir = Dir::new("roots");
+    let mut c = Client::start(&dir, &["--max-blob", "64", "--max-result", "700"]);
+    let outside = c
+        .call(
+            "guess_type",
+            json!({"blob": {"path": format!("{}/../{}", dir.path("db"), "../../etc/passwd")}}),
+        )
+        .expect_err("outside");
+    assert!(
+        outside.contains("outside") || outside.contains("No such file"),
+        "{outside}"
+    );
+    #[cfg(unix)]
+    {
+        // A file that exists, beside the root and outside it (the Nix
+        // sandbox has no /etc to point at).
+        let outside = Dir::new("roots-outside");
+        std::fs::write(outside.0.join("secret"), b"x").expect("write");
+        std::os::unix::fs::symlink(outside.0.join("secret"), dir.0.join("link")).expect("symlink");
+        let link = c
+            .call("guess_type", json!({"blob": {"path": dir.path("link")}}))
+            .expect_err("a symlink out");
+        assert!(link.contains("outside"), "{link}");
+    }
+    let big = c
+        .call("guess_type", json!({"blob": {"hex": "00".repeat(65)}}))
+        .expect_err("over --max-blob");
+    assert!(big.contains("65 bytes") && big.contains("64"), "{big}");
+
+    let cut = c.ok(
+        "show_type",
+        json!({"name": "FieldDescriptorProto", "depth": 0}),
+    );
+    assert!(cut["fields_omitted"].as_u64().unwrap() > 0, "{cut}");
+    assert!(cut.to_string().len() <= 700);
+}
+
+#[test]
+fn database_named() {
+    let dir = Dir::new("database");
+    let mut c = Client::start(&dir, &[]);
+    let blob = json!({"hex": hex(&field_proto())});
+    let default_db = dir.0.join("db.desc").canonicalize().unwrap();
+    for (tool, args) in [
+        ("guess_type", json!({"blob": blob})),
+        ("decode", json!({"blob": blob})),
+        ("findings", json!({"blob": blob})),
+        ("show_type", json!({"name": "Label"})),
+    ] {
+        let r = c.ok(tool, args);
+        assert_eq!(
+            r["database"]["path"],
+            default_db.to_str().unwrap(),
+            "{tool}: {r}"
+        );
+        assert!(r["database"]["types"].as_u64().unwrap() > 0);
+    }
+    let other = c.ok(
+        "show_type",
+        json!({"name": "Label", "descriptor_set": dir.path("ext.desc")}),
+    );
+    assert_eq!(
+        other["database"]["path"],
+        Path::new(&dir.path("ext.desc"))
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+}
+
+#[test]
+fn address_range_feeds_decode() {
+    let dir = Dir::new("elf");
+    let mut c = Client::start(&dir, &[]);
+    let len = field_proto().len();
+    let mapped = c.ok(
+        "address_range",
+        json!({"path": dir.path("elf"), "vaddr": "0x400100", "len": len}),
+    );
+    let range = mapped["range"].as_str().unwrap();
+    assert!(range.ends_with(&format!("@256..{}", 256 + len)), "{mapped}");
+    let decoded = c.ok(
+        "decode",
+        json!({"blob": {"path": range}, "type": "google.protobuf.FieldDescriptorProto"}),
+    );
+    assert_eq!(decoded["fields"][0]["value"], "f");
+
+    let unmapped = c
+        .call(
+            "address_range",
+            json!({"path": dir.path("elf"), "vaddr": 0x500000, "len": 4}),
+        )
+        .expect_err("unmapped");
+    assert!(unmapped.contains("no loadable segment"), "{unmapped}");
+    let not_elf = c
+        .call(
+            "address_range",
+            json!({"path": dir.path("blob.pb"), "vaddr": 0, "len": 1}),
+        )
+        .expect_err("not an ELF");
+    assert!(not_elf.contains("not an ELF"), "{not_elf}");
+}
+
+#[test]
+fn findings_budgets() {
+    let dir = Dir::new("findings");
+    let mut c = Client::start(&dir, &[]);
+    let args =
+        json!({"blob": {"path": dir.file_range()}, "type": "google.protobuf.FileDescriptorProto"});
+    let all = c.ok("findings", args.clone());
+    assert!(all.get("cursor").is_none());
+    let findings = all["findings"].as_array().unwrap().clone();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["path"] == "99" && f["kind"] == "mismatch"),
+        "{all}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["path"] == "4[0]" && f["kind"] == "tie"),
+        "{all}"
+    );
+
+    let mut paced = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut a = args.clone();
+        a["max_nodes"] = json!(1);
+        if let Some(cur) = &cursor {
+            a["cursor"] = Value::String(cur.clone());
+        }
+        let part = c.ok("findings", a);
+        paced.extend(part["findings"].as_array().unwrap().clone());
+        match part["cursor"].as_str() {
+            Some(cur) => cursor = Some(cur.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(
+        paced, findings,
+        "one node at a time gives every finding once"
+    );
+
+    // No type, and a root no type wins: nothing swept.
+    let untyped = c.ok("findings", json!({"blob": {"hex": hex(&name_only(b"M"))}}));
+    assert_eq!(untyped["verdict"], "ambiguous", "{untyped}");
+    assert_eq!(untyped["swept"], 0);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

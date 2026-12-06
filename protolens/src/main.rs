@@ -293,6 +293,32 @@ enum Command {
         #[arg(short = 'o', long = "output")]
         output: Option<PathBuf>,
     },
+
+    /// The TUI's Findings view without a terminal (spec 0543 S16): every
+    /// node another type fits better (mismatch) or as well (tie), one JSON
+    /// line each, then a summary line.
+    ///
+    /// The nodes are the length-delimited fields and groups the heat cues
+    /// mark, each scored against every type of the database. A finding
+    /// names its node by field numbers (`3[2]/1`, the second occurrence of
+    /// field 3, then its field 1) and, for a file, gives its bytes as
+    /// BLOB@START..END, for prototext or protolens to read. The root type
+    /// is --type, or the one inferred.
+    Findings {
+        /// Sweep only this field and what is under it, a path of field
+        /// numbers (`3[2]/1`; `3` is `3[0]`).
+        #[arg(long = "field", value_name = "PATH")]
+        field: Option<String>,
+
+        /// Sweep at most N nodes, outermost first; the summary says how
+        /// many were left.
+        #[arg(long = "max-nodes", value_name = "N")]
+        max_nodes: Option<usize>,
+
+        /// Write to this file instead of stdout.
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+    },
 }
 
 /// Mirrors the TUI's `:export` flags (spec 0156 G2/G8) — a separate
@@ -416,7 +442,7 @@ fn startup_row_budget(command: &Option<Command>) -> Option<usize> {
         // Both walk the document rather than a screenful, and neither
         // is a startup measurement, so neither pays for a budget it
         // would only have to bake back.
-        Some(Command::Export { .. } | Command::Script { .. }) => None,
+        Some(Command::Export { .. } | Command::Script { .. } | Command::Findings { .. }) => None,
     }
 }
 
@@ -735,6 +761,25 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(Command::Findings {
+        field,
+        max_nodes,
+        output,
+    }) = &cli.command
+    {
+        return run_findings(
+            &decoded,
+            &mut ctx,
+            &range::RangedPath {
+                path: cli.blob.clone(),
+                range: blob_range,
+            },
+            field.as_deref(),
+            *max_nodes,
+            jobs,
+            output.as_deref(),
+        );
+    }
 
     let blob_name = cli
         .blob
@@ -810,6 +855,8 @@ fn main() -> ExitCode {
         // Spec 0198 S1: every startup phase has already run above; this
         // arm is the whole subcommand.
         Some(Command::Quit) => ExitCode::SUCCESS,
+        // Run and returned from right after the decode, above.
+        Some(Command::Findings { .. }) => unreachable!("findings returns before the App is built"),
         Some(Command::Script { output }) => {
             write_output(app.script_transcript().as_bytes(), output.as_deref())
         }
@@ -903,6 +950,128 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+/// The `findings` subcommand (spec 0543 S16): the Findings sweep without
+/// a terminal, one JSON line per finding, then a summary line.
+///
+/// The document is rendered again here, whole, as the type it was
+/// resolved to: the startup render is the TUI's, wrapped and budgeted,
+/// and the findings library reads the spans of the message itself.
+fn run_findings(
+    decoded: &decode::Decoded,
+    ctx: &mut decode::DescriptorContext,
+    blob: &range::RangedPath,
+    field: Option<&str>,
+    max_nodes: Option<usize>,
+    jobs: usize,
+    output: Option<&Path>,
+) -> ExitCode {
+    let Some(graph) = ctx.graph.clone() else {
+        eprintln!("error: findings needs a scoring graph: give --descriptor-set with one");
+        return ExitCode::FAILURE;
+    };
+    let only = match field.map(prototools_findings::parse_path).transpose() {
+        Ok(only) => only,
+        Err(e) => {
+            eprintln!("error: --field: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let root = match decoded.root_type.as_deref() {
+        Some(name) => match ctx.pool().get_message_by_name(name) {
+            Some(m) => Some(m),
+            None => {
+                eprintln!("error: type {name} is not in the descriptor set");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    let bytes = decoded.blob.payload();
+    let rendered = {
+        let _ext = ctx.install_ext_loader();
+        prototools_findings::render(bytes, root.as_ref())
+    };
+    let (rendered, fqdns) = match rendered {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut nodes = prototools_findings::nodes(&rendered.spans, &fqdns, bytes);
+    if let Some(only) = &only {
+        nodes.retain(|n| {
+            n.path.len() >= only.len()
+                && n.path.iter().zip(only).all(|(s, &(number, occurrence))| {
+                    s.number == number && s.occurrence == occurrence
+                })
+        });
+        if nodes.is_empty() {
+            eprintln!(
+                "error: --field {}: no such field",
+                field.unwrap_or_default()
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    let swept = prototools_findings::sweep(
+        bytes,
+        &nodes,
+        0,
+        graph.graph(),
+        &override_pane::scoring_opts(),
+        prototools_findings::Budget {
+            max_nodes: max_nodes.unwrap_or(usize::MAX),
+            deadline: None,
+            threads: jobs,
+        },
+    );
+    // File offsets when the bytes are the file's: not for a text blob,
+    // whose bytes are an encoding (spec 0542 S6).
+    let base = (!decoded.blob.is_from_text()).then(|| blob.range.map_or(0, |r| r.start));
+    let mut out = String::new();
+    for f in &swept.findings {
+        let (kind, current_score) = match f.verdict {
+            prototools_findings::Verdict::Mismatch { current, .. } => ("mismatch", current),
+            prototools_findings::Verdict::Tie { score, .. } => ("tie", Some(score)),
+            prototools_findings::Verdict::Settled { .. } => continue,
+        };
+        let mut line = serde_json::json!({
+            "path": f.path,
+            "at": [f.at.start, f.at.end],
+            "kind": kind,
+            "current_type": f.current_type,
+            "current_score": current_score,
+            "best_types": f.best_types,
+            "best_score": f.best_score,
+            "tie_count": f.tie_count,
+        });
+        if let Some(base) = base {
+            line["range"] = serde_json::Value::String(
+                range::RangedPath {
+                    path: blob.path.clone(),
+                    range: Some(range::ByteRange {
+                        start: base + f.at.start as u64,
+                        end: base + f.at.end as u64,
+                    }),
+                }
+                .to_string(),
+            );
+        }
+        out.push_str(&line.to_string());
+        out.push('\n');
+    }
+    let summary = serde_json::json!({
+        "type": decoded.root_type,
+        "swept": swept.swept,
+        "findings": swept.findings.len(),
+        "omitted": swept.resume_at.map(|i| nodes[i..].iter().filter(|n| n.swept).count()),
+    });
+    out.push_str(&summary.to_string());
+    out.push('\n');
+    write_output(out.as_bytes(), output)
 }
 
 /// The `export` subcommand, from a fully built `App`.

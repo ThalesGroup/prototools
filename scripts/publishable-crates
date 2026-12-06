@@ -15,8 +15,10 @@ crates=(
     prototools-affinity
     prototext
     fdp-scan
+    prototools-findings
     protoscan
     prototext-lens
+    prototools-mcp
     seriation
     git-seriate
     git-seriate-fdp

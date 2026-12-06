@@ -21,8 +21,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use prototext_core::helpers::{
-    parse_varint, parse_wiretag, write_tag, WT_END_GROUP, WT_I32, WT_I64, WT_LEN, WT_START_GROUP,
-    WT_VARINT,
+    parse_wiretag, WT_END_GROUP, WT_I32, WT_I64, WT_LEN, WT_START_GROUP, WT_VARINT,
 };
 use prototext_core::NodeKind;
 
@@ -89,34 +88,9 @@ pub fn extract_binary<'a>(blob: &'a [u8], range: &Range<u32>, is_message: bool) 
 /// invalid at top level, producing a spurious `INVALID_GROUP_END` entry
 /// (spec 0120).
 pub(crate) fn message_payload_range(blob: &[u8], range: &Range<u32>) -> Range<usize> {
-    let range = widen(range);
-    let tag = parse_wiretag(blob, range.start);
-    let Some(wtype) = tag.wtype else {
-        return range;
-    };
-    if wtype == WT_LEN {
-        let len = parse_varint(blob, tag.next_pos);
-        if len.varint.is_some() {
-            return len.next_pos..range.end;
-        }
-    }
-    if wtype == WT_START_GROUP {
-        // `wfield_oor` is the parser's own report that the field number is
-        // 0 or at least 2^29 — not valid protobuf. It matters here and not
-        // merely as hygiene: `write_tag` takes a `u32`, so a truncating
-        // narrowing would encode a *different* tag, and it is that tag's
-        // length that gets subtracted from `range.end`. The extracted
-        // group would be cut at the wrong byte. Fall through to the
-        // tag-only strip instead.
-        if let (Some(field_number), None) = (tag.wfield, tag.wfield_oor) {
-            let mut end_tag = Vec::new();
-            write_tag(field_number as u32, WT_END_GROUP, &mut end_tag);
-            let end = range.end.saturating_sub(end_tag.len()).max(tag.next_pos);
-            return tag.next_pos..end;
-        }
-    }
-    // Any other wire type: no length prefix — strip only the leading tag.
-    tag.next_pos..range.end
+    // Spec 0543 S13: the findings library's, so a finding's range is the
+    // one the heat cue scores.
+    prototools_findings::payload_range(blob, widen(range))
 }
 
 /// Spec 0542 S7: a length-delimited field's value or a group's contents,

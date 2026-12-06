@@ -9,6 +9,7 @@
 use super::heat_worker::RangeHeatEntry;
 use super::tiered::Tier;
 use super::*;
+use prototools_findings::Verdict;
 
 /// Preview width (spec 0152 G6) `heat_cue_for` asks `App::heat_lookup`
 /// for — big enough to answer `heat_cue_from_stats`'s gate/level *and*
@@ -270,20 +271,10 @@ fn clamp_score(score: i64) -> i32 {
 }
 
 /// Small, fixed-size summary of a range's inference-candidate list
-/// (spec 0151 G1) — everything `heat_cue_from_stats` actually needs,
-/// derived once and cached in place of the full `Vec<(String, i64)>`
-/// `inferred_candidates` returns.
-#[derive(Clone, Copy)]
-pub(super) struct RangeHeatStats {
-    /// `None` when every candidate for this range is vetoed
-    /// (equivalently, `-inf`) — a real, cacheable value, not an
-    /// absent-entry sentinel (see spec 0151 Background).
-    pub(super) best_score: Option<i64>,
-    /// Cardinality of the set of candidates sharing `best_score`. A
-    /// unique winner has `best_count == 1`, never `0`. Meaningless
-    /// (left `0`) when `best_score` is `None`.
-    pub(super) best_count: usize,
-}
+/// (spec 0151 G1): the top score and how many share it. Since spec 0543
+/// S13 it is the findings library's, shared with `protolens findings` and
+/// the MCP server, so the three read a range the same way.
+pub(super) use prototools_findings::Stats as RangeHeatStats;
 
 /// Entry-count cap for `heat_range_cache`/`heat_current_score_cache`
 /// (spec 0151 G4) — generous headroom for any realistically browsed
@@ -296,17 +287,7 @@ pub(super) const HEAT_CACHE_MAX_ENTRIES: usize = 8192;
 /// is itself informative (`best_score: None`) and must still be cached,
 /// not treated as "nothing to insert" (see Background).
 pub(super) fn derive_stats(candidates: &[(String, i64)]) -> RangeHeatStats {
-    let Some(&(_, best)) = candidates.first() else {
-        return RangeHeatStats {
-            best_score: None,
-            best_count: 0,
-        };
-    };
-    let best_count = candidates.iter().filter(|(_, s)| *s == best).count();
-    RangeHeatStats {
-        best_score: Some(best),
-        best_count,
-    }
+    prototools_findings::stats(candidates)
 }
 
 /// Looks up one candidate's score by FQDN — `None` when `key` isn't in
@@ -794,41 +775,31 @@ pub(super) fn heat_display(state: HeatState, anchor: f32) -> HeatDisplay {
     let Some(stats) = state.best() else {
         return HeatDisplay::Unknown;
     };
-    let Some(best) = stats.best_score else {
+    if stats.best_score.is_none() {
         // Every candidate vetoed, current included — settled, and with
         // no number to print (spec 0331).
         return HeatDisplay::Settled { score: None };
-    };
+    }
     let Some(current) = state.current() else {
-        return HeatDisplay::PendingCurrent { best };
+        // `best` is known here: the arm above returned otherwise.
+        return HeatDisplay::PendingCurrent {
+            best: stats.best_score.expect("checked above"),
+        };
     };
-    match current {
-        None => HeatDisplay::Cue(HeatCue {
+    // The rule itself is the findings library's (spec 0543 S13), so the
+    // TUI, `protolens findings` and the MCP server can't disagree.
+    match prototools_findings::classify(stats, current) {
+        Verdict::Mismatch { current, best } => HeatDisplay::Cue(HeatCue {
             t: heat_fraction(best, anchor),
-            kind: HeatCueKind::Mismatch {
-                current: None,
-                best,
-            },
+            kind: HeatCueKind::Mismatch { current, best },
         }),
-        Some(current) if current < best => HeatDisplay::Cue(HeatCue {
-            t: heat_fraction(best, anchor),
-            kind: HeatCueKind::Mismatch {
-                current: Some(current),
-                best,
-            },
-        }),
-        Some(current) if current == best && stats.best_count > 1 => HeatDisplay::Cue(HeatCue {
-            t: heat_fraction(best, anchor),
-            kind: HeatCueKind::Tie {
-                tie_count: stats.best_count,
-                score: best,
-            },
+        Verdict::Tie { tie_count, score } => HeatDisplay::Cue(HeatCue {
+            t: heat_fraction(score, anchor),
+            kind: HeatCueKind::Tie { tie_count, score },
         }),
         // The unique optimum: the current type is the best fit for
         // these bytes and nothing else ties it. Settled, with a number
         // both halves agree on (spec 0331).
-        Some(current) => HeatDisplay::Settled {
-            score: Some(current),
-        },
+        Verdict::Settled { score } => HeatDisplay::Settled { score },
     }
 }

@@ -481,7 +481,7 @@ let
   # and maturin each wheel's module from them, so everything that ships is
   # copied out of it:
   #
-  #   $out/bin/{prototext,protolens,protoscan}
+  #   $out/bin/{prototext,protolens,protoscan,prototools-mcp,…}
   #   $out/wheels/<dist>-<version>-cp313-cp313-<platform>.whl
   #
   # The wheels are maturin's (spec 0409 S3), built from each extension's
@@ -574,7 +574,7 @@ let
       cp ${profileDir}/prototext \
          ${profileDir}/protolens ${profileDir}/protoscan \
          ${profileDir}/protoback ${profileDir}/git-seriate \
-         ${profileDir}/git-seriate-fdp $out/bin/
+         ${profileDir}/git-seriate-fdp ${profileDir}/prototools-mcp $out/bin/
     '' + pkgs.lib.concatMapStrings (e:
       let
         committed = "${e.crateDir}/${e.libName}/${e.libName}.pyi";
@@ -727,6 +727,23 @@ let
   '');
 
   # ---------------------------------------------------------------------------
+  # prototools-mcp — an MCP server for agents, over stdio (spec 0543). Copied
+  # out of workspaceBuild: a workspace member, built with the rest.
+  # ---------------------------------------------------------------------------
+  prototoolsMcp = pkgs.runCommand "prototools-mcp-${workspaceVersion}" {
+    meta = metaCommon // {
+      description = "An MCP server for agents reverse-engineering protobuf in binaries";
+      mainProgram = "prototools-mcp";
+    };
+    passthru.tests = { inherit rustTests; };
+  } (''
+    mkdir -p $out/bin
+    cp ${workspaceBuild}/bin/prototools-mcp $out/bin/
+  '' + whenRunnable ''
+    $out/bin/prototools-mcp --version | grep -qF ${workspaceVersion}
+  '');
+
+  # ---------------------------------------------------------------------------
   # protolens — interactive TUI to decode/navigate/extract a binary protobuf.
   # It always takes an explicit --descriptor-set (spec 0111 v1, no embedded
   # WKT fallback). Its binary comes out of workspaceBuild with the others.
@@ -844,6 +861,7 @@ in {
     protoback
     gitSeriate
     gitSeriateFdp
+    prototoolsMcp
     protolens
     neovimLean
     bufLean

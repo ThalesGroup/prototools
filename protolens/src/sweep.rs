@@ -58,7 +58,10 @@ use crate::decode::RankedCandidates;
 ///
 /// Declared here, in the module every walking thread is spawned from, so
 /// that no walker can silently miss it.
-pub(crate) const SCORING_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
+///
+/// Since spec 0543 S13 the findings library spawns scoring threads too,
+/// so the constant is its, re-exported here.
+pub(crate) use prototools_findings::SCORING_THREAD_STACK_SIZE;
 
 /// How many parts the roots are cut into, independently of how many
 /// threads will walk them (spec 0218 S1).
@@ -101,9 +104,10 @@ pub(crate) const SWEEP_PARTS: usize = 24;
 /// Root FQDNs are unique, so this is a *total* order on the candidates.
 /// That is what makes a sharded result identical to a whole-sweep one
 /// rather than merely equivalent up to tie order.
-pub(crate) fn candidate_order(a: &(String, i64), b: &(String, i64)) -> Ordering {
-    b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
-}
+///
+/// Since spec 0543 S13 it is the findings library's, whose per-node
+/// ranking must equal this sweep's.
+pub(crate) use prototools_findings::candidate_order;
 
 /// How many CPUs this process may actually run on, cached.
 ///
@@ -926,6 +930,32 @@ mod tests {
                 "the ranking must not depend on how many threads produced it \
                  (jobs = {jobs})"
             );
+        }
+    }
+
+    /// Spec 0543 S13: the findings library ranks a node's range on one
+    /// thread, against every root, where this sweep shards the roots. The
+    /// two must give the same ranking, or `protolens findings` and the MCP
+    /// server would disagree with the TUI's heat cues. Every sub-range of
+    /// the fixture, cut or not.
+    #[test]
+    fn findings_match_the_sweep() {
+        let graph = many_root_graph();
+        let blob = scorable_blob();
+        for start in 0..blob.len() {
+            for end in start + 1..=blob.len() {
+                for cut in [false, true] {
+                    let opts = ScoringOpts {
+                        end_undeclared: cut,
+                        ..crate::override_pane::scoring_opts()
+                    };
+                    assert_eq!(
+                        prototools_findings::ranked(&blob[start..end], graph.graph(), &opts, None),
+                        ranked(&blob[start..end], graph.graph(), 4, None, cut),
+                        "{start}..{end}, cut: {cut}"
+                    );
+                }
+            }
         }
     }
 

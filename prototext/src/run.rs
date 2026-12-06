@@ -20,7 +20,7 @@ use prototext_core::{
 };
 use prototext_graph::score::{
     load::{load_graph, LoadedGraph},
-    score_all, score_one, MinScore, ScoringOpts,
+    score_all, score_one, EntryScore, MinScore, ScoringOpts,
 };
 
 use crate::inputs::{expand_path, refuse_ranges, InputFile};
@@ -233,15 +233,33 @@ pub fn infer_type(
             .map_err(|e: CodecError| format!("encoding prototext to binary: {}", e))?;
         binary_buf.as_ref()
     };
+    judge_ranking(&rank_types(pb_bytes, graph, scoring_opts), min_score)
+}
 
-    let mut results = score_all(pb_bytes, graph, scoring_opts);
+/// Every root of `graph` scored against the wire bytes `pb`, in the order
+/// [`infer_type`] judges them: the non-vetoed first, by score then name,
+/// then the vetoed by name. Shared with prototools-mcp's `guess_type`
+/// (spec 0543 S4), which lists the candidates with their counters.
+pub fn rank_types<'g>(
+    pb: &[u8],
+    graph: &'g LoadedGraph,
+    scoring_opts: &ScoringOpts,
+) -> Vec<EntryScore<'g>> {
+    let mut results = score_all(pb, graph, scoring_opts);
     results.sort_by(|a, b| match (a.vetoed, b.vetoed) {
         (false, true) => std::cmp::Ordering::Less,
         (true, false) => std::cmp::Ordering::Greater,
         (true, true) => a.fqdn.cmp(b.fqdn),
         (false, false) => b.score().cmp(&a.score()).then(a.fqdn.cmp(b.fqdn)),
     });
+    results
+}
 
+/// [`infer_type`]'s verdict on a [`rank_types`] ranking (spec 0389).
+pub fn judge_ranking(
+    results: &[EntryScore<'_>],
+    min_score: MinScore,
+) -> Result<InferOutcome, String> {
     if results.is_empty() {
         return Err("schema DB is empty; cannot infer message type".into());
     }
@@ -257,37 +275,13 @@ pub fn infer_type(
         .collect();
 
     if tied.len() > 1 {
-        let mut ambiguous: Vec<InferredType> = tied
-            .iter()
-            .map(|r| InferredType {
-                fqdn: r.fqdn.to_owned(),
-                score: r.score(),
-                matches: r.matches,
-                unknowns: r.unknowns,
-                out_of_range: r.out_of_range,
-                non_canonical: r.non_canonical,
-                mismatches: r.mismatches,
-                truncated: r.truncated,
-                packing: r.packing,
-            })
-            .collect();
+        let mut ambiguous: Vec<InferredType> = tied.iter().map(|r| inferred(r)).collect();
         ambiguous.sort_by(|a, b| a.fqdn.cmp(&b.fqdn));
         ambiguous.truncate(MAX_AMBIGUOUS_TYPES);
         return Ok(InferOutcome::Ambiguous(ambiguous));
     }
 
-    let winner = &non_vetoed[0];
-    let inferred = InferredType {
-        fqdn: winner.fqdn.to_owned(),
-        score: top_score,
-        matches: winner.matches,
-        unknowns: winner.unknowns,
-        out_of_range: winner.out_of_range,
-        non_canonical: winner.non_canonical,
-        mismatches: winner.mismatches,
-        truncated: winner.truncated,
-        packing: winner.packing,
-    };
+    let inferred = inferred(non_vetoed[0]);
     if !min_score.admits(top_score) {
         return Ok(InferOutcome::BelowThreshold {
             best: inferred,
@@ -295,6 +289,21 @@ pub fn infer_type(
         });
     }
     Ok(InferOutcome::Unique(inferred))
+}
+
+/// One entry's counters, owned.
+fn inferred(r: &EntryScore<'_>) -> InferredType {
+    InferredType {
+        fqdn: r.fqdn.to_owned(),
+        score: r.score(),
+        matches: r.matches,
+        unknowns: r.unknowns,
+        out_of_range: r.out_of_range,
+        non_canonical: r.non_canonical,
+        mismatches: r.mismatches,
+        truncated: r.truncated,
+        packing: r.packing,
+    }
 }
 
 /// Spec 0542 S5: the decode header for one render — `# Range:` for a
@@ -761,7 +770,7 @@ fn resolve_root_desc(desc_ctx: &DescriptorContext, lookup: &str) -> Result<Messa
 /// hold the returned guard for at least that long — it clears the extension
 /// loader on drop.
 #[must_use]
-fn install_loaders(desc_ctx: &mut DescriptorContext) -> ExtLoaderGuard {
+pub fn install_loaders(desc_ctx: &mut DescriptorContext) -> ExtLoaderGuard {
     // SAFETY: `desc_ctx` outlives every rendering call that uses this loader.
     // The loader is cleared by `clear_any_loader()` before the caller that
     // holds `desc_ctx` returns, so the raw pointer is never dangling.

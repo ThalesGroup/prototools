@@ -68,6 +68,15 @@ user of `main`:
 
 ### Changed, needing action
 
+- Build: `prototools-mcp` is a workspace member (spec 0543 S1), so
+  rmcp, tokio and 31 other crates are in the lock and in our dependency
+  layer, and `workspace-hack` unifies the features rmcp asks for: serde
+  and serde_json `rc` and `alloc`, indexmap `serde`, mio `net`, typenum
+  `const-generics`. A consumer built on our layers rebuilds them; one
+  with its own lock resolving these crates must allow those features.
+  No package already in the lock changes version (`futures` stays at
+  0.3.32).
+
 - git-seriate-fdp `advise` (spec 0541): `fixups.yaml` never moves a file
   into one it prunes. Groups are decided newest first, backward moves
   after forward ones; a forward move into a file then moved backward
@@ -84,6 +93,39 @@ user of `main`:
 
 ### Added
 
+- prototools-mcp: an MCP server for agents (spec 0543), over stdio, on
+  our libraries. Five tools, each returning bounded JSON that names the
+  database that answered:
+  - `guess_type`: candidates with their counters, and a verdict (clear,
+    ambiguous with how many tie, none) with the winner's margin;
+  - `decode`: the fields in document order, with paths of field numbers
+    (`3[2]/1`), names, types, offsets and values; a `bytes` value's place
+    as `FILE@START..END`; depth and field budgets, and a cursor;
+  - `show_type`: a type's fields or values, nested types, extensions and
+    the types it uses; a short name is resolved;
+  - `address_range`: an ELF virtual address and length to the file bytes
+    holding them, as `FILE@START..END`;
+  - `findings`: protolens' Findings view without a terminal (below).
+
+  `--descriptor-set` (or `PROTOTEXT_DESCRIPTOR_SET`), and a per-call
+  `descriptor_set`; `--root DIR` (files outside are refused),
+  `--max-blob`, `--max-result`, `--deadline`. Built on rmcp, the Rust MCP
+  SDK, and tokio.
+- protolens: `BLOB findings`, the TUI's Findings view without a terminal
+  (spec 0543 S16): every length-delimited node or group another type fits
+  better (mismatch) or as well (tie), one JSON line each, with its path
+  in field numbers, its bytes as `FILE@START..END`, the best types and
+  their score; then a summary line. `--field PATH`, `--max-nodes N`.
+- prototools-findings (library): what defines a finding, shared by
+  protolens' heat cues, `protolens findings` and `prototools-mcp`. The
+  TUI's cues are unchanged.
+- fdp-scan: `elf`, an ELF reader (spec 0543 S7): virtual addresses to file
+  offsets through the loadable segments, and back to a section and
+  address. ELF32 and ELF64, both byte orders; only the headers and
+  tables are read.
+- prototext (library): `rank_types` and `judge_ranking`, `infer_type`'s
+  ranking and verdict apart; `install_loaders` is public.
+  prototext-schema: `LazyPool::load_extensions_of`, `file_count`.
 - integrations/ida: IDA Pro 9.5 for Nix (spec 0544), from the installer
   you add to the store (IDA is not provided): `ida-pro`, `idalib-python`
   (Python with idalib), two MCP servers for IDA, headless (`idalib-mcp`,

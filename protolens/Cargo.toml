@@ -26,6 +26,7 @@ clap                  = { version = "4.5", features = ["derive", "env"] }
 clap_complete         = { version = "4.5", features = ["unstable-dynamic"] }
 prototools-complete   = { workspace = true }
 prototools-affinity   = { workspace = true }
+prototools-findings   = { workspace = true }
 clap_mangen           = "0.2"
 memchr                = "2"
 # `unstable-rendered-line-info` is `Paragraph::line_count`, which is how
@@ -45,6 +46,8 @@ regex-syntax          = "0.8"
 crossterm             = "0.29"
 serde                 = { version = "1.0", features = ["derive"] }
 serde_norway          = "0.9"
+# `findings`' JSON lines (spec 0543 S16).
+serde_json            = "1"
 sha2                  = "0.10"
 tree-sitter           = "0.26.11"
 tree-sitter-highlight = "0.26.11"
@@ -65,3 +68,7 @@ nix  = { version = "0.29", features = ["poll", "process", "sched", "signal", "te
 # which uses it for the same purpose.
 signal-hook = "0.3"
 
+[dev-dependencies]
+# descriptor.proto's descriptor and scoring graph, as a database for
+# tests/batch_findings.rs (spec 0543 S16).
+prototext = { workspace = true }

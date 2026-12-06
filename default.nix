@@ -1391,7 +1391,7 @@ let
     rust.rustFmt rust.rustClippy rust.rustTests rust.descriptorAccessCheck rust.hakariCheck
     rust.prototext rust.protolens
     rust.prototextCodec rust.fdpScanLib rust.prototextGraphLib
-    rust.protoscan rust.gitSeriate rust.gitSeriateFdp
+    rust.protoscan rust.gitSeriate rust.gitSeriateFdp rust.prototoolsMcp
     python.fdpScanTests python.prototextCodecTests
     python.pythonLint python.pythonRuff
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
@@ -1457,7 +1457,7 @@ let
     rust.rustFmt rust.rustTests rust.descriptorAccessCheck rust.hakariCheck
     rust.prototext rust.protolens
     rust.prototextCodec rust.fdpScanLib rust.prototextGraphLib
-    rust.protoscan rust.gitSeriate rust.gitSeriateFdp
+    rust.protoscan rust.gitSeriate rust.gitSeriateFdp rust.prototoolsMcp
     python.fdpScanTests python.prototextCodecTests
     python.pythonLint python.pythonRuff
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
@@ -1736,6 +1736,7 @@ builtins.mapAttrs
   nixpkgs-staging-unstable = nixpkgsStagingUnstable;
   prototext-fixtures-check = prototextFixturesCheck;
   protoscan            = rust.protoscan;
+  prototools-mcp       = rust.prototoolsMcp;
   protoback            = rust.protoback;
   git-seriate          = rust.gitSeriate;
   git-seriate-fdp      = rust.gitSeriateFdp;

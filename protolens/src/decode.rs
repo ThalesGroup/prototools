@@ -423,7 +423,9 @@ pub(crate) fn read_descriptor_file(path: &Path) -> Result<Vec<u8>, DecodeError> 
 /// `score_all` sweep — the shape `override_pane::inferred_candidates`
 /// and `heat_worker::HeatCaches` both traffic in, named here so the
 /// signatures that thread it through say what they carry.
-pub type RankedCandidates = Vec<(String, i64)>;
+///
+/// Since spec 0543 S13 it is the findings library's `Ranking`.
+pub type RankedCandidates = prototools_findings::Ranking;
 
 /// The veto/tie-break/floor winner-selection rule, applied to an
 /// already-ranked candidate list.

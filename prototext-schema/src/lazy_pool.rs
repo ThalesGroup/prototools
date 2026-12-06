@@ -266,6 +266,33 @@ impl LazyPool {
         Ok(())
     }
 
+    /// How many files the index knows (spec 0543 S2: a database is named
+    /// with its counts).
+    pub fn file_count(&self) -> usize {
+        self.index.file_to_span.len()
+    }
+
+    /// Load every file that extends `extendee_fqdn`, so that the pool's
+    /// `all_extensions` of it is complete (spec 0543 S6). The index keys
+    /// extensions as `extendee/number`.
+    pub fn load_extensions_of(
+        &mut self,
+        extendee_fqdn: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let prefix = format!("{}/", extendee_fqdn.trim_start_matches('.'));
+        let files: Vec<String> = self
+            .index
+            .ext_to_file
+            .iter()
+            .filter(|(key, _)| key.as_str().starts_with(&prefix))
+            .map(|(_, file)| file.as_str().to_owned())
+            .collect();
+        for file in files {
+            self.ensure_loaded(&file)?;
+        }
+        Ok(())
+    }
+
     /// Every type name the index knows, sorted.
     ///
     /// Messages and enums, nested types included — this set is equal to the

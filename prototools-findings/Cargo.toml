@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name        = "prototools-findings"
+version.workspace    = true
+edition     = "2021"
+description = "Which nodes of a protobuf message another type fits better or as well: protolens' Findings, without a terminal"
+license     = "MIT"
+repository.workspace = true
+keywords    = ["protobuf", "schema", "inference"]
+categories  = ["encoding", "parsing"]
+
+[dependencies]
+prototext-core  = { workspace = true }
+prototext-graph = { workspace = true }
+workspace-hack  = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+# The embedded descriptor.proto and its scoring graph, for fixtures.
+prototext = { workspace = true }

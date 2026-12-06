@@ -1,0 +1,291 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+//! prototools-mcp: an MCP server for agents (spec 0543), over stdio.
+//!
+//! The protocol is rmcp's (G5). The work is the engine's, on a thread of
+//! its own that owns the databases; a call is handed to it and awaited
+//! with a deadline (S9), so the protocol side stays responsive.
+
+mod args;
+mod engine;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use clap::Parser;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+use crate::args::*;
+use crate::engine::{Config, Engine};
+
+/// An MCP server for agents reverse-engineering protobuf in binaries:
+/// guess a blob's type, decode it, describe a type, map an ELF address to
+/// file bytes, and list the nodes another type fits better. It speaks MCP
+/// over stdio; an MCP client starts it.
+#[derive(Parser)]
+#[command(name = "prototools-mcp", version)]
+struct Cli {
+    /// The schema database: a descriptor set with its scoring graph
+    /// beside it, as reproto builds one. Without it, the built-in
+    /// well-known types.
+    #[arg(
+        long = "descriptor-set",
+        env = "PROTOTEXT_DESCRIPTOR_SET",
+        value_name = "PATH"
+    )]
+    descriptor_set: Option<PathBuf>,
+
+    /// A directory the server may read files from, repeatable; the
+    /// working directory when none is given. Paths outside are refused.
+    #[arg(long = "root", value_name = "DIR")]
+    roots: Vec<PathBuf>,
+
+    /// The largest blob read, in bytes.
+    #[arg(long = "max-blob", value_name = "BYTES", default_value_t = 64 << 20)]
+    max_blob: u64,
+
+    /// The largest result, in bytes of JSON; past it, lists are cut and
+    /// say so, and decode and findings continue with a cursor.
+    #[arg(long = "max-result", value_name = "BYTES", default_value_t = 64 << 10)]
+    max_result: usize,
+
+    /// Seconds a call may take.
+    #[arg(long = "deadline", value_name = "SECONDS", default_value_t = 10)]
+    deadline: u64,
+
+    /// Threads for findings' sweep; every available CPU by default.
+    #[arg(long = "jobs", short = 'j', value_name = "N")]
+    jobs: Option<usize>,
+}
+
+/// One call for the engine.
+enum Call {
+    GuessType(GuessType),
+    Decode(Decode),
+    ShowType(ShowType),
+    AddressRange(AddressRange),
+    Findings(Findings),
+}
+
+type Job = (Call, oneshot::Sender<Result<Value, String>>);
+
+#[derive(Clone)]
+struct Server {
+    jobs: mpsc::Sender<Job>,
+    deadline: Duration,
+    max_result: usize,
+    tool_router: ToolRouter<Server>,
+}
+
+#[tool_router]
+impl Server {
+    /// Spec 0543 S4.
+    #[tool(
+        description = "Guess a protobuf blob's message type: candidates with their scores and counters, best first. The verdict is clear (one best type), ambiguous (`tied` types share the top score) or none (nothing fits). The result names the database that answered."
+    )]
+    async fn guess_type(
+        &self,
+        Parameters(a): Parameters<GuessType>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("guess_type", Call::GuessType(a)).await)
+    }
+
+    /// Spec 0543 S5.
+    #[tool(
+        description = "Decode a protobuf blob as a type (guessed when not given), as a flat list of fields in document order, each with its path of field numbers, name, type, byte offsets and value. A bytes value gives its first bytes in hex and, for a file, its place as FILE@START..END for another call. Large messages continue with `cursor`; `field` decodes one field only."
+    )]
+    async fn decode(&self, Parameters(a): Parameters<Decode>) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("decode", Call::Decode(a)).await)
+    }
+
+    /// Spec 0543 S6.
+    #[tool(
+        description = "Describe a message or enum type of the database: its fields or values, nested types, extensions, and the types it uses. A short name matching several types returns their full names."
+    )]
+    async fn show_type(
+        &self,
+        Parameters(a): Parameters<ShowType>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("show_type", Call::ShowType(a)).await)
+    }
+
+    /// Spec 0543 S8.
+    #[tool(
+        description = "Map an ELF virtual address and length to the file bytes holding them, as FILE@START..END for guess_type, decode and findings. These are the bytes on disk, not as loaded, relocated or patched: pass those as hex instead."
+    )]
+    async fn address_range(
+        &self,
+        Parameters(a): Parameters<AddressRange>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("address_range", Call::AddressRange(a)).await)
+    }
+
+    /// Spec 0543 S15.
+    #[tool(
+        description = "List the nodes of a decoded message that another type fits better (mismatch: an unknown field or bytes holding a message, say) or as well (tie), each with its path for decode's `field`, its bytes, and the best types. Each node is scored against every type, so this costs more than decode; `max_nodes` and `cursor` pace it."
+    )]
+    async fn findings(
+        &self,
+        Parameters(a): Parameters<Findings>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("findings", Call::Findings(a)).await)
+    }
+}
+
+impl Server {
+    /// Hands `call` to the engine and waits for it, at most the deadline.
+    async fn call(&self, tool: &str, call: Call) -> CallToolResult {
+        let (tx, rx) = oneshot::channel();
+        if self.jobs.send((call, tx)).is_err() {
+            return failed("the engine has stopped".to_string());
+        }
+        match tokio::time::timeout(self.deadline, rx).await {
+            Ok(Ok(Ok(value))) => CallToolResult::success(vec![ContentBlock::text(
+                bounded(value, self.max_result).to_string(),
+            )]),
+            Ok(Ok(Err(e))) => failed(format!("{tool}: {e}")),
+            Ok(Err(_)) => failed(format!("{tool}: the engine stopped during the call")),
+            Err(_) => failed(format!(
+                "{tool}: past the deadline of {} s; the server finishes it before the next call",
+                self.deadline.as_secs()
+            )),
+        }
+    }
+}
+
+fn failed(message: String) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message)])
+}
+
+/// S9: a result over `max` bytes of JSON has its longest lists halved
+/// until it fits, each cut saying how many it left out.
+fn bounded(mut value: Value, max: usize) -> Value {
+    while value.to_string().len() > max {
+        let Some(obj) = value.as_object_mut() else {
+            break;
+        };
+        let longest = obj
+            .iter()
+            .filter_map(|(k, v)| v.as_array().map(|a| (k.clone(), a.len())))
+            .filter(|(_, n)| *n > 1)
+            .max_by_key(|(_, n)| *n);
+        let Some((key, n)) = longest else { break };
+        let keep = n / 2;
+        if let Some(Value::Array(a)) = obj.get_mut(&key) {
+            a.truncate(keep);
+        }
+        let omitted = format!("{key}_omitted");
+        let before = obj.get(&omitted).and_then(Value::as_u64).unwrap_or(0);
+        obj.insert(omitted, Value::from(before + (n - keep) as u64));
+    }
+    value
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
+        )
+    }
+}
+
+/// The engine's loop: one call at a time, a panic reported as a failed
+/// call (S10), the server kept running.
+fn serve_calls(mut engine: Engine, jobs: mpsc::Receiver<Job>) {
+    for (call, reply) in jobs {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match call {
+            Call::GuessType(a) => engine.guess_type(a),
+            Call::Decode(a) => engine.decode(a),
+            Call::ShowType(a) => engine.show_type(a),
+            Call::AddressRange(a) => engine.address_range(a),
+            Call::Findings(a) => engine.findings(a),
+        }))
+        .unwrap_or_else(|panic| {
+            let what = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            Err(format!("internal error: {what}"))
+        });
+        // The caller may have given up at its deadline.
+        let _ = reply.send(result);
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let roots = if cli.roots.is_empty() {
+        vec![PathBuf::from(".")]
+    } else {
+        cli.roots
+    };
+    let threads = cli.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    });
+    let engine = match Engine::new(Config {
+        descriptor_set: cli.descriptor_set,
+        roots,
+        max_blob: cli.max_blob,
+        max_result: cli.max_result,
+        deadline: Duration::from_secs(cli.deadline),
+        threads,
+    }) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("prototools-mcp: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (tx, rx) = mpsc::channel();
+    // The engine scores on this thread too: the scoring walk's stack.
+    let worker = std::thread::Builder::new()
+        .name("engine".to_string())
+        .stack_size(prototools_findings::SCORING_THREAD_STACK_SIZE)
+        .spawn(move || serve_calls(engine, rx));
+    if let Err(e) = worker {
+        eprintln!("prototools-mcp: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("prototools-mcp: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let server = Server {
+        jobs: tx,
+        deadline: Duration::from_secs(cli.deadline),
+        max_result: cli.max_result,
+        tool_router: Server::tool_router(),
+    };
+    let served = runtime.block_on(async {
+        let running = server.serve(rmcp::transport::stdio()).await?;
+        running.waiting().await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    });
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("prototools-mcp: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

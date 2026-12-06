@@ -107,7 +107,7 @@ pub fn inferred_candidates(
 /// being wrong is a candidate list charged five points where an empty
 /// one would also have been defensible.
 pub fn ends_where_the_bytes_end(range: &std::ops::Range<usize>, blob_len: usize) -> bool {
-    range.end >= blob_len
+    prototools_findings::ends_where_the_bytes_end(range, blob_len)
 }
 
 /// A single candidate's inferred score, scored alone (spec 0154 G1) —

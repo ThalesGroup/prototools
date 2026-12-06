@@ -6,8 +6,9 @@
 #
 # Produces $out/ with one tarball per publishable workspace crate:
 #   tree-sitter-textproto, prototext-upb, prototext-core, prototext-graph, prototext-schema,
-#   prototools-complete, prototools-affinity, prototext, fdp-scan, protoscan,
-#   prototext-lens, seriation, git-seriate, git-seriate-fdp
+#   prototools-complete, prototools-affinity, prototext, fdp-scan,
+#   prototools-findings, protoscan, prototext-lens, prototools-mcp, seriation,
+#   git-seriate, git-seriate-fdp
 # (that is also their dependency order: the list scripts/publishable-crates
 # gives the release scripts, which this one must match — spec 0412 S3).
 #
@@ -76,6 +77,7 @@ prototext-graph  = { path = "$PWD/prototext-graph" }
 prototext-schema = { path = "$PWD/prototext-schema" }
 prototools-complete = { path = "$PWD/prototools-complete" }
 prototools-affinity = { path = "$PWD/prototools-affinity" }
+prototools-findings = { path = "$PWD/prototools-findings" }
 prototext        = { path = "$PWD/prototext" }
 fdp-scan         = { path = "$PWD/fdp-scan" }
 seriation        = { path = "$PWD/seriation" }
@@ -96,8 +98,10 @@ EOF
     cargo package -p prototools-affinity --no-verify
     cargo package -p prototext        --no-verify
     cargo package -p fdp-scan         --no-verify
+    cargo package -p prototools-findings --no-verify
     cargo package -p protoscan        --no-verify
     cargo package -p prototext-lens   --no-verify
+    cargo package -p prototools-mcp   --no-verify
     cargo package -p seriation        --no-verify
     cargo package -p git-seriate      --no-verify
     cargo package -p git-seriate-fdp  --no-verify
@@ -114,8 +118,10 @@ EOF
     cp target/package/prototools-affinity-*.crate $out/
     cp target/package/prototext-*.crate        $out/
     cp target/package/fdp-scan-*.crate         $out/
+    cp target/package/prototools-findings-*.crate $out/
     cp target/package/protoscan-*.crate        $out/
     cp target/package/prototext-lens-*.crate   $out/
+    cp target/package/prototools-mcp-*.crate   $out/
     cp target/package/seriation-*.crate        $out/
     cp target/package/git-seriate-[0-9]*.crate $out/
     cp target/package/git-seriate-fdp-*.crate  $out/

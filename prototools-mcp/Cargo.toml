@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name        = "prototools-mcp"
+version.workspace    = true
+edition     = "2021"
+description = "An MCP server for agents reverse-engineering protobuf: guess a blob's type, decode it, describe types, map ELF addresses, list findings"
+license     = "MIT"
+repository.workspace = true
+keywords    = ["protobuf", "mcp", "reverse-engineering"]
+categories  = ["encoding", "command-line-utilities"]
+
+[[bin]]
+name = "prototools-mcp"
+path = "src/main.rs"
+
+[dependencies]
+prototext           = { workspace = true }
+prototext-core      = { workspace = true }
+prototext-graph     = { workspace = true }
+prototools-complete = { workspace = true }
+prototools-findings = { workspace = true }
+fdp-scan            = { workspace = true }
+workspace-hack      = { version = "0.1", path = "../workspace-hack" }
+clap                = { version = "4.5", features = ["derive", "env"] }
+base64              = "0.22"
+serde               = { version = "1.0", features = ["derive"] }
+serde_json          = "1"
+# The MCP SDK (spec 0543 S1): its server, its tool macros, stdio. Only
+# this binary depends on it and on tokio.
+rmcp                = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"] }
+# A current-thread runtime: the work is the engine thread's; "sync" for
+# its replies, "time" for the deadline.
+tokio               = { version = "1", default-features = false, features = ["rt", "io-std", "macros", "sync", "time"] }
