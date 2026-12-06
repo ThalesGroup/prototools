@@ -93,6 +93,10 @@ user of `main`:
 
 ### Added
 
+- Build: consumer-features: the first consumer's fragment gains
+  `tracing-core`'s default features (spec 0530), which rmcp's arrival
+  made a crate we lock; our lock gains `valuable` 0.1.1, `tracing-core`'s
+  edge to it. Our layers rebuild `tracing-core` and what is above it.
 - Build: `consumerLock` writes the consumer's lock in cargo's order (two
   versions of a crate, `0.9.6` before `0.10.3`), and keeps an edge the
   consumer's features give one of our packages, reporting it as a feature

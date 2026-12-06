@@ -57,6 +57,7 @@ smallvec = { version = "1", default-features = false, features = ["write"] }
 subtle = { version = "2", default-features = false, features = ["i128"] }
 tar = { version = "0.4" }
 time = { version = "0.3", features = ["local-offset"] }
+tracing-core = { version = "0.1" }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
 winnow = { version = "0.7", features = ["simd"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
