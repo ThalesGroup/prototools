@@ -18,7 +18,8 @@ your license. These recipes only package what you bring.
 
 1. Download the installer `ida-pro_95_x64linux.run` from
    <https://my.hex-rays.com/dashboard/download-center/installers/release/9.5/ida-pro>.
-2. Add it to the Nix store:
+2. Add it to the Nix store, then keep it there (see [Keeping the
+   installer](#keeping-the-installer)):
 
        nix-store --add-fixed sha256 ida-pro_95_x64linux.run
 
@@ -47,15 +48,31 @@ IDA MCP server per agent session, so pick one:
 
 ## IDA Free
 
+**IDA Free is GUI only, for people. Agents need IDA Pro.** IDA Free 9.3
+has neither idalib nor IDAPython nor `idat`, so it runs no MCP server, no
+script and nothing headless: only the `ida` GUI.
+
+This is nixpkgs' `ida-free` (9.3), as it is. nixpkgs doesn't download its
+installer either: it sits behind your Hex-Rays account too. Download
+`ida-free-pc_93_x64linux.run`, then add it and build:
+
+    nix-store --add-fixed sha256 ida-free-pc_93_x64linux.run
     nix-build integrations/ida -A ida-free
 
-This is nixpkgs' `ida-free` (9.3), as it is; its installer also comes
-from your Hex-Rays account. `idalib-python` and the MCP servers are built
-on IDA Pro's idalib, so they need IDA Pro. What IDA Free itself supports
-for agents is not checked yet.
+## Keeping the installer
+
+An installer added with `nix-store --add-fixed` is not a garbage-collector
+root: `nix-collect-garbage` deletes it, and the next build stops at
+`requireFile` again. Root it, with the store path `--add-fixed` printed:
+
+    nix-store --add-root ~/.local/state/ida-installer -r /nix/store/...-ida-pro_95_x64linux.run
+
+The root is a symlink. Removing it lets the installer be collected again.
 
 ## What is checked
 
 Our checks only evaluate these recipes; nothing is built, since we have
 neither the installer nor a license. Each revision that changes them is
-built and smoke-tested by a user with an IDA Pro license.
+built and smoke-tested by a user with an IDA Pro license: on 7d02011e,
+every attribute built, idalib opened a database, and both MCP servers
+answered `tools/list`; IDA Free built, without idalib, IDAPython or `idat`.

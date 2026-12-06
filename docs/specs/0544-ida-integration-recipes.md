@@ -116,3 +116,15 @@ running it needs a license.
 `nix-instantiate integrations/ida -A NAME` gives. Nothing built here (N2):
 the build and smoke test are prototools' (test plan 2). The Python of our
 pin is 3.13, where the recipes' fixes were developed on 3.14.
+
+Test plan 2, by prototools on 7d02011e (2026-12-06):
+- `ida-pro`, `idalib-python`, `idalib-mcp` and `hexrays-ida-mcp` built;
+  idalib opened a small ELF (2,613 functions) under Python 3.13; the
+  community server listed 66 tools, Hex-Rays' 6. No difference from 3.14
+  was found.
+- `ida-free` built from an installer added by hand. Against IDA Pro's
+  tree it lacks idalib, IDAPython (`python/`, `idapyswitch`) and `idat`:
+  GUI only, so nothing for agents (S5 holds). Checked again here on the
+  built trees.
+- Neither installer is a garbage-collector root: the README says how to
+  root one.
