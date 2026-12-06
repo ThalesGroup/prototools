@@ -1407,6 +1407,8 @@ let
   ]
   # Spec 0534 S3: our invariant, in either profile (nothing compiled).
   ++ [ consumer.noMixedLibraryUnit ]
+  # Spec 0544 S6: IDA exists on x86_64 Linux only.
+  ++ pkgs.lib.optional (pkgs.stdenv.hostPlatform.system == "x86_64-linux") idaRecipesEval
   # The consumers: their quick tests in ci-quick, their release ones in the
   # release ci (spec 0534).
   ++ (if cargoProfile == "quick" then builtins.attrValues consumerTests
@@ -1427,6 +1429,25 @@ let
     fi
     touch $out
   '';
+
+  # Spec 0544 S6: the IDA recipes, evaluated only. Their installer sits
+  # behind a login, so nothing is built: each derivation is computed
+  # (instantiated), which a broken recipe fails. On the main pin's own
+  # source, unfree packages allowed (IDA's license).
+  idaRecipesEval =
+    let
+      ida = import ./integrations/ida {
+        pkgs = import pkgs.path {
+          inherit (pkgs) system;
+          config.allowUnfree = true;
+        };
+      };
+      drvs = map (d: builtins.unsafeDiscardStringContext d.drvPath) [
+        ida.ida-pro ida.idalib-python ida.idalib-mcp ida.idapro-py ida.hexrays-ida-mcp
+        ida.ida-free
+      ];
+    in
+    pkgs.writeText "ida-recipes-eval" (builtins.concatStringsSep "\n" drvs + "\n");
 
   ci = pkgs.linkFarmFromDrvs "ci" ciMembers;
 

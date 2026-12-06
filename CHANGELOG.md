@@ -84,6 +84,13 @@ user of `main`:
 
 ### Added
 
+- integrations/ida: IDA Pro 9.5 for Nix (spec 0544), from the installer
+  you add to the store (IDA is not provided): `ida-pro`, `idalib-python`
+  (Python with idalib), two MCP servers for IDA, headless (`idalib-mcp`,
+  the community `ida-pro-mcp`, the default; `hexrays-ida-mcp`, Hex-Rays'
+  official one), and nixpkgs' `ida-free`. `nix-build integrations/ida -A
+  NAME`. CI only evaluates them; a user with an IDA Pro license builds and
+  smoke-tests each change.
 - prototext, protolens: a blob can be a byte range of a file,
   `FILE@START..END`, as `protoscan --origin` prints it: END exclusive,
   decimal or `0x` hexadecimal (spec 0542). prototext's `decode`,
