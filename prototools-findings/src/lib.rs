@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 use std::thread;
@@ -325,6 +325,94 @@ pub fn nodes(spans: &[NodeSpan], fqdns: &FqdnTable, buf: &[u8]) -> Vec<Node> {
         depth += 1;
     }
     out
+}
+
+/// Which nodes a sweep asks (spec 0547 S5, S7): those under `field` (a
+/// path from [`parse_path`]), and of them, only those whose payload is
+/// within `len` bytes are swept. An error when no node is under `field`.
+pub fn select(
+    nodes: &mut Vec<Node>,
+    field: Option<&[(u32, u32)]>,
+    len: RangeInclusive<usize>,
+) -> Result<(), String> {
+    if let Some(only) = field {
+        nodes.retain(|n| {
+            n.path.len() >= only.len()
+                && n.path.iter().zip(only).all(|(s, &(number, occurrence))| {
+                    s.number == number && s.occurrence == occurrence
+                })
+        });
+        if nodes.is_empty() {
+            return Err("no such field".to_string());
+        }
+    }
+    for n in nodes.iter_mut() {
+        n.swept &= len.contains(&n.payload.len());
+    }
+    Ok(())
+}
+
+/// A kind of finding, to list only that kind (spec 0547 S6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindingKind {
+    Mismatch,
+    Tie,
+}
+
+impl FindingKind {
+    pub fn parse(text: &str) -> Result<FindingKind, String> {
+        match text {
+            "mismatch" => Ok(FindingKind::Mismatch),
+            "tie" => Ok(FindingKind::Tie),
+            _ => Err(format!("not a kind of finding: {text:?} (mismatch or tie)")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FindingKind::Mismatch => "mismatch",
+            FindingKind::Tie => "tie",
+        }
+    }
+
+    /// A verdict's kind; `None` for a settled node, which is no finding.
+    pub fn of(verdict: &Verdict) -> Option<FindingKind> {
+        match verdict {
+            Verdict::Mismatch { .. } => Some(FindingKind::Mismatch),
+            Verdict::Tie { .. } => Some(FindingKind::Tie),
+            Verdict::Settled { .. } => None,
+        }
+    }
+}
+
+impl Finding {
+    /// As the server and `protolens findings` give it (spec 0543 S14),
+    /// without its file range, which the caller knows.
+    pub fn json(&self) -> serde_json::Value {
+        let (kind, current_score) = match self.verdict {
+            Verdict::Mismatch { current, .. } => ("mismatch", current),
+            Verdict::Tie { score, .. } => ("tie", Some(score)),
+            Verdict::Settled { .. } => unreachable!("a finding is never settled"),
+        };
+        serde_json::json!({
+            "path": self.path,
+            "at": [self.at.start, self.at.end],
+            "kind": kind,
+            "current_type": self.current_type,
+            "current_score": current_score,
+            "best_types": self.best_types,
+            "best_score": self.best_score,
+            "tie_count": self.tie_count,
+        })
+    }
+}
+
+/// Keeps the findings of `kind` only, every finding when `None`: the
+/// answer is shortened, not the work (spec 0547 N2).
+pub fn keep_kind(findings: &mut Vec<Finding>, kind: Option<FindingKind>) {
+    if let Some(kind) = kind {
+        findings.retain(|f| FindingKind::of(&f.verdict) == Some(kind));
+    }
 }
 
 /// One finding (spec 0543 S14).

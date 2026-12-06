@@ -68,6 +68,16 @@ user of `main`:
 
 ### Changed, needing action
 
+- prototools-mcp: a relative path in a call (a blob's `path`,
+  `descriptor_set`, address_range's `path`) is relative to the server's
+  first `--root`, no longer to its working directory, which the MCP
+  client chooses (spec 0547 S1). An error on a relative path names the
+  root it was taken against. `--descriptor-set` and `--root` themselves
+  stay relative to the working directory.
+- protoscan `--inflate` ends with one line on stderr, `protoscan: members
+  read: zip N, gzip N, class N; skipped: N` (or `members read: none`), so
+  that finding no member is told from finding nothing in them (spec 0547
+  S11). A script comparing stderr must allow it.
 - Build: `prototools-mcp` is a workspace member (spec 0543 S1), so
   rmcp, tokio and 31 other crates are in the lock and in our dependency
   layer, and `workspace-hack` unifies the features rmcp asks for: serde
@@ -93,6 +103,14 @@ user of `main`:
 
 ### Added
 
+- prototools-mcp `findings` and `protolens findings`: `min_len` and
+  `max_len` (`--min-len`, `--max-len`) sweep only the nodes whose payload
+  is that large, so that `max_nodes` goes to them; `kind` (`--kind`)
+  lists only mismatches or ties, every node still scored (spec 0547).
+- prototools-mcp `address_range`: `ranges`, many `{vaddr, len}` in one
+  call, the file read once, a failing entry reported in its place (spec
+  0547 S8). Its description says that RELR-relocated pointers convert as
+  they are on disk, and RELA slots are zero.
 - Build: consumer-features: the first consumer's fragment gains
   `tracing-core`'s default features (spec 0530), which rmcp's arrival
   made a crate we lock; our lock gains `valuable` 0.1.1, `tracing-core`'s

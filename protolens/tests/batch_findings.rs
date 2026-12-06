@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! `protolens BLOB findings` (spec 0543 S16, test plan 14), as a
+//! `protolens BLOB findings` (spec 0543 S16, test plan 14; 0547's 5), as a
 //! subprocess, on descriptor.proto's own types (the embedded database).
 
 use std::path::PathBuf;
@@ -176,4 +176,19 @@ fn findings_cli() {
     let none = typed(&ranged, &["--field", "7"]);
     assert_eq!(none.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&none.stderr).contains("no such field"));
+
+    // Spec 0547 test plan 5: --min-len spends --max-nodes on field 99,
+    // the only payload of 8 bytes or more; --kind keeps the mismatches
+    // and still sweeps every node.
+    let large = lines(&typed(&ranged, &["--min-len", "8", "--max-nodes", "1"]));
+    assert_eq!(large.len(), 2, "{large:?}");
+    assert_eq!(large[0]["path"], "99");
+    assert_eq!(large[1]["swept"], 1);
+    assert_eq!(large[1]["omitted"], serde_json::Value::Null);
+
+    let mismatches = lines(&typed(&ranged, &["--kind", "mismatch"]));
+    let (only, kept) = mismatches.split_last().unwrap();
+    assert_eq!(only["swept"], summary["swept"]);
+    assert!(!kept.is_empty() && kept.iter().all(|f| f["kind"] == "mismatch"));
+    assert!(kept.len() < findings.len(), "the tie is dropped");
 }

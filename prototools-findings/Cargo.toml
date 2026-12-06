@@ -15,6 +15,7 @@ categories  = ["encoding", "parsing"]
 [dependencies]
 prototext-core  = { workspace = true }
 prototext-graph = { workspace = true }
+serde_json      = "1"
 workspace-hack  = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

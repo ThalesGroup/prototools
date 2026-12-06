@@ -315,6 +315,20 @@ enum Command {
         #[arg(long = "max-nodes", value_name = "N")]
         max_nodes: Option<usize>,
 
+        /// Sweep only nodes of at least N bytes (their payload): how to
+        /// spend --max-nodes on the large nodes.
+        #[arg(long = "min-len", value_name = "N")]
+        min_len: Option<usize>,
+
+        /// Sweep only nodes of at most N bytes.
+        #[arg(long = "max-len", value_name = "N")]
+        max_len: Option<usize>,
+
+        /// List only this kind of finding, mismatch or tie. Every node is
+        /// still scored: this shortens the answer, not the work.
+        #[arg(long = "kind", value_name = "KIND", value_parser = ["mismatch", "tie"])]
+        kind: Option<String>,
+
         /// Write to this file instead of stdout.
         #[arg(short = 'o', long = "output")]
         output: Option<PathBuf>,
@@ -764,6 +778,9 @@ fn main() -> ExitCode {
     if let Some(Command::Findings {
         field,
         max_nodes,
+        min_len,
+        max_len,
+        kind,
         output,
     }) = &cli.command
     {
@@ -774,8 +791,12 @@ fn main() -> ExitCode {
                 path: cli.blob.clone(),
                 range: blob_range,
             },
-            field.as_deref(),
-            *max_nodes,
+            &FindingsAsked {
+                field: field.as_deref(),
+                max_nodes: *max_nodes,
+                len: min_len.unwrap_or(0)..=max_len.unwrap_or(usize::MAX),
+                kind: kind.as_deref(),
+            },
             jobs,
             output.as_deref(),
         );
@@ -952,6 +973,15 @@ fn main() -> ExitCode {
     }
 }
 
+/// What `findings` was asked to sweep and list (spec 0543 S16, 0547 S7).
+struct FindingsAsked<'a> {
+    field: Option<&'a str>,
+    max_nodes: Option<usize>,
+    /// Bytes of payload of the nodes swept.
+    len: std::ops::RangeInclusive<usize>,
+    kind: Option<&'a str>,
+}
+
 /// The `findings` subcommand (spec 0543 S16): the Findings sweep without
 /// a terminal, one JSON line per finding, then a summary line.
 ///
@@ -962,11 +992,26 @@ fn run_findings(
     decoded: &decode::Decoded,
     ctx: &mut decode::DescriptorContext,
     blob: &range::RangedPath,
-    field: Option<&str>,
-    max_nodes: Option<usize>,
+    asked: &FindingsAsked,
     jobs: usize,
     output: Option<&Path>,
 ) -> ExitCode {
+    let FindingsAsked {
+        field,
+        max_nodes,
+        ref len,
+        kind,
+    } = *asked;
+    let kind = match kind
+        .map(prototools_findings::FindingKind::parse)
+        .transpose()
+    {
+        Ok(kind) => kind,
+        Err(e) => {
+            eprintln!("error: --kind: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let Some(graph) = ctx.graph.clone() else {
         eprintln!("error: findings needs a scoring graph: give --descriptor-set with one");
         return ExitCode::FAILURE;
@@ -1001,22 +1046,11 @@ fn run_findings(
         }
     };
     let mut nodes = prototools_findings::nodes(&rendered.spans, &fqdns, bytes);
-    if let Some(only) = &only {
-        nodes.retain(|n| {
-            n.path.len() >= only.len()
-                && n.path.iter().zip(only).all(|(s, &(number, occurrence))| {
-                    s.number == number && s.occurrence == occurrence
-                })
-        });
-        if nodes.is_empty() {
-            eprintln!(
-                "error: --field {}: no such field",
-                field.unwrap_or_default()
-            );
-            return ExitCode::FAILURE;
-        }
+    if let Err(e) = prototools_findings::select(&mut nodes, only.as_deref(), len.clone()) {
+        eprintln!("error: --field {}: {e}", field.unwrap_or_default());
+        return ExitCode::FAILURE;
     }
-    let swept = prototools_findings::sweep(
+    let mut swept = prototools_findings::sweep(
         bytes,
         &nodes,
         0,
@@ -1031,23 +1065,10 @@ fn run_findings(
     // File offsets when the bytes are the file's: not for a text blob,
     // whose bytes are an encoding (spec 0542 S6).
     let base = (!decoded.blob.is_from_text()).then(|| blob.range.map_or(0, |r| r.start));
+    prototools_findings::keep_kind(&mut swept.findings, kind);
     let mut out = String::new();
     for f in &swept.findings {
-        let (kind, current_score) = match f.verdict {
-            prototools_findings::Verdict::Mismatch { current, .. } => ("mismatch", current),
-            prototools_findings::Verdict::Tie { score, .. } => ("tie", Some(score)),
-            prototools_findings::Verdict::Settled { .. } => continue,
-        };
-        let mut line = serde_json::json!({
-            "path": f.path,
-            "at": [f.at.start, f.at.end],
-            "kind": kind,
-            "current_type": f.current_type,
-            "current_score": current_score,
-            "best_types": f.best_types,
-            "best_score": f.best_score,
-            "tie_count": f.tie_count,
-        });
+        let mut line = f.json();
         if let Some(base) = base {
             line["range"] = serde_json::Value::String(
                 range::RangedPath {

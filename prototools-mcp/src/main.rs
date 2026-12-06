@@ -118,9 +118,9 @@ impl Server {
         Ok(self.call("show_type", Call::ShowType(a)).await)
     }
 
-    /// Spec 0543 S8.
+    /// Spec 0543 S8, 0547 S8-S10.
     #[tool(
-        description = "Map an ELF virtual address and length to the file bytes holding them, as FILE@START..END for guess_type, decode and findings. These are the bytes on disk, not as loaded, relocated or patched: pass those as hex instead."
+        description = "Map ELF virtual addresses (`vaddr` and `len`, or many as `ranges`) to the file bytes holding them, as FILE@START..END for guess_type, decode and findings. These are the bytes on disk, not as loaded, relocated or patched: pass those as hex instead. On disk, a pointer relocated with RELR holds its link-time address and converts as it is; a RELA slot is zero, its address being the relocation's addend."
     )]
     async fn address_range(
         &self,
@@ -129,9 +129,9 @@ impl Server {
         Ok(self.call("address_range", Call::AddressRange(a)).await)
     }
 
-    /// Spec 0543 S15.
+    /// Spec 0543 S15, 0547 S4-S6.
     #[tool(
-        description = "List the nodes of a decoded message that another type fits better (mismatch: an unknown field or bytes holding a message, say) or as well (tie), each with its path for decode's `field`, its bytes, and the best types. Each node is scored against every type, so this costs more than decode; `max_nodes` and `cursor` pace it."
+        description = "List the nodes of a decoded message that another type fits better (mismatch: an unknown field or bytes holding a message, say) or as well (tie), each with its path for decode's `field`, its bytes, and the best types. Each node is scored against every type, so this costs more than decode; `max_nodes` and `cursor` pace it. `min_len` sweeps only nodes that large, so that the budget goes to them; `kind` lists only mismatches or ties, every node still scored."
     )]
     async fn findings(
         &self,

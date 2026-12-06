@@ -177,7 +177,13 @@ struct Client {
 
 impl Client {
     fn start(dir: &Dir, extra: &[&str]) -> Client {
+        Client::start_in(dir, extra, &std::env::temp_dir())
+    }
+
+    /// The server started with `cwd` as its working directory.
+    fn start_in(dir: &Dir, extra: &[&str], cwd: &Path) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_prototools-mcp"))
+            .current_dir(cwd)
             .arg("--descriptor-set")
             .arg(dir.0.join("db.desc"))
             .arg("--root")
@@ -598,6 +604,137 @@ fn findings_budgets() {
     let untyped = c.ok("findings", json!({"blob": {"hex": hex(&name_only(b"M"))}}));
     assert_eq!(untyped["verdict"], "ambiguous", "{untyped}");
     assert_eq!(untyped["swept"], 0);
+}
+
+/// Spec 0547 test plan 1 and 2: paths in calls are relative to the
+/// first root, wherever the server was started; an error says so.
+#[test]
+fn relative_paths_are_from_the_root() {
+    let dir = Dir::new("relative");
+    let elsewhere = Dir::new("relative-cwd");
+    let mut c = Client::start_in(&dir, &[], &elsewhere.0);
+    let len = file_proto(false).len();
+    let guessed = c.ok(
+        "guess_type",
+        json!({"blob": {"path": format!("blob.pb@5..{}", 5 + len)}, "descriptor_set": "db.desc"}),
+    );
+    assert_eq!(guessed["blob"]["len"], len, "{guessed}");
+    assert_eq!(
+        guessed["database"]["path"],
+        dir.0
+            .join("db.desc")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    let mapped = c.ok(
+        "address_range",
+        json!({"path": "elf", "vaddr": "0x400100", "len": 4}),
+    );
+    let root = dir.0.canonicalize().unwrap();
+    assert!(
+        mapped["range"]
+            .as_str()
+            .unwrap()
+            .starts_with(root.join("elf").to_str().unwrap()),
+        "{mapped}"
+    );
+
+    let missing = c
+        .call("guess_type", json!({"blob": {"path": "data/none.bin"}}))
+        .expect_err("missing");
+    assert!(
+        missing.contains(&format!(
+            "data/none.bin (relative to the root {})",
+            root.display()
+        )),
+        "{missing}"
+    );
+}
+
+/// Spec 0547 test plan 3: `min_len` spends the budget on the large node;
+/// `kind` drops ties from the answer, not from the sweep.
+#[test]
+fn findings_by_size_and_kind() {
+    let dir = Dir::new("findings-size");
+    let mut c = Client::start(&dir, &[]);
+    let args =
+        json!({"blob": {"path": dir.file_range()}, "type": "google.protobuf.FileDescriptorProto"});
+    let mut large = args.clone();
+    large["min_len"] = json!(8);
+    large["max_nodes"] = json!(1);
+    let r = c.ok("findings", large);
+    assert!(r.get("cursor").is_none(), "one node reaches field 99: {r}");
+    assert_eq!(r["swept"], 1);
+    assert_eq!(r["findings"][0]["path"], "99", "{r}");
+
+    let every = c.ok("findings", args.clone());
+    let mut mismatch = args.clone();
+    mismatch["kind"] = json!("mismatch");
+    let only = c.ok("findings", mismatch);
+    assert_eq!(only["swept"], every["swept"], "every node is still scored");
+    let kinds: Vec<&Value> = only["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["kind"])
+        .collect();
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|k| *k == "mismatch"),
+        "{only}"
+    );
+    assert!(
+        only["findings"].as_array().unwrap().len() < every["findings"].as_array().unwrap().len()
+    );
+
+    let mut bad = args.clone();
+    bad["kind"] = json!("settled");
+    let e = c.call("findings", bad).expect_err("not a kind");
+    assert!(e.contains("mismatch or tie"), "{e}");
+}
+
+/// Spec 0547 test plan 6: many addresses, the file read once, a failing
+/// entry reported in its place.
+#[test]
+fn address_range_in_batch() {
+    let dir = Dir::new("elf-batch");
+    let mut c = Client::start(&dir, &[]);
+    let r = c.ok(
+        "address_range",
+        json!({"path": dir.path("elf"), "ranges": [
+            {"vaddr": "0x400100", "len": 4},
+            {"vaddr": 0x500000, "len": 4},
+            {"vaddr": 0x400102, "len": "2"},
+        ]}),
+    );
+    let ranges = r["ranges"].as_array().unwrap();
+    assert_eq!(ranges.len(), 3, "{r}");
+    assert!(
+        ranges[0]["range"].as_str().unwrap().ends_with("@256..260"),
+        "{r}"
+    );
+    assert_eq!(ranges[1]["vaddr"], 0x500000);
+    assert!(
+        ranges[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("no loadable segment"),
+        "{r}"
+    );
+    assert!(
+        ranges[2]["range"].as_str().unwrap().ends_with("@258..260"),
+        "{r}"
+    );
+    assert!(r["note"].is_string());
+
+    let both = c
+        .call(
+            "address_range",
+            json!({"path": dir.path("elf"), "vaddr": 0, "len": 1, "ranges": []}),
+        )
+        .expect_err("both forms");
+    assert!(both.contains("vaddr and len, or ranges"), "{both}");
 }
 
 fn hex(bytes: &[u8]) -> String {

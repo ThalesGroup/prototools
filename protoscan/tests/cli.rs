@@ -219,7 +219,37 @@ fn max_member_bounds_what_a_member_may_inflate_to() {
     ]);
     assert!(bounded.status.success(), "{}", stderr(&bounded));
     assert_eq!(stdout(&bounded), "");
-    assert_eq!(stderr(&bounded), "skipped gzip@16: member-limit\n");
+    assert_eq!(
+        stderr(&bounded),
+        "skipped gzip@16: member-limit\nprotoscan: members read: none; skipped: 1\n"
+    );
+}
+
+/// Spec 0547 S11: `--inflate` closes with what it read and skipped, also
+/// when there was no member; without it, nothing is added.
+#[test]
+fn inflate_summary() {
+    let dir = scratch("inflate-summary");
+    let plain = dir.join("plain.bin");
+    std::fs::write(&plain, fdp("pkg/a.proto")).unwrap();
+    let out = protoscan(&[&plain, Path::new("--inflate")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "pkg/a.proto\n");
+    assert_eq!(stderr(&out), "protoscan: members read: none; skipped: 0\n");
+    let quiet = protoscan(&[&plain]);
+    assert_eq!(stderr(&quiet), "");
+
+    let member = dir.join("member.bin");
+    let mut data = vec![0u8; 16];
+    data.extend(gzip(&fdp("pkg/b.proto")));
+    std::fs::write(&member, &data).unwrap();
+    let out = protoscan(&[&member, Path::new("--inflate")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "pkg/b.proto\n");
+    assert_eq!(
+        stderr(&out),
+        "protoscan: members read: zip 0, gzip 1, class 0; skipped: 0\n"
+    );
 }
 
 /// `--max-member` and `--max-total` bound --inflate, and need it.
@@ -289,7 +319,10 @@ fn inflate_origin_and_variants() {
     );
     assert_eq!(
         stderr(&out),
-        format!("skipped zip@{zip_at}!e.pb: encrypted\n")
+        format!(
+            "skipped zip@{zip_at}!e.pb: encrypted\n\
+             protoscan: members read: zip 0, gzip 1, class 0; skipped: 1\n"
+        )
     );
     assert_eq!(std::fs::read(out_dir.join("pkg/a.pb")).unwrap(), clear);
     assert_eq!(std::fs::read(out_dir.join("pkg/a~2.pb")).unwrap(), other);

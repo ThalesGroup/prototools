@@ -24,7 +24,7 @@ use prototext_core::schema::{Cardinality, Enum, Kind, Message};
 use prototext_core::serialize::render_text::{FqdnTable, NodeKind, NodeSpan, NO_PACKED_RECORD};
 use prototext_graph::score::{MinScore, ScoringOpts};
 use prototools_complete::range::{self, ByteRange, RangedPath};
-use prototools_findings::{Tree, Verdict};
+use prototools_findings::Tree;
 use serde_json::{json, Value};
 
 use crate::args::*;
@@ -243,11 +243,36 @@ impl Engine {
         }
     }
 
-    /// A path under the roots, canonical (S3).
+    /// A path given in a call: relative to the first root (spec 0547 S1).
+    fn resolve(&self, path: &Path) -> PathBuf {
+        match self.roots.first() {
+            Some(root) if path.is_relative() => root.join(path),
+            _ => path.to_path_buf(),
+        }
+    }
+
+    /// The path as given, and what it was taken relative to (spec 0547
+    /// S2), for an error.
+    fn given(&self, path: &Path) -> String {
+        match self.roots.first() {
+            Some(root) if path.is_relative() => {
+                format!(
+                    "{} (relative to the root {})",
+                    path.display(),
+                    root.display()
+                )
+            }
+            _ => path.display().to_string(),
+        }
+    }
+
+    /// A path given in a call, under the roots, canonical (0543 S3, 0547
+    /// S1).
     fn rooted(&self, path: &Path) -> Result<PathBuf, String> {
-        let canonical = path
+        let canonical = self
+            .resolve(path)
             .canonicalize()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| format!("{}: {e}", self.given(path)))?;
         if self.roots.iter().any(|r| canonical.starts_with(r)) {
             Ok(canonical)
         } else {
@@ -275,7 +300,8 @@ impl Engine {
             )
         };
         if let Some(text) = &arg.path {
-            let split = range::split(text, Path::exists).map_err(|e| e.to_string())?;
+            let split =
+                range::split(text, |p| self.resolve(p).exists()).map_err(|e| e.to_string())?;
             let path = self.rooted(&split.path)?;
             let size = std::fs::metadata(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))?
@@ -498,27 +524,41 @@ impl Engine {
     // ── address_range (S8) ──────────────────────────────────────────────
 
     pub fn address_range(&mut self, a: AddressRange) -> Result<Value, String> {
+        let single = match (&a.vaddr, &a.len, &a.ranges) {
+            (Some(vaddr), Some(len), None) => Some((vaddr, len)),
+            (None, None, Some(ranges)) => {
+                if ranges.len() > MAX_ADDRESSES {
+                    return Err(format!(
+                        "{} ranges, over the {MAX_ADDRESSES} a call takes",
+                        ranges.len()
+                    ));
+                }
+                None
+            }
+            _ => return Err("give vaddr and len, or ranges".to_string()),
+        };
         let path = self.rooted(Path::new(&a.path))?;
-        let vaddr = a.vaddr.value().map_err(|e| format!("vaddr: {e}"))?;
-        let len = a.len.value().map_err(|e| format!("len: {e}"))?;
         let mut file =
             std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let elf = fdp_scan::elf::Elf::read(&mut file)
             .map_err(|e| format!("{}: {e}", path.display()))?
             .ok_or_else(|| format!("{}: not an ELF file", path.display()))?;
-        let range = elf.file_range(vaddr, len).map_err(|e| e.to_string())?;
-        let segment = elf.segment_at(vaddr).expect("file_range found it");
-        let section = elf.place(range.clone()).section.map(str::to_string);
-        Ok(json!({
-            "range": RangedPath { path: path.clone(), range: Some(ByteRange { start: range.start, end: range.end }) }.to_string(),
-            "segment": {
-                "vaddr": format!("{:#x}", segment.vaddr),
-                "offset": segment.offset,
-                "file_size": segment.file_size,
-            },
-            "section": section,
-            "note": "the bytes as they are in the file, not as loaded and relocated",
-        }))
+        if let Some((vaddr, len)) = single {
+            let mut out = map_address(&elf, &path, vaddr, len)?;
+            out["note"] = Value::String(ON_DISK.to_string());
+            return Ok(out);
+        }
+        let ranges: Vec<Value> = a
+            .ranges
+            .iter()
+            .flatten()
+            .map(|r| {
+                map_address(&elf, &path, &r.vaddr, &r.len).unwrap_or_else(|e| {
+                    json!({"vaddr": number_text(&r.vaddr), "len": number_text(&r.len), "error": e})
+                })
+            })
+            .collect();
+        Ok(json!({"ranges": ranges, "note": ON_DISK}))
     }
 
     // ── findings (S15) ──────────────────────────────────────────────────
@@ -536,7 +576,18 @@ impl Engine {
             &a.r#type,
             &a.field,
             &a.descriptor_set,
+            (a.min_len, a.max_len),
         ));
+        let kind = a
+            .kind
+            .as_deref()
+            .map(prototools_findings::FindingKind::parse)
+            .transpose()?;
+        let only = a
+            .field
+            .as_deref()
+            .map(prototools_findings::parse_path)
+            .transpose()?;
         let start = match &a.cursor {
             Some(c) => read_cursor(c, key)?,
             None => 0,
@@ -561,20 +612,14 @@ impl Engine {
         let type_name = root.as_ref().map(|m| m.full_name().to_string());
         let (rendered, fqdns) = render(db, &blob.bytes, root.as_ref())?;
         let mut nodes = prototools_findings::nodes(&rendered.spans, &fqdns, &blob.bytes);
-        if let Some(field) = &a.field {
-            let only = prototools_findings::parse_path(field)?;
-            nodes.retain(|n| {
-                n.path.len() >= only.len()
-                    && n.path.iter().zip(&only).all(|(s, &(number, occurrence))| {
-                        s.number == number && s.occurrence == occurrence
-                    })
-            });
-            if nodes.is_empty() {
-                return Err(format!("field {field}: no such field"));
-            }
-        }
+        prototools_findings::select(
+            &mut nodes,
+            only.as_deref(),
+            a.min_len.unwrap_or(0)..=a.max_len.unwrap_or(usize::MAX),
+        )
+        .map_err(|e| format!("field {}: {e}", a.field.as_deref().unwrap_or_default()))?;
         let graph = db.graph()?;
-        let swept = prototools_findings::sweep(
+        let mut swept = prototools_findings::sweep(
             &blob.bytes,
             &nodes,
             start,
@@ -586,25 +631,12 @@ impl Engine {
                 threads,
             },
         );
+        prototools_findings::keep_kind(&mut swept.findings, kind);
         let findings: Vec<Value> = swept
             .findings
             .iter()
             .map(|f| {
-                let (kind, current_score) = match f.verdict {
-                    Verdict::Mismatch { current, .. } => ("mismatch", current),
-                    Verdict::Tie { score, .. } => ("tie", Some(score)),
-                    Verdict::Settled { .. } => unreachable!("a finding is never settled"),
-                };
-                let mut v = json!({
-                    "path": f.path,
-                    "at": [f.at.start, f.at.end],
-                    "kind": kind,
-                    "current_type": f.current_type,
-                    "current_score": current_score,
-                    "best_types": f.best_types,
-                    "best_score": f.best_score,
-                    "tie_count": f.tie_count,
-                });
+                let mut v = f.json();
                 if let Some(r) = blob.place(&f.at) {
                     v["range"] = Value::String(r);
                 }
@@ -630,6 +662,43 @@ impl Engine {
 }
 
 // ── Shared pieces ───────────────────────────────────────────────────────
+
+/// address_range's note on what it reads (0543 S8).
+const ON_DISK: &str = "the bytes as they are in the file, not as loaded and relocated";
+
+/// The most entries of address_range's `ranges` (spec 0547 S8).
+const MAX_ADDRESSES: usize = 4096;
+
+/// One address of address_range: its file range, segment and section.
+fn map_address(
+    elf: &fdp_scan::elf::Elf,
+    path: &Path,
+    vaddr: &Number,
+    len: &Number,
+) -> Result<Value, String> {
+    let vaddr = vaddr.value().map_err(|e| format!("vaddr: {e}"))?;
+    let len = len.value().map_err(|e| format!("len: {e}"))?;
+    let range = elf.file_range(vaddr, len).map_err(|e| e.to_string())?;
+    let segment = elf.segment_at(vaddr).expect("file_range found it");
+    let section = elf.place(range.clone()).section.map(str::to_string);
+    Ok(json!({
+        "range": RangedPath { path: path.to_path_buf(), range: Some(ByteRange { start: range.start, end: range.end }) }.to_string(),
+        "segment": {
+            "vaddr": format!("{:#x}", segment.vaddr),
+            "offset": segment.offset,
+            "file_size": segment.file_size,
+        },
+        "section": section,
+    }))
+}
+
+/// A number argument as it was given, for an error entry.
+fn number_text(n: &Number) -> Value {
+    match n {
+        Number::Int(v) => Value::from(*v),
+        Number::Text(t) => Value::String(t.clone()),
+    }
+}
 
 /// S4's result, and the winner when the verdict is `clear`.
 fn guess(db: &Database, blob: &Blob, top: usize) -> Result<(Value, Option<String>), String> {

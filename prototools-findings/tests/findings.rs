@@ -2,14 +2,15 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Spec 0543 test plan 12 and 13, against descriptor.proto's own types
+//! Spec 0543 test plan 12 and 13, and 0547's 4, against descriptor.proto's own types
 //! (prototext's embedded descriptor and scoring graph).
 
 use prototext_core::schema::Pool;
 use prototext_graph::score::load::LoadedGraph;
 use prototext_graph::score::ScoringOpts;
 use prototools_findings::{
-    classify, nodes, parse_path, render, stats, sweep, Budget, Stats, Verdict,
+    classify, keep_kind, nodes, parse_path, path_string, render, select, stats, sweep, Budget,
+    FindingKind, Stats, Verdict,
 };
 
 fn varint(mut v: u64, out: &mut Vec<u8>) {
@@ -202,4 +203,81 @@ fn findings_sweep() {
         }
     }
     assert_eq!(resumed, swept.findings);
+}
+
+/// Spec 0547 test plan 4: the selection by field and size, and the kind
+/// filter, as the server and protolens use them.
+#[test]
+fn select_nodes() {
+    let (pool, graph) = setup();
+    let buf = fixture();
+    let root = pool
+        .get_message_by_name("google.protobuf.FileDescriptorProto")
+        .expect("root");
+    let (rendered, fqdns) = render(&buf, Some(&root)).expect("render");
+    let all = nodes(&rendered.spans, &fqdns, &buf);
+    let swept_paths = |ns: &[prototools_findings::Node]| -> Vec<String> {
+        ns.iter()
+            .filter(|n| n.swept)
+            .map(|n| path_string(&n.path))
+            .collect()
+    };
+
+    // Field 99 is the only payload of 8 bytes or more.
+    let mut large = all.clone();
+    select(&mut large, None, 8..=usize::MAX).expect("select");
+    assert_eq!(
+        large.len(),
+        all.len(),
+        "the size selects, it doesn't remove"
+    );
+    assert_eq!(swept_paths(&large), ["99"]);
+    let one = sweep(
+        &buf,
+        &large,
+        0,
+        graph.graph(),
+        &ScoringOpts::default(),
+        Budget {
+            max_nodes: 1,
+            ..budget()
+        },
+    );
+    assert_eq!(one.resume_at, None, "one node in the budget reaches it");
+    assert_eq!(one.findings.len(), 1);
+    assert_eq!(one.findings[0].path, "99");
+
+    let mut small = all.clone();
+    select(&mut small, None, 0..=3).expect("select");
+    assert!(swept_paths(&small).iter().all(|p| p != "99"));
+
+    let mut under = all.clone();
+    select(&mut under, Some(&parse_path("99").unwrap()), 0..=usize::MAX).expect("select");
+    assert!(under.iter().all(|n| n.path[0].number == 99));
+    let mut none = all.clone();
+    assert!(select(&mut none, Some(&parse_path("7").unwrap()), 0..=usize::MAX).is_err());
+
+    let every = sweep(
+        &buf,
+        &all,
+        0,
+        graph.graph(),
+        &ScoringOpts::default(),
+        budget(),
+    );
+    let mut mismatches = every.findings.clone();
+    keep_kind(&mut mismatches, Some(FindingKind::Mismatch));
+    assert!(!mismatches.is_empty());
+    assert!(mismatches
+        .iter()
+        .all(|f| matches!(f.verdict, Verdict::Mismatch { .. })));
+    assert!(
+        mismatches.len() < every.findings.len(),
+        "the tie is dropped"
+    );
+    let mut kept = every.findings.clone();
+    keep_kind(&mut kept, None);
+    assert_eq!(kept, every.findings);
+    assert_eq!(FindingKind::parse("tie"), Ok(FindingKind::Tie));
+    assert!(FindingKind::parse("settled").is_err());
 }

@@ -13,6 +13,7 @@ use serde::Deserialize;
 pub struct BlobArg {
     /// A file under the server's roots, or a byte range of one,
     /// FILE@START..END (END exclusive; decimal, or hexadecimal with 0x).
+    /// A relative path is relative to the server's first root.
     pub path: Option<String>,
     /// The bytes in base64.
     pub base64: Option<String>,
@@ -25,7 +26,8 @@ pub struct GuessType {
     pub blob: BlobArg,
     /// How many candidates to list, best first (default 5).
     pub top: Option<usize>,
-    /// A descriptor set to use instead of the server's.
+    /// A descriptor set to use instead of the server's (a relative path
+    /// is relative to the server's first root).
     pub descriptor_set: Option<String>,
 }
 
@@ -44,7 +46,8 @@ pub struct Decode {
     pub max_fields: Option<usize>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
-    /// A descriptor set to use instead of the server's.
+    /// A descriptor set to use instead of the server's (a relative path
+    /// is relative to the server's first root).
     pub descriptor_set: Option<String>,
 }
 
@@ -54,17 +57,31 @@ pub struct ShowType {
     pub name: String,
     /// Levels of referenced types to describe too (default 1).
     pub depth: Option<usize>,
-    /// A descriptor set to use instead of the server's.
+    /// A descriptor set to use instead of the server's (a relative path
+    /// is relative to the server's first root).
     pub descriptor_set: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct AddressRange {
-    /// An ELF executable or library under the server's roots.
+    /// An ELF executable or library under the server's roots; a relative
+    /// path is relative to the server's first root.
     pub path: String,
     /// The virtual address: a number, or a string in decimal or 0x hex.
-    pub vaddr: Number,
+    /// With `len`; or give `ranges` instead.
+    pub vaddr: Option<Number>,
     /// How many bytes: a number, or a string in decimal or 0x hex.
+    pub len: Option<Number>,
+    /// Many addresses at once (at most 4096), instead of `vaddr` and
+    /// `len`: one result per entry, in order, a failing entry reported
+    /// in its place.
+    pub ranges: Option<Vec<Address>>,
+}
+
+/// One address of `ranges`.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct Address {
+    pub vaddr: Number,
     pub len: Number,
 }
 
@@ -79,9 +96,18 @@ pub struct Findings {
     /// Nodes swept per result (default 200), outermost first; `cursor`
     /// continues.
     pub max_nodes: Option<usize>,
+    /// Sweep only nodes of at least this many bytes (their payload): how
+    /// to spend `max_nodes` on the large nodes rather than on small ones.
+    pub min_len: Option<usize>,
+    /// Sweep only nodes of at most this many bytes.
+    pub max_len: Option<usize>,
+    /// List only this kind of finding, `mismatch` or `tie`. Every node
+    /// is still scored: this shortens the answer, not the work.
+    pub kind: Option<String>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
-    /// A descriptor set to use instead of the server's.
+    /// A descriptor set to use instead of the server's (a relative path
+    /// is relative to the server's first root).
     pub descriptor_set: Option<String>,
 }
 
