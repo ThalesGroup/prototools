@@ -6,7 +6,7 @@
 name        = "prototools-complete"
 version.workspace    = true
 edition     = "2021"
-description = "Plumbing shared by the prototools CLIs: bash completion from the raw command line, a stdout whose reader may go"
+description = "Plumbing shared by the prototools CLIs: bash completion from the raw command line, a stdout whose reader may go, byte ranges of files"
 license     = "MIT"
 repository.workspace = true
 keywords    = ["clap", "completion", "bash"]

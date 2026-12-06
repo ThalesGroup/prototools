@@ -29,6 +29,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::engine::ArgValueCompleter;
 use clap_complete::CompleteEnv;
 use prototext_graph::score::MinScore;
+use prototools_complete::range;
 
 use crate::blob::Blob;
 
@@ -230,7 +231,9 @@ struct Cli {
     #[arg(global = true, long = "script-height", value_parser = clap::value_parser!(u16).range(1..))]
     script_height: Option<u16>,
 
-    /// Binary protobuf to decode.
+    /// Binary protobuf to decode, or a file's byte range,
+    /// BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x),
+    /// as protoscan --origin prints it.
     #[arg(add = ArgValueCompleter::new(complete::complete_any_path))]
     blob: PathBuf,
 }
@@ -302,6 +305,12 @@ enum ExtractFormatArg {
     Prototext,
     DescriptorBinary,
     DescriptorPrototext,
+    /// A length-delimited field's value or a group's contents, without
+    /// tag, length or END_GROUP tag (spec 0542 S7).
+    Payload,
+    /// That payload's place, `BLOB@START..END`, absolute in BLOB, for
+    /// prototext or protolens to read back (spec 0542 S8).
+    Range,
 }
 
 impl ExtractFormatArg {
@@ -317,7 +326,9 @@ impl ExtractFormatArg {
         match self {
             Self::Prototext => Some(extract::ExtractFormat::Text),
             Self::Binary => Some(extract::ExtractFormat::Binary),
-            Self::DescriptorBinary | Self::DescriptorPrototext => None,
+            Self::DescriptorBinary | Self::DescriptorPrototext | Self::Payload | Self::Range => {
+                None
+            }
         }
     }
 
@@ -424,7 +435,11 @@ fn size_suffix(p: &Path) -> String {
     let Ok(meta) = std::fs::metadata(p) else {
         return String::new();
     };
-    let bytes = meta.len();
+    bytes_suffix(meta.len())
+}
+
+/// [`size_suffix`] of a known size: a range's (spec 0542 S6).
+fn bytes_suffix(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!(" ({} MB)", bytes / (1024 * 1024))
     } else if bytes >= 1024 {
@@ -462,7 +477,7 @@ fn main() -> ExitCode {
     // reason: `blob` is a required positional (spec 0228 S10).
     man::generate_and_exit_if_requested(Cli::command());
 
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     // Spec 0371 S10: before anything is scored, so every score agrees.
     override_pane::set_packing_penalty(!cli.no_packing_penalty);
 
@@ -505,10 +520,34 @@ fn main() -> ExitCode {
     // implicit script is as hard an error as the explicit one — a
     // malformed file that is silently ignored is indistinguishable from
     // one that was never found.
+    // Spec 0542 S2, S6: `BLOB@START..END` reads one range of BLOB. From
+    // here on `cli.blob` is the file, and `blob_range` the range.
+    let blob_range = match cli.blob.to_str() {
+        Some(arg) => match range::split(arg, Path::exists) {
+            Ok(split) => {
+                cli.blob = split.path;
+                split.range
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    let blob_arg = range::RangedPath {
+        path: cli.blob.clone(),
+        range: blob_range,
+    }
+    .to_string();
+    let blob_size = match blob_range {
+        Some(r) => bytes_suffix(r.end - r.start),
+        None => size_suffix(&cli.blob),
+    };
     let script_path = match (&cli.script, cli.no_script) {
         (Some(p), _) => Some(p.clone()),
         (None, true) => None,
-        (None, false) => script::Script::beside(&cli.blob),
+        (None, false) => script::Script::beside(&cli.blob, blob_range),
     };
     let script = match script_path {
         Some(path) => match script::Script::load(&path) {
@@ -532,10 +571,10 @@ fn main() -> ExitCode {
     // session ever shows is a view of it. A `#@ prototext` text blob is
     // accepted transparently, by encoding it into that same buffer rather
     // than converting it and copying the result in.
-    let blob = match Blob::load(&cli.blob, cli.assume_binary, cli.eager_read) {
+    let blob = match Blob::load(&cli.blob, blob_range, cli.assume_binary, cli.eager_read) {
         Ok(b) => Arc::new(b),
         Err(e) => {
-            eprintln!("error: cannot read '{}': {e}", cli.blob.display());
+            eprintln!("error: cannot read '{blob_arg}': {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -646,7 +685,7 @@ fn main() -> ExitCode {
         if announce && threads > 0 {
             eprintln!(
                 "protolens: inferring root type{} on {threads} thread{}...",
-                size_suffix(&cli.blob),
+                blob_size,
                 if threads == 1 { "" } else { "s" },
             );
         }
@@ -676,7 +715,7 @@ fn main() -> ExitCode {
                     .as_ref()
                     .map(|d| d.full_name())
                     .unwrap_or("(no type)"),
-                size_suffix(&cli.blob)
+                blob_size
             );
         }
         decode::render_resolved(
@@ -697,11 +736,16 @@ fn main() -> ExitCode {
         }
     };
 
-    let blob_label = cli
+    let blob_name = cli
         .blob
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| cli.blob.display().to_string());
+    // Spec 0542 S6: the title names the range read.
+    let blob_label = match blob_range {
+        Some(r) => format!("{blob_name}@{r}"),
+        None => blob_name,
+    };
 
     // Theme/color resolution is irrelevant to batch mode's plain stdout/
     // file output (spec 0123 Non-goals) — only resolved, and only probes
@@ -754,6 +798,7 @@ fn main() -> ExitCode {
     app.override_preview_byte_budget = cli.override_preview_byte_budget;
     app.sweep_jobs = jobs;
     app.script_height = cli.script_height;
+    app.blob_range = blob_range;
     // Spec 0271 S8: the pane is on screen from the first frame, with
     // navigation on and step 1 already applied. `export` is left out —
     // its output is a view of the document, and a step folds.
@@ -775,6 +820,10 @@ fn main() -> ExitCode {
             output,
         }) => run_export(
             &mut app,
+            &range::RangedPath {
+                path: cli.blob.clone(),
+                range: blob_range,
+            },
             &path,
             load_overrides.as_deref(),
             format,
@@ -866,6 +915,7 @@ fn main() -> ExitCode {
 /// rather than a flag threaded through the startup sequence.
 fn run_export(
     app: &mut tui::App,
+    blob: &range::RangedPath,
     path: &str,
     load_overrides: Option<&Path>,
     format: Option<ExtractFormatArg>,
@@ -939,6 +989,38 @@ fn run_export(
         eprintln!("error: export path '{path}' does not resolve");
         return ExitCode::FAILURE;
     };
+
+    // Spec 0542 S7, S8.
+    if let Some(format @ (ExtractFormatArg::Payload | ExtractFormatArg::Range)) = format {
+        let payload = match app.payload_range(idx) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: export path '{path}': {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if format == ExtractFormatArg::Range && app.blob_is_from_text() {
+            eprintln!(
+                "error: --format range: {blob} is a #@ prototext text, whose \
+                 offsets are not the encoded payload's"
+            );
+            return ExitCode::FAILURE;
+        }
+        let bytes = if format == ExtractFormatArg::Payload {
+            app.payload()[payload].to_vec()
+        } else {
+            let base = blob.range.map_or(0, |r| r.start);
+            let absolute = range::RangedPath {
+                path: blob.path.clone(),
+                range: Some(range::ByteRange {
+                    start: base + payload.start as u64,
+                    end: base + payload.end as u64,
+                }),
+            };
+            format!("{absolute}\n").into_bytes()
+        };
+        return write_output(&bytes, output);
+    }
 
     let bytes = if is_descriptor {
         app.set_cursor(idx);

@@ -1016,6 +1016,24 @@ impl App {
         std::fs::write(path, bytes).map_err(|e| format!("export error: {e}"))
     }
 
+    /// Spec 0542 S7: `idx`'s payload range, in the blob's own numbering
+    /// (relative to the range read, the wrapper's prefix subtracted).
+    pub(crate) fn payload_range(&self, idx: usize) -> Result<Range<usize>, String> {
+        let r = extract::payload_only_range(&self.blob, &self.tree[idx].span.raw_range)?;
+        Ok(r.start - self.wrapper_offset..r.end - self.wrapper_offset)
+    }
+
+    /// The blob's own bytes, without the wrapper.
+    pub(crate) fn payload(&self) -> &[u8] {
+        self.blob.payload()
+    }
+
+    /// Whether the blob was encoded from a `#@ prototext` text: its
+    /// offsets are then not the file's (spec 0542 S8).
+    pub(crate) fn blob_is_from_text(&self) -> bool {
+        self.blob.is_from_text()
+    }
+
     /// `idx`'s extracted rendering, in the requested format — the
     /// byte-vector counterpart to `run_extract`'s file-writing TUI
     /// command, for a caller with no `Path` to write to (spec 0123's
@@ -1029,11 +1047,7 @@ impl App {
     /// the target blob, `.yaml` extension (spec 0117 §4, mirroring
     /// `default_extract_path`).
     pub(super) fn default_save_overrides_path(&self) -> String {
-        let stem = self
-            .blob_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "overrides".to_string());
+        let stem = self.blob_stem().unwrap_or_else(|| "overrides".to_string());
         let filename = format!("{stem}.yaml");
         match self.blob_path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => {

@@ -30,3 +30,6 @@ workspace-hack      = { version = "0.1", path = "../workspace-hack" }
 [dev-dependencies]
 # Zip and gzip members built for the tests (spec 0480).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# protoscan's `--origin` read back by prototext's command line (spec 0542
+# test plan 4); already in the graph, through fdp-scan.
+prototext = { workspace = true }

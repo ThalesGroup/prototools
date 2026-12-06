@@ -523,3 +523,115 @@ fn missing_graph_names_its_path() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("no x/hopcroft.rkyv"), "{stderr}");
 }
+
+// ── Spec 0542: byte ranges as input ───────────────────────────────────────────
+
+/// `Outer { 1: 42, 2: "abc" }` between junk bytes: the message is 4..11.
+const EMBEDDED: &[u8] = b"JUNK\x08\x2a\x12\x03abcJUNK";
+
+fn embedded(test: &str) -> (PathBuf, PathBuf) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("b.bin"), EMBEDDED).unwrap();
+    std::fs::write(dir.join("cut.pb"), &EMBEDDED[4..11]).unwrap();
+    (dir.clone(), dir.join("b.bin"))
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    prototext_cmd()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Test plan 3: a range decodes as its bytes cut out would, with the
+/// `# Range:` line after the header, or first without one; the annotated
+/// output encodes back to the range's bytes.
+#[test]
+fn decode_a_range() {
+    let (dir, blob) = embedded("e2e-decode-a-range");
+    let range_line = format!("# Range: {}@4..11\n", blob.display());
+    for (flags, header) in [
+        (&["--raw"][..], "#@ prototext: protoc\n"),
+        (&["--raw", "--no-annotations"][..], ""),
+    ] {
+        let decode = |input: &str| {
+            let out = run_in(&dir, &[&["decode"], flags, &[input]].concat());
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            text(&out.stdout)
+        };
+        let cut = decode("cut.pb");
+        let body = cut.strip_prefix(header).expect("the header comes first");
+        assert_eq!(
+            decode("b.bin@4..11"),
+            format!("{header}{range_line}\n{body}")
+        );
+        assert_eq!(
+            decode("b.bin@0x4..0xB"),
+            format!("{header}{range_line}\n{body}")
+        );
+    }
+
+    let out = run_in(&dir, &["decode", "--raw", "b.bin@4..11", "-o", "t.txtpb"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = run_in(&dir, &["encode", "t.txtpb"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(out.stdout, &EMBEDDED[4..11]);
+}
+
+/// Test plan 5, and S3's checks through the command line: `path:` carries
+/// the range; a glob or a directory with a range, `--in-place` with one,
+/// `encode` of one, a range past the end and a mistyped one are refused,
+/// each saying why.
+#[test]
+fn list_schemas_a_range() {
+    let (dir, blob) = embedded("e2e-list-schemas-a-range");
+    let out = run_in(&dir, &["list-schemas", "b.bin@4..11"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let path = format!("- path: {}@4..11\n", blob.display());
+    assert!(stdout.starts_with(&path), "{stdout}");
+
+    for (args, why) in [
+        (
+            &["decode", "--raw", "*.bin@4..11"][..],
+            "a range applies to one file",
+        ),
+        (
+            &["decode", "--raw", ".@4..11"][..],
+            "a range applies to one file",
+        ),
+        (
+            &["decode", "--raw", "-i", "b.bin@4..11"][..],
+            "--in-place would replace",
+        ),
+        (&["encode", "b.bin@4..11"][..], "encode reads text"),
+        (
+            &["decode", "--raw", "b.bin@4..99"][..],
+            "END 99 is past the end of the file (15 bytes)",
+        ),
+        (
+            &["decode", "--raw", "b.bin@4..1x"][..],
+            "b.bin@4..1x: not a range: 4..1x",
+        ),
+        (
+            &["decode", "--raw", "b.bin@4.."][..],
+            "open end: not supported yet",
+        ),
+    ] {
+        let out = run_in(&dir, args);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+    }
+
+    // With -O, the output is named after the argument.
+    let out = run_in(&dir, &["decode", "--raw", "-O", "out", "b.bin@4..11"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(dir.join("out/b.bin@4..11").is_file());
+}

@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Plumbing shared by the prototools CLIs: [`stdout`] (spec 0540), and
+//! Plumbing shared by the prototools CLIs: [`stdout`] (spec 0540), [`range`]
+//! (`FILE@START..END`, spec 0542), and
 //! bash completion from the raw command line (spec 0406), below.
 //!
 //! clap_complete's own bash script hands the binary `COMP_WORDS`, which bash
@@ -17,6 +18,7 @@
 //! unchanged.
 
 pub mod args;
+pub mod range;
 pub mod stdout;
 
 use std::borrow::Cow;

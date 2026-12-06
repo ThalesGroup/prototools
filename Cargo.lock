@@ -3400,6 +3400,7 @@ dependencies = [
  "clap_mangen",
  "fdp-scan",
  "flate2",
+ "prototext",
  "prototext-upb",
  "prototools-complete",
  "workspace-hack",

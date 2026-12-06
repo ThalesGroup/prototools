@@ -319,3 +319,60 @@ fn closed_stdout_exits_zero() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stderr(&out), "");
 }
+
+/// Spec 0542 test plan 4: what `--origin` prints, appended to the file's
+/// name, is what prototext reads: each range decodes as its bytes cut out.
+#[test]
+fn origins_feed_prototext() {
+    use clap::Parser as _;
+    use prototext::run::run;
+    use prototext::Cli;
+
+    let dir = scratch("origins-feed-prototext");
+    let (a, b) = (fdp("a.proto"), fdp("b.proto"));
+    // Noise ahead, as in `a_descriptor_after_noise_is_found`; a 0x00 byte
+    // ends each record, the terminator `fdp-scan` stops at.
+    let noise = &b"\x7fELF some random binary noise \x00\x01\x02"[..];
+    let data = [noise, &a, b"\x00", &b, b"\x00"].concat();
+    let bin = dir.join("x.bin");
+    std::fs::write(&bin, &data).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_protoscan"))
+        .arg("--origin")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let lines = stdout(&out);
+    let origins: Vec<&str> = lines.lines().filter_map(|l| l.split('\t').nth(1)).collect();
+    assert_eq!(origins.len(), 2, "{lines}");
+
+    let decode = |input: String, output: &Path| {
+        let args = [
+            "prototext",
+            "decode",
+            "--raw",
+            "--no-annotations",
+            &input,
+            "-o",
+        ];
+        let cli =
+            Cli::try_parse_from(args.iter().copied().chain([output.to_str().unwrap()])).unwrap();
+        run(cli).unwrap();
+        std::fs::read_to_string(output).unwrap()
+    };
+    for (origin, record) in origins.iter().zip([&a, &b]) {
+        let (start, end) = origin.split_once("..").unwrap();
+        let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+        assert_eq!(&data[start..end], &record[..], "{origin}");
+        let cut = dir.join("cut.pb");
+        std::fs::write(&cut, record).unwrap();
+        let ranged = decode(
+            format!("{}@{origin}", bin.display()),
+            &dir.join("ranged.txt"),
+        );
+        let plain = decode(cut.display().to_string(), &dir.join("plain.txt"));
+        let range_line = format!("# Range: {}@{origin}\n\n", bin.display());
+        assert_eq!(ranged, format!("{range_line}{plain}"));
+    }
+}

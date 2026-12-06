@@ -84,6 +84,31 @@ user of `main`:
 
 ### Added
 
+- prototext, protolens: a blob can be a byte range of a file,
+  `FILE@START..END`, as `protoscan --origin` prints it: END exclusive,
+  decimal or `0x` hexadecimal (spec 0542). prototext's `decode`,
+  `score`, `list-schemas` and `is-canonical` accept it, and so does
+  protolens' `BLOB`. Only the range is read.
+  - Offsets inside the blob stay relative to the range. `decode` gives
+    the range once, as a `# Range: FILE@START..END` comment (in every
+    form, `--no-annotations` included); `list-schemas` and `score` give
+    it in `path:`; protolens gives it in its title.
+  - Refused: a range on a glob or a directory, with `--in-place`, or on
+    `encode`'s input. A range past the end of the file is an error giving
+    both sizes. A mistyped range on an existing file says it is not a
+    range.
+  - With `-O`, the output is named after the argument
+    (`ROOT/a.bin@50..69`). protolens' script for a range is
+    `FILE@START..END.script`.
+  - An open end (`FILE@START..`) is refused for now.
+- protolens: `export --format payload` writes a length-delimited
+  field's value or a group's contents alone (spec 0542). `--format range`
+  prints that payload's place as `FILE@START..END`, absolute in the file,
+  for prototext or protolens to read back. Any other wire type is an
+  error. `--format binary` is unchanged.
+- prototools-complete: `range`, the parser and reader of
+  `FILE@START..END` the CLIs share (spec 0542).
+
 - git-seriate: `prune --dry-run` lists what would be deleted (spec 0538);
   `prune` marks each snapshot no history holds (`held by no history`: it
   cannot be rebuilt) and counts them; its help says what it selects. In

@@ -403,11 +403,7 @@ impl App {
     /// binary and `#@ prototext` are both "a protobuf-shaped payload"; the
     /// extension shouldn't leak which one was chosen.
     pub(super) fn default_extract_path(&self) -> String {
-        let stem = self
-            .blob_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "extract".to_string());
+        let stem = self.blob_stem().unwrap_or_else(|| "extract".to_string());
         let short_type = self
             .fqdns
             .get(self.tree[self.cursor].span.type_fqdn)
@@ -450,11 +446,7 @@ impl App {
     /// resolvable — falling back to the numeric range only when neither
     /// applies — and the `short_type` suffix is kept.
     pub(super) fn default_export_descriptor_path(&self) -> String {
-        let stem = self
-            .blob_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "extract".to_string());
+        let stem = self.blob_stem().unwrap_or_else(|| "extract".to_string());
         let renamed = self
             .resolve_active_override_entry(self.cursor)
             .and_then(|e| e.name.clone());

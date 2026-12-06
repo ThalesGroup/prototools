@@ -30,6 +30,7 @@ use std::path::Path;
 use prototext_core::helpers::{write_tag, write_varint, WT_LEN};
 use prototext_core::is_prototext_text;
 use prototext_core::serialize::encode_text::encode_text_to_binary_into;
+use prototools_complete::range::ByteRange;
 
 /// Bytes reserved ahead of the payload for the wrapper prefix.
 ///
@@ -73,6 +74,8 @@ pub struct Blob {
     prefix: usize,
     /// One past the payload's last byte, in `store`.
     end: usize,
+    /// Encoded from a `#@ prototext` text: its offsets are not the file's.
+    from_text: bool,
 }
 
 impl Blob {
@@ -82,7 +85,22 @@ impl Blob {
     /// whatever it starts with. `eager_read` declines mapping — see
     /// [`Blob::load`]'s module documentation for why that is a separate
     /// axis from the format.
-    pub fn load(path: &Path, assume_binary: bool, eager_read: bool) -> io::Result<Blob> {
+    ///
+    /// With `range` (spec 0542 S6), only that range is read, never mapped,
+    /// and it is taken for text or wire bytes by its own first bytes.
+    pub fn load(
+        path: &Path,
+        range: Option<ByteRange>,
+        assume_binary: bool,
+        eager_read: bool,
+    ) -> io::Result<Blob> {
+        if let Some(range) = range {
+            let bytes = range.read(path).map_err(io::Error::other)?;
+            if !assume_binary && is_prototext_text(&bytes[..bytes.len().min(13)]) {
+                return Blob::from_text(bytes);
+            }
+            return Ok(Blob::wrap(&bytes));
+        }
         let mut file = File::open(path)?;
 
         // The peek costs one short read and decides which producer runs,
@@ -97,37 +115,7 @@ impl Blob {
         if is_text {
             let mut text = Vec::new();
             file.read_to_end(&mut text)?;
-            // `encode_text_to_binary_into` has no return type: on invalid
-            // UTF-8 it leaves the buffer exactly as it found it, and the
-            // result would be indistinguishable from an empty file. This
-            // is the boundary where the failure can still be named.
-            if let Err(e) = std::str::from_utf8(&text) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "prototext text is not valid UTF-8 at byte {}",
-                        e.valid_up_to()
-                    ),
-                ));
-            }
-            // No reservation here beyond the headroom: sizing the payload
-            // needs to know how much the encode transiently wastes on
-            // placeholders, which is prototext-core's business, and
-            // `encode_text_to_binary_into` reserves its own bound on top
-            // of whatever `buf` already holds.
-            let mut buf = vec![0u8; HEADROOM];
-            encode_text_to_binary_into(&text, &mut buf);
-            drop(text);
-            // The reservation is an upper bound, and a wire blob is several
-            // times smaller than its textual form, so most of it is slack —
-            // and it is not merely reserved: the encode touches everything
-            // up to its own high-water mark, because a MESSAGE placeholder
-            // occupies the buffer until compaction removes it. Those pages
-            // are resident, and this buffer lives as long as the session,
-            // so hand them back now. On a buffer this size the shrink is a
-            // `mremap` of the tail rather than a copy.
-            buf.shrink_to_fit();
-            return Ok(Blob::from_headroom(buf));
+            return Blob::from_text(text);
         }
 
         let len = file.metadata()?.len();
@@ -147,8 +135,45 @@ impl Blob {
         Ok(Blob::from_headroom(buf))
     }
 
-    /// Wrap bytes already in memory, for a caller that never had a file.
-    #[cfg(test)]
+    /// A `#@ prototext` text, encoded into the payload region.
+    fn from_text(text: Vec<u8>) -> io::Result<Blob> {
+        // `encode_text_to_binary_into` has no return type: on invalid
+        // UTF-8 it leaves the buffer exactly as it found it, and the
+        // result would be indistinguishable from an empty file. This
+        // is the boundary where the failure can still be named.
+        if let Err(e) = std::str::from_utf8(&text) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "prototext text is not valid UTF-8 at byte {}",
+                    e.valid_up_to()
+                ),
+            ));
+        }
+        // No reservation here beyond the headroom: sizing the payload
+        // needs to know how much the encode transiently wastes on
+        // placeholders, which is prototext-core's business, and
+        // `encode_text_to_binary_into` reserves its own bound on top
+        // of whatever `buf` already holds.
+        let mut buf = vec![0u8; HEADROOM];
+        encode_text_to_binary_into(&text, &mut buf);
+        drop(text);
+        // The reservation is an upper bound, and a wire blob is several
+        // times smaller than its textual form, so most of it is slack —
+        // and it is not merely reserved: the encode touches everything
+        // up to its own high-water mark, because a MESSAGE placeholder
+        // occupies the buffer until compaction removes it. Those pages
+        // are resident, and this buffer lives as long as the session,
+        // so hand them back now. On a buffer this size the shrink is a
+        // `mremap` of the tail rather than a copy.
+        buf.shrink_to_fit();
+        Ok(Blob {
+            from_text: true,
+            ..Blob::from_headroom(buf)
+        })
+    }
+
+    /// Wrap bytes already in memory: a range read (spec 0542), or a test's.
     pub fn wrap(payload: &[u8]) -> Blob {
         let mut buf = Vec::with_capacity(HEADROOM + payload.len());
         buf.resize(HEADROOM, 0);
@@ -168,6 +193,7 @@ impl Blob {
             start: 0,
             prefix: 0,
             end,
+            from_text: false,
         }
     }
 
@@ -183,6 +209,7 @@ impl Blob {
             start,
             prefix: prefix.len(),
             end,
+            from_text: false,
         }
     }
 
@@ -192,6 +219,12 @@ impl Blob {
     /// file's own numbering.
     pub fn wrapper_offset(&self) -> usize {
         self.prefix
+    }
+
+    /// Whether the payload was encoded from a `#@ prototext` text, so that
+    /// its offsets are not the file's (spec 0542 S8).
+    pub fn is_from_text(&self) -> bool {
+        self.from_text
     }
 
     /// The file's bytes, without the wrapper.
@@ -383,6 +416,7 @@ mod map {
             start,
             prefix: prefix.len(),
             end: page + len,
+            from_text: false,
         })
     }
 
@@ -466,14 +500,14 @@ mod tests {
     fn the_magic_selects_the_text_producer_and_assume_binary_overrules_it() {
         let file = TempFile::new("text", TEXT);
 
-        let decoded = Blob::load(&file.0, false, false).expect("load");
+        let decoded = Blob::load(&file.0, None, false, false).expect("load");
         assert_eq!(
             decoded.payload(),
             &encode_text_to_binary(TEXT)[..],
             "the text was not encoded",
         );
 
-        let verbatim = Blob::load(&file.0, true, false).expect("load");
+        let verbatim = Blob::load(&file.0, None, true, false).expect("load");
         assert_eq!(
             verbatim.payload(),
             TEXT,
@@ -492,7 +526,7 @@ mod tests {
         bytes.extend_from_slice(&[0xffu8, 0xfe]);
         let file = TempFile::new("bad-utf8", &bytes);
 
-        let err = Blob::load(&file.0, false, false).expect_err("a bad byte was accepted");
+        let err = Blob::load(&file.0, None, false, false).expect_err("a bad byte was accepted");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(
             err.to_string().contains("UTF-8"),
@@ -500,7 +534,7 @@ mod tests {
         );
 
         // `--assume-binary` takes the other producer and is unaffected.
-        let verbatim = Blob::load(&file.0, true, false).expect("load");
+        let verbatim = Blob::load(&file.0, None, true, false).expect("load");
         assert_eq!(verbatim.payload(), &bytes[..]);
     }
 
@@ -513,8 +547,8 @@ mod tests {
         let payload = [0x08u8, 0x05].repeat(MMAP_MIN_LEN as usize);
         let file = TempFile::new("large", &payload);
 
-        let mapped = Blob::load(&file.0, true, false).expect("load");
-        let read = Blob::load(&file.0, true, true).expect("load");
+        let mapped = Blob::load(&file.0, None, true, false).expect("load");
+        let read = Blob::load(&file.0, None, true, true).expect("load");
 
         // Asserted, even though a mapping failure is deliberately silent
         // in production: without this the test would still pass with the
@@ -532,7 +566,7 @@ mod tests {
     #[test]
     fn a_small_blob_is_read_without_complaint() {
         let file = TempFile::new("small", &[0x08u8, 0x05]);
-        let blob = Blob::load(&file.0, true, false).expect("load");
+        let blob = Blob::load(&file.0, None, true, false).expect("load");
 
         assert!(!blob.is_mapped(), "a two-byte blob was mapped");
         assert_eq!(blob.payload(), &[0x08, 0x05]);
@@ -551,7 +585,7 @@ mod tests {
             std::process::id()
         ));
         for assume_binary in [false, true] {
-            let err = Blob::load(&missing, assume_binary, false)
+            let err = Blob::load(&missing, None, assume_binary, false)
                 .expect_err("a missing file was loaded anyway");
             assert_eq!(err.kind(), io::ErrorKind::NotFound, "{assume_binary}");
         }
@@ -568,7 +602,7 @@ mod tests {
     fn an_empty_file_is_an_empty_document_not_an_error() {
         let file = TempFile::new("empty", b"");
         for eager_read in [false, true] {
-            let blob = Blob::load(&file.0, false, eager_read).expect("load");
+            let blob = Blob::load(&file.0, None, false, eager_read).expect("load");
             assert!(blob.payload().is_empty(), "{eager_read}");
             assert_eq!(blob.len(), blob.wrapper_offset(), "{eager_read}");
         }

@@ -241,7 +241,9 @@ pub enum Command {
         #[arg(long = "strict", help_heading = "Advanced options")]
         strict: bool,
 
-        /// Input files, glob patterns, or directories (recursive).
+        /// Input files, glob patterns, or directories (recursive), or a
+        /// file's byte range, FILE@START..END (END exclusive; decimal, or
+        /// hexadecimal with 0x), as protoscan --origin prints it.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -299,7 +301,9 @@ pub enum Command {
         #[arg(long = "no-packing-penalty", help_heading = "Advanced options")]
         no_packing_penalty: bool,
 
-        /// Input files, glob patterns, or directories (recursive).
+        /// Input files, glob patterns, or directories (recursive), or a
+        /// file's byte range, FILE@START..END (END exclusive; decimal, or
+        /// hexadecimal with 0x), as protoscan --origin prints it.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -338,7 +342,9 @@ pub enum Command {
         #[arg(long = "no-packing-penalty", help_heading = "Advanced options")]
         no_packing_penalty: bool,
 
-        /// Input files, glob patterns, or directories (recursive).
+        /// Input files, glob patterns, or directories (recursive), or a
+        /// file's byte range, FILE@START..END (END exclusive; decimal, or
+        /// hexadecimal with 0x), as protoscan --origin prints it.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -368,7 +374,9 @@ pub enum Command {
         #[arg(long = "assume-binary")]
         assume_binary: bool,
 
-        /// Input files, glob patterns, or directories (recursive).
+        /// Input files, glob patterns, or directories (recursive), or a
+        /// file's byte range, FILE@START..END (END exclusive; decimal, or
+        /// hexadecimal with 0x), as protoscan --origin prints it.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",

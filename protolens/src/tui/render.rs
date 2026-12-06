@@ -2591,10 +2591,7 @@ impl App {
         // room. `file_name` is `None` only for a path ending in `..` or
         // in a root, neither of which names a blob, and the whole path
         // is a better answer there than nothing.
-        let path_label = self.blob_path.file_name().map_or_else(
-            || self.blob_path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let path_label = self.blob_name();
         // Spec 0286 S6 wants the viewport label picked out of the
         // composed row, so it is carried out of the match beside the two
         // halves rather than left inside the `format!` that built it.

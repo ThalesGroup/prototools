@@ -21,7 +21,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use prototext_core::helpers::{
-    parse_varint, parse_wiretag, write_tag, WT_END_GROUP, WT_LEN, WT_START_GROUP,
+    parse_varint, parse_wiretag, write_tag, WT_END_GROUP, WT_I32, WT_I64, WT_LEN, WT_START_GROUP,
+    WT_VARINT,
 };
 use prototext_core::NodeKind;
 
@@ -116,6 +117,29 @@ pub(crate) fn message_payload_range(blob: &[u8], range: &Range<u32>) -> Range<us
     }
     // Any other wire type: no length prefix — strip only the leading tag.
     tag.next_pos..range.end
+}
+
+/// Spec 0542 S7: a length-delimited field's value or a group's contents,
+/// as [`message_payload_range`] strips them, for `--format payload` and
+/// `--format range`. Any other wire type is an error naming it: its
+/// "payload" would be a bare varint or fixed-width number, which nothing
+/// reads as a blob.
+pub(crate) fn payload_only_range(blob: &[u8], range: &Range<u32>) -> Result<Range<usize>, String> {
+    let wtype = parse_wiretag(blob, widen(range).start).wtype;
+    match wtype {
+        Some(WT_LEN | WT_START_GROUP) => Ok(message_payload_range(blob, range)),
+        Some(other) => Err(format!(
+            "the node is {}, not length-delimited or a group: it has no payload",
+            match other {
+                WT_VARINT => "a varint",
+                WT_I64 => "a fixed64",
+                WT_I32 => "a fixed32",
+                WT_END_GROUP => "an END_GROUP tag",
+                _ => "of an invalid wire type",
+            }
+        )),
+        None => Err("the node has no valid tag: it has no payload".to_string()),
+    }
 }
 
 /// For a message/group node's full `text_range` (its opening `field {`

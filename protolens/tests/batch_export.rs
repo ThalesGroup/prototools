@@ -1274,3 +1274,125 @@ fn an_editions_schema_loads_with_its_defaults() {
         "the field must render packed, as declared by default: {text}"
     );
 }
+
+/// Spec 0542: `Outer{ inner: Inner{ x: 1 } }` between junk bytes, at
+/// 4..8; `inner`'s payload is at 6..8.
+fn embedded_outer_inner() -> (TempFile, TempFile) {
+    let (descriptor, plain) = outer_inner_fixture();
+    let wire = std::fs::read(&plain.0).unwrap();
+    let blob = write_temp("embedded", &[b"JUNK", &wire[..], b"JUNK"].concat());
+    (descriptor, blob)
+}
+
+/// Spec 0542 test plan 6: `--format payload` writes a length-delimited
+/// value alone; a varint node has none.
+#[test]
+fn export_payload() {
+    let (descriptor, blob) = embedded_outer_inner();
+    let ranged = format!("{}@4..8", blob.path());
+    let export = |path: &str| {
+        let d = descriptor.path();
+        run(&[
+            "--descriptor-set",
+            d,
+            "--type",
+            "test.Outer",
+            &ranged,
+            "export",
+            "--format",
+            "payload",
+            path,
+        ])
+    };
+    let out = export("/1");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, [0x08, 0x01]);
+    // The root's payload is the whole range read.
+    assert_eq!(export("/").stdout, [0x0A, 0x02, 0x08, 0x01]);
+
+    let out = export("/1/1");
+    assert_refused(&out, "a varint has no payload");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("the node is a varint"), "{stderr}");
+}
+
+/// Spec 0542 test plan 7: `--format range` gives the payload's place,
+/// absolute in the file, and reading that range back gives the same
+/// bytes.
+#[test]
+fn export_range_round_trips() {
+    let (descriptor, blob) = embedded_outer_inner();
+    let d = descriptor.path();
+    let ranged = format!("{}@4..8", blob.path());
+    let out = run(&[
+        "--descriptor-set",
+        d,
+        "--type",
+        "test.Outer",
+        &ranged,
+        "export",
+        "--format",
+        "range",
+        "/1",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let range = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(range, format!("{}@6..8\n", blob.path()));
+
+    let back = run(&[
+        "--descriptor-set",
+        d,
+        "--type",
+        "test.Inner",
+        range.trim_end(),
+        "export",
+        "--format",
+        "payload",
+        "/",
+    ]);
+    assert!(
+        back.status.success(),
+        "{}",
+        String::from_utf8_lossy(&back.stderr)
+    );
+    assert_eq!(back.stdout, [0x08, 0x01]);
+    let text = run(&[
+        "--descriptor-set",
+        d,
+        "--type",
+        "test.Inner",
+        range.trim_end(),
+        "export",
+        "/",
+    ]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("x: 1"));
+}
+
+/// Spec 0542 S3 in protolens: a range past the end of the file names both
+/// sizes, and is refused before startup.
+#[test]
+fn a_range_past_the_end_is_refused() {
+    let (descriptor, blob) = embedded_outer_inner();
+    let ranged = format!("{}@4..80", blob.path());
+    let out = run(&[
+        "--descriptor-set",
+        descriptor.path(),
+        &ranged,
+        "export",
+        "/",
+    ]);
+    assert_refused(&out, "a range past the end");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("END 80 is past the end of the file (12 bytes)"),
+        "{stderr}"
+    );
+}

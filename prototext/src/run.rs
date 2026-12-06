@@ -23,7 +23,7 @@ use prototext_graph::score::{
     score_all, score_one, MinScore, ScoringOpts,
 };
 
-use crate::inputs::{expand_path, InputFile};
+use crate::inputs::{expand_path, refuse_ranges, InputFile};
 use crate::lazy_pool::LazyPool;
 
 #[cfg(feature = "wkt-db")]
@@ -295,6 +295,33 @@ pub fn infer_type(
         });
     }
     Ok(InferOutcome::Unique(inferred))
+}
+
+/// Spec 0542 S5: the decode header for one render — `# Range:` for a
+/// ranged input, then the inference's `# Type:`/`# Score:` — written after
+/// the `#@ prototext:` line, or first without it. Cleared on drop.
+struct DecodeHeader;
+
+impl DecodeHeader {
+    fn set(f: Option<&InputFile>, inferred: Option<&InferredType>) -> Self {
+        let mut header = match f {
+            Some(f) if f.range.is_some() => format!("# Range: {}\n", f.label()),
+            _ => String::new(),
+        };
+        match inferred {
+            Some(inferred) => header.push_str(&inferred_header(inferred)),
+            None if !header.is_empty() => header.push('\n'),
+            None => {}
+        }
+        EXTRA_HEADER.with(|h| *h.borrow_mut() = header);
+        DecodeHeader
+    }
+}
+
+impl Drop for DecodeHeader {
+    fn drop(&mut self) {
+        EXTRA_HEADER.with(|h| h.borrow_mut().clear());
+    }
 }
 
 /// Format the `# Type:` / `# Score:` inference header (with trailing blank line).
@@ -865,10 +892,15 @@ fn run_decode(
             write_output(&out, output.as_deref())?;
         } else {
             let all_files = expand_all_paths(paths, &base)?;
+            if in_place {
+                refuse_ranges(&all_files, IN_PLACE_RANGE)?;
+            }
             if all_files.len() == 1 && !in_place && output_root.is_none() {
                 let f = &all_files[0];
-                let data = std::fs::read(&f.abs)
-                    .map_err(|e| format!("reading '{}': {}", f.abs.display(), e))?;
+                let data = f
+                    .read()
+                    .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
+                let _header = DecodeHeader::set(Some(f), None);
                 let out = process(
                     &data,
                     true,
@@ -966,11 +998,11 @@ fn run_decode(
                             .map_err(|e| format!("loading inferred type '{lookup}': {e}"))?;
                     }
                     let infer_desc = resolve_root_desc(desc_ctx, lookup)?;
-                    EXTRA_HEADER.with(|h| *h.borrow_mut() = inferred_header(&inferred));
+                    let header = DecodeHeader::set(None, Some(&inferred));
                     let _ext_guard = install_loaders(desc_ctx);
                     let out = process(&data, true, Some(&infer_desc), decode_opts.clone());
                     clear_any_loader();
-                    EXTRA_HEADER.with(|h| h.borrow_mut().clear());
+                    drop(header);
                     write_output(&out?, output.as_deref())?;
                     return Ok(());
                 }
@@ -986,24 +1018,28 @@ fn run_decode(
 
     // Expand paths.
     let all_files = expand_all_paths(paths, &base)?;
+    if in_place {
+        refuse_ranges(&all_files, IN_PLACE_RANGE)?;
+    }
 
     // Single file, no batch flags — write to stdout / --output.
     if all_files.len() == 1 && !in_place && output_root.is_none() {
         let f = &all_files[0];
-        let data =
-            std::fs::read(&f.abs).map_err(|e| format!("reading '{}': {}", f.abs.display(), e))?;
+        let data = f
+            .read()
+            .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
 
         if auto_infer {
             let graph = desc_ctx.graph.as_ref().unwrap();
             match infer_type(&data, graph, scoring_opts, min_score)? {
                 InferOutcome::Ambiguous(tied) => {
                     let mut rep = InferFailureReporter::new();
-                    rep.report_ambiguous(&f.abs.display().to_string(), &tied, detailed_score);
+                    rep.report_ambiguous(&f.label(), &tied, detailed_score);
                     std::process::exit(if strict { 1 } else { 0 });
                 }
                 InferOutcome::BelowThreshold { best, threshold } => {
                     let mut rep = InferFailureReporter::new();
-                    let path = f.abs.display().to_string();
+                    let path = f.label();
                     rep.report_below_threshold(&path, &best, threshold, detailed_score);
                     std::process::exit(if strict { 1 } else { 0 });
                 }
@@ -1014,20 +1050,22 @@ fn run_decode(
                             .map_err(|e| format!("loading inferred type '{lookup}': {e}"))?;
                     }
                     let infer_desc = resolve_root_desc(desc_ctx, lookup)?;
-                    EXTRA_HEADER.with(|h| *h.borrow_mut() = inferred_header(&inferred));
+                    let header = DecodeHeader::set(Some(f), Some(&inferred));
                     let _ext_guard = install_loaders(desc_ctx);
                     let out = process(&data, true, Some(&infer_desc), decode_opts.clone());
                     clear_any_loader();
-                    EXTRA_HEADER.with(|h| h.borrow_mut().clear());
+                    drop(header);
                     write_output(&out?, output.as_deref())?;
                     return Ok(());
                 }
             }
         }
 
+        let header = DecodeHeader::set(Some(f), None);
         let _ext_guard = install_loaders(desc_ctx);
         let out = process(&data, true, root_desc.as_ref(), decode_opts.clone());
         clear_any_loader();
+        drop(header);
         write_output(&out?, output.as_deref())?;
         return Ok(());
     }
@@ -1063,6 +1101,10 @@ fn run_decode(
     )
 }
 
+/// Spec 0542 S4: `--in-place` would replace the whole file with the decode
+/// of one range.
+const IN_PLACE_RANGE: &str = "--in-place would replace the whole file with one range's decode";
+
 // ── encode handler ────────────────────────────────────────────────────────────
 
 fn run_encode(
@@ -1093,11 +1135,17 @@ fn run_encode(
     }
 
     let all_files = expand_all_paths(paths, &base)?;
+    // Spec 0542 N3.
+    refuse_ranges(
+        &all_files,
+        "encode reads text: a range applies to a binary input",
+    )?;
 
     if all_files.len() == 1 && !in_place && output_root.is_none() {
         let f = &all_files[0];
-        let data =
-            std::fs::read(&f.abs).map_err(|e| format!("reading '{}': {}", f.abs.display(), e))?;
+        let data = f
+            .read()
+            .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
         let out = process(&data, false, None, RenderOpts::default())?;
         write_output(&out, output.as_deref())?;
         return Ok(());
@@ -1168,10 +1216,11 @@ fn run_list_schemas(
 
     let all_files = expand_all_paths(paths, &base)?;
     for f in &all_files {
-        let data =
-            std::fs::read(&f.abs).map_err(|e| format!("reading '{}': {}", f.abs.display(), e))?;
+        let data = f
+            .read()
+            .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
         let binary = read_data(&data, assume_binary)?;
-        let label = f.abs.display().to_string();
+        let label = f.label();
         list_schemas_one(
             &binary,
             graph,
@@ -1281,9 +1330,10 @@ fn run_score(
     } else {
         let all_files = expand_all_paths(paths, &base)?;
         for f in &all_files {
-            let data = std::fs::read(&f.abs)
-                .map_err(|e| format!("reading '{}': {}", f.abs.display(), e))?;
-            let label = f.abs.display().to_string();
+            let data = f
+                .read()
+                .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
+            let label = f.label();
             entries.push(entry(label, score_input(&data)?));
         }
     }
@@ -1397,8 +1447,8 @@ fn run_is_canonical(
             }
         }
         for f in &all_files {
-            let path = f.abs.display().to_string();
-            let data = match std::fs::read(&f.abs) {
+            let path = f.label();
+            let data = match f.read() {
                 Ok(d) => d,
                 Err(e) => {
                     eprintln!("error: reading '{path}': {e}");
@@ -1554,25 +1604,21 @@ fn run_batch_infer(
     let mut successes: Vec<(InputFile, Vec<u8>, InferredType)> = Vec::new();
 
     for f in all_files {
-        let data = match std::fs::read(&f.abs) {
+        let data = match f.read() {
             Ok(d) => d,
             Err(e) => {
-                reporter.report_error(&f.abs.display().to_string(), &e.to_string());
+                reporter.report_error(&f.label(), &e.to_string());
                 continue;
             }
         };
         match infer_type(&data, graph, infer.scoring_opts, infer.min_score) {
-            Err(e) => reporter.report_error(&f.abs.display().to_string(), &e),
+            Err(e) => reporter.report_error(&f.label(), &e),
             Ok(InferOutcome::Ambiguous(tied)) => {
-                reporter.report_ambiguous(&f.abs.display().to_string(), &tied, infer.detailed_score)
+                reporter.report_ambiguous(&f.label(), &tied, infer.detailed_score)
             }
-            Ok(InferOutcome::BelowThreshold { best, threshold }) => reporter
-                .report_below_threshold(
-                    &f.abs.display().to_string(),
-                    &best,
-                    threshold,
-                    infer.detailed_score,
-                ),
+            Ok(InferOutcome::BelowThreshold { best, threshold }) => {
+                reporter.report_below_threshold(&f.label(), &best, threshold, infer.detailed_score)
+            }
             Ok(InferOutcome::Unique(inferred)) => successes.push((f, data, inferred)),
         }
     }
@@ -1590,20 +1636,20 @@ fn run_batch_infer(
         })() {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("error: '{}': {}", f.abs.display(), e);
+                eprintln!("error: '{}': {}", f.label(), e);
                 had_hard_error = true;
                 continue;
             }
         };
-        EXTRA_HEADER.with(|h| *h.borrow_mut() = inferred_header(inferred));
+        let header = DecodeHeader::set(Some(f), Some(inferred));
         let _ext_guard = install_loaders(desc_ctx);
         let raw_out = process(data, true, Some(&root_desc), opts.clone());
         clear_any_loader();
-        EXTRA_HEADER.with(|h| h.borrow_mut().clear());
+        drop(header);
         let raw_out = match raw_out {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("error: '{}': {}", f.abs.display(), e);
+                eprintln!("error: '{}': {}", f.label(), e);
                 had_hard_error = true;
                 continue;
             }
@@ -1657,8 +1703,9 @@ fn run_batch(
     let file_data: Vec<(InputFile, Option<Vec<u8>>)> = if in_place {
         let mut v = Vec::with_capacity(all_files.len());
         for f in all_files {
-            let data = std::fs::read(&f.abs)
-                .map_err(|e| format!("reading '{}': {}", f.abs.display(), e))?;
+            let data = f
+                .read()
+                .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
             v.push((f, Some(data)));
         }
         v
@@ -1671,10 +1718,10 @@ fn run_batch(
         let data: Vec<u8> = if let Some(d) = preread {
             d
         } else {
-            match std::fs::read(&f.abs) {
+            match f.read() {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("error: reading '{}': {}", f.abs.display(), e);
+                    eprintln!("error: reading '{}': {}", f.label(), e);
                     had_error = true;
                     continue;
                 }
@@ -1682,7 +1729,10 @@ fn run_batch(
         };
 
         let dest = output_path_for(&f, in_place, output_root);
-        match process(&data, decode, root_desc, opts.clone()) {
+        let header = decode.then(|| DecodeHeader::set(Some(&f), None));
+        let out = process(&data, decode, root_desc, opts.clone());
+        drop(header);
+        match out {
             Ok(out) => {
                 if let Err(e) = write_output(&out, Some(&dest)) {
                     eprintln!("error: {}", e);
@@ -1690,7 +1740,7 @@ fn run_batch(
                 }
             }
             Err(e) => {
-                eprintln!("error: '{}': {}", f.abs.display(), e);
+                eprintln!("error: '{}': {}", f.label(), e);
                 had_error = true;
             }
         }

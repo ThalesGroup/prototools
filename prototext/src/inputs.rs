@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobSetBuilder};
+use prototools_complete::range::{self, ByteRange};
 use walkdir::WalkDir;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -16,14 +17,79 @@ pub struct InputFile {
     /// Absolute path to the input file.
     pub abs: PathBuf,
     /// Path relative to `--input-root` (or cwd), used to build the output path.
+    /// With a range, it ends in `@START..END` (spec 0542 S4).
     pub rel: PathBuf,
+    /// The byte range to read, from `FILE@START..END` (spec 0542).
+    pub range: Option<ByteRange>,
+}
+
+impl InputFile {
+    /// The file's bytes, or its range's only.
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        match self.range {
+            Some(r) => r.read(&self.abs),
+            None => std::fs::read(&self.abs).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// The input as messages name it: its path, then `@START..END` if ranged.
+    pub fn label(&self) -> String {
+        match self.range {
+            Some(r) => format!("{}@{r}", self.abs.display()),
+            None => self.abs.display().to_string(),
+        }
+    }
+}
+
+/// Spec 0542 S4: refuses ranges where they have no meaning. `why` is the
+/// reason, given after the input's name.
+pub fn refuse_ranges(files: &[InputFile], why: &str) -> Result<(), String> {
+    match files.iter().find(|f| f.range.is_some()) {
+        Some(f) => Err(format!("{}: {why}", f.label())),
+        None => Ok(()),
+    }
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Expand a single positional PATH (file, glob, or directory) into one or more
 /// [`InputFile`]s.  `base` is the `--input-root` directory (or cwd when absent).
+///
+/// `FILE@START..END` names a range of one file (spec 0542 S2, S4).
 pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
+    let resolve = |p: &Path| {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            base.join(p)
+        }
+    };
+    let split = range::split(raw, |p| resolve(p).exists())?;
+    if let Some(range) = split.range {
+        let abs = resolve(&split.path);
+        if !abs.exists() && !split.path.to_string_lossy().contains(['*', '?', '[', '{']) {
+            return Err(format!("input not found: {}", abs.display()));
+        }
+        if !abs.is_file() {
+            return Err(format!("{raw}: a range applies to one file"));
+        }
+        let rel = if split.path.is_absolute() {
+            split
+                .path
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_default()
+        } else {
+            split.path.clone()
+        };
+        let mut rel = rel.into_os_string();
+        rel.push(format!("@{range}"));
+        return Ok(vec![InputFile {
+            abs,
+            rel: PathBuf::from(rel),
+            range: Some(range),
+        }]);
+    }
     let raw_path = Path::new(raw);
 
     if raw_path.is_absolute() {
@@ -39,6 +105,7 @@ pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| raw_path.to_path_buf()),
                 abs: raw_path.to_path_buf(),
+                range: None,
             }]);
         }
         return Err(format!("input not found: {}", raw_path.display()));
@@ -56,6 +123,7 @@ pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
         return Ok(vec![InputFile {
             rel: raw_path.to_path_buf(),
             abs: candidate,
+            range: None,
         }]);
     }
 
@@ -83,7 +151,11 @@ fn walk_files<'a>(root: &'a Path, base: &'a Path) -> impl Iterator<Item = InputF
                         .map(PathBuf::from)
                         .unwrap_or_else(|| abs.clone())
                 });
-            InputFile { abs, rel }
+            InputFile {
+                abs,
+                rel,
+                range: None,
+            }
         })
 }
 
