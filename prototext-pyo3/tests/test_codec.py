@@ -283,3 +283,92 @@ def test_exports_no_upb_symbol() -> None:
         except AttributeError:
             continue
         raise AssertionError(f"the extension exports {symbol}")
+
+
+# ---------------------------------------------------------------------------
+# decode_fields (spec 0548 S6)
+# ---------------------------------------------------------------------------
+
+def _varint(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _fields_schema_bytes() -> bytes:
+    """`t.T { int64 big = 1; bytes blob = 2; string text = 3; Inner inner = 4;
+    Color color = 5; }`, `t.Inner { uint64 n = 1; }`, `t.Color { RED; GREEN; }`.
+    """
+    fds = FileDescriptorSet()
+    f = fds.file.add()
+    f.name = "t.proto"
+    f.package = "t"
+    f.syntax = "proto3"
+    color = f.enum_type.add()
+    color.name = "Color"
+    for i, n in enumerate(["RED", "GREEN"]):
+        v = color.value.add()
+        v.name = n
+        v.number = i
+    inner = f.message_type.add()
+    inner.name = "Inner"
+    n = inner.field.add()
+    n.name, n.number, n.type = "n", 1, FieldDescriptorProto.TYPE_UINT64
+    n.label = FieldDescriptorProto.LABEL_OPTIONAL
+    t = f.message_type.add()
+    t.name = "T"
+    for name, number, typ, type_name in [
+        ("big", 1, FieldDescriptorProto.TYPE_INT64, ""),
+        ("blob", 2, FieldDescriptorProto.TYPE_BYTES, ""),
+        ("text", 3, FieldDescriptorProto.TYPE_STRING, ""),
+        ("inner", 4, FieldDescriptorProto.TYPE_MESSAGE, ".t.Inner"),
+        ("color", 5, FieldDescriptorProto.TYPE_ENUM, ".t.Color"),
+    ]:
+        fd = t.field.add()
+        fd.name, fd.number, fd.type = name, number, typ
+        fd.label = FieldDescriptorProto.LABEL_OPTIONAL
+        if type_name:
+            fd.type_name = type_name
+    return fds.SerializeToString()
+
+
+def test_decode_fields_native_values() -> None:
+    """Spec 0548 test plan 5: native values, a 64-bit integer, bytes, a
+    string that isn't UTF-8, a nested message, an enum, an unknown field."""
+    big = (1 << 62) + 1
+    inner = b"\x08" + _varint((1 << 64) - 1)
+    data = (
+        b"\x08" + _varint(big)
+        + b"\x12\x02\x00\xff"
+        + b"\x1a\x02\xff\xfe"
+        + b"\x22" + bytes([len(inner)]) + inner
+        + b"\x28\x01"
+        + b"\x48\x03"
+    )
+    handle = prototext_codec_lib.register_schema(_fields_schema_bytes(), "t.T")
+    fields = prototext_codec_lib.decode_fields(data, handle)
+    by_path = {f["path"]: f for f in fields}
+    assert [f["path"] for f in fields] == ["1", "2", "3", "4", "4/1", "5", "9"]
+
+    assert by_path["1"]["name"] == "big"
+    assert by_path["1"]["value"] == big
+    assert by_path["2"]["value"] == b"\x00\xff"
+    assert by_path["3"]["value"] == b"\xff\xfe", "not UTF-8: its bytes"
+    assert by_path["3"]["payload"] == (by_path["3"]["at"][0] + 2, by_path["3"]["at"][1])
+    assert by_path["4"]["type"] == "t.Inner"
+    assert by_path["4"]["fields"] == 1
+    assert by_path["4/1"]["depth"] == 1
+    assert by_path["4/1"]["value"] == (1 << 64) - 1
+    assert by_path["5"]["value"] == {"number": 1, "name": "GREEN"}
+    assert "name" not in by_path["9"]
+    assert by_path["9"]["value"] == 3
+    assert by_path["9"]["wire_type"] == "varint"
+
+    only = prototext_codec_lib.decode_fields(data, handle, field="4")
+    assert [f["path"] for f in only] == ["4", "4/1"]

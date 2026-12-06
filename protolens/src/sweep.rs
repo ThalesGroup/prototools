@@ -176,7 +176,7 @@ pub(crate) fn ranked(
     cancel: Option<&AtomicBool>,
     cut: bool,
 ) -> RankedCandidates {
-    ranked_with(pb, graph, jobs, cancel, cut, |_| ()).0
+    ranked_with(pb, graph, jobs, cancel, cut, None, |_| ()).0
 }
 
 /// [`ranked`], with `meanwhile` run on the calling thread while the shards
@@ -202,12 +202,16 @@ pub(crate) fn ranked(
 /// ran out, not because a length prefix said where it ends. It is a
 /// property of the query, so it is an argument here and not a field of
 /// anything cached.
+///
+/// `roots` restricts the ranking to these roots (spec 0548 S3), every
+/// root when `None`.
 pub(crate) fn ranked_with<T>(
     pb: &[u8],
     graph: &ArchivedCompiledGraph,
     jobs: usize,
     cancel: Option<&AtomicBool>,
     cut: bool,
+    roots: Option<&[u32]>,
     meanwhile: impl FnOnce(usize) -> T,
 ) -> (RankedCandidates, T) {
     let opts = ScoringOpts {
@@ -219,7 +223,15 @@ pub(crate) fn ranked_with<T>(
     // caller remembered to ask.
     let workers = effective_jobs(jobs);
 
-    let parts = partition_roots(graph, target_parts(workers));
+    let mut parts = partition_roots(graph, target_parts(workers));
+    // Spec 0548 S3: only the candidates, each part keeping its own.
+    if let Some(roots) = roots {
+        let keep: std::collections::HashSet<u32> = roots.iter().copied().collect();
+        for part in &mut parts {
+            part.retain(|r| keep.contains(r));
+        }
+        parts.retain(|p| !p.is_empty());
+    }
 
     // One part — or none, on a graph with no roots — is the un-sharded
     // path, on this thread, with nothing spawned (spec 0217 G5).
@@ -950,7 +962,13 @@ mod tests {
                         ..crate::override_pane::scoring_opts()
                     };
                     assert_eq!(
-                        prototools_findings::ranked(&blob[start..end], graph.graph(), &opts, None),
+                        prototools_findings::ranked(
+                            &blob[start..end],
+                            graph.graph(),
+                            &opts,
+                            None,
+                            None
+                        ),
                         ranked(&blob[start..end], graph.graph(), 4, None, cut),
                         "{start}..{end}, cut: {cut}"
                     );

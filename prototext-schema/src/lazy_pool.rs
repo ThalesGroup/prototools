@@ -293,6 +293,12 @@ impl LazyPool {
         Ok(())
     }
 
+    /// The name of the file defining type `fqdn` (no leading dot), from
+    /// the index or the WKT fallback: nothing is loaded (spec 0548 S2).
+    pub fn file_of_type(&self, fqdn: &str) -> Option<String> {
+        self.resolve_file(fqdn)
+    }
+
     /// Every type name the index knows, sorted.
     ///
     /// Messages and enums, nested types included — this set is equal to the

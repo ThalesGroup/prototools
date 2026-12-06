@@ -14,7 +14,6 @@
 
 use std::path::{Path, PathBuf};
 
-use prototools_complete::range::ByteRange;
 use serde::Deserialize;
 
 use crate::tui::heat_cue::HeatCueMode;
@@ -231,12 +230,13 @@ impl Script {
     }
 
     /// The script sitting beside `blob` under the same stem, if there is
-    /// one (spec 0271 S1). For a range of `blob`, `BLOB@START..END.script`
-    /// (spec 0542 S6), so two ranges of one file never share one.
-    pub fn beside(blob: &Path, range: Option<ByteRange>) -> Option<PathBuf> {
-        if let Some(range) = range {
+    /// one (spec 0271 S1). For a range of `blob`, `BLOB@ORIGIN.script`,
+    /// `suffix` being `@ORIGIN` (spec 0542 S6, 0548 S8), so two ranges of
+    /// one file never share one; `""` for the whole file.
+    pub fn beside(blob: &Path, suffix: &str) -> Option<PathBuf> {
+        if !suffix.is_empty() {
             let mut name = blob.as_os_str().to_owned();
-            name.push(format!("@{range}.{SCRIPT_EXTENSION}"));
+            name.push(format!("{suffix}.{SCRIPT_EXTENSION}"));
             let candidate = PathBuf::from(name);
             return candidate.is_file().then_some(candidate);
         }
@@ -735,17 +735,16 @@ mod tests {
         let blob = dir.join("anomalies.pb");
         let script = dir.join("anomalies.script");
 
-        assert_eq!(Script::beside(&blob, None), None, "nothing there yet");
+        assert_eq!(Script::beside(&blob, ""), None, "nothing there yet");
         std::fs::write(&script, "steps:\n- text: x\n").expect("write script");
-        assert_eq!(Script::beside(&blob, None), Some(script.clone()));
+        assert_eq!(Script::beside(&blob, ""), Some(script.clone()));
         // A blob that *is* a script must not be offered itself.
-        assert_eq!(Script::beside(&script, None), None);
+        assert_eq!(Script::beside(&script, ""), None);
         // A range has its own (spec 0542 S6).
-        let range = Some(ByteRange { start: 2, end: 9 });
-        assert_eq!(Script::beside(&blob, range), None);
+        assert_eq!(Script::beside(&blob, "@2..9"), None);
         let ranged = dir.join("anomalies.pb@2..9.script");
         std::fs::write(&ranged, "steps:\n- text: x\n").expect("write script");
-        assert_eq!(Script::beside(&blob, range), Some(ranged));
+        assert_eq!(Script::beside(&blob, "@2..9"), Some(ranged));
 
         std::fs::remove_dir_all(&dir).expect("clean up");
     }

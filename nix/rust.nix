@@ -531,7 +531,7 @@ let
   maturinResidual = [
     "aho-corasick" "bstr" "fdp-scan" "globset" "memchr" "prototext"
     "prototext-core" "prototext-graph" "prototext-schema" "prototext-upb"
-    "prototools-complete" "pyo3-stub-gen" "regex" "regex-automata"
+    "prototools-complete" "prototools-findings" "prototools-members" "pyo3-stub-gen" "regex" "regex-automata"
     "regex-syntax" "rustpython-ast" "rustpython-parser"
     "rustpython-parser-core" "rustpython-parser-vendored" "serde_json"
     "winnow" "workspace-hack"

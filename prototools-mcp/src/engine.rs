@@ -17,14 +17,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use prototext::run::{judge_ranking, rank_types, DescriptorContext, InferOutcome};
-use prototext_core::helpers::{
-    parse_varint, parse_wiretag, WT_I32, WT_I64, WT_LEN, WT_START_GROUP, WT_VARINT,
-};
-use prototext_core::schema::{Cardinality, Enum, Kind, Message};
-use prototext_core::serialize::render_text::{FqdnTable, NodeKind, NodeSpan, NO_PACKED_RECORD};
-use prototext_graph::score::{MinScore, ScoringOpts};
+use prototext_core::schema::{Cardinality, Enum, Message};
+use prototext_core::serialize::render_text::FqdnTable;
+use prototext_graph::score::{Candidates, MinScore, ScoringOpts};
 use prototools_complete::range::{self, ByteRange, RangedPath};
-use prototools_findings::Tree;
+use prototools_findings::fields::{self, FieldValue};
 use serde_json::{json, Value};
 
 use crate::args::*;
@@ -133,39 +130,24 @@ impl Database {
 /// The bytes of one call, and where they came from.
 struct Blob {
     bytes: Vec<u8>,
-    /// For a file: the file, and where the bytes start in it.
-    file: Option<(PathBuf, u64)>,
+    /// For a file: what of it was read, its members and range (0548 S8).
+    file: Option<RangedPath>,
     source: String,
 }
 
 impl Blob {
-    /// `FILE@START..END` of `at`, relative to the blob, for a file.
+    /// `FILE@ORIGIN` of `at`, relative to the blob, for a file: inside the
+    /// same members (0548 S11), so that it feeds back.
     fn place(&self, at: &std::ops::Range<usize>) -> Option<String> {
-        self.file.as_ref().map(|(path, base)| {
-            RangedPath {
-                path: path.clone(),
-                range: Some(ByteRange {
-                    start: base + at.start as u64,
-                    end: base + at.end as u64,
-                }),
-            }
-            .to_string()
-        })
+        self.file
+            .as_ref()
+            .map(|f| f.sub(at.start as u64, at.end as u64).to_string())
     }
 
     fn describe(&self) -> Value {
         let mut out = json!({"source": self.source, "len": self.bytes.len()});
-        if let Some((path, base)) = &self.file {
-            out["range"] = Value::String(
-                RangedPath {
-                    path: path.clone(),
-                    range: Some(ByteRange {
-                        start: *base,
-                        end: base + self.bytes.len() as u64,
-                    }),
-                }
-                .to_string(),
-            );
+        if let Some(r) = self.place(&(0..self.bytes.len())) {
+            out["range"] = Value::String(r);
         }
         out
     }
@@ -303,27 +285,29 @@ impl Engine {
             let split =
                 range::split(text, |p| self.resolve(p).exists()).map_err(|e| e.to_string())?;
             let path = self.rooted(&split.path)?;
-            let size = std::fs::metadata(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .len();
-            let (start, len) = match split.range {
-                Some(r) => {
-                    r.check(size).map_err(|e| format!("{text}: {e}"))?;
-                    (r.start, r.end - r.start)
+            let place = RangedPath { path, ..split };
+            if place.origin.layers.is_empty() {
+                let size = std::fs::metadata(&place.path)
+                    .map_err(|e| format!("{}: {e}", place.path.display()))?
+                    .len();
+                let len = match place.range {
+                    Some(r) => {
+                        r.check(size).map_err(|e| format!("{text}: {e}"))?;
+                        r.end - r.start
+                    }
+                    None => size,
+                };
+                if len > self.config.max_blob {
+                    return Err(too_big(len));
                 }
-                None => (0, size),
-            };
-            if len > self.config.max_blob {
-                return Err(too_big(len));
             }
-            let bytes = range::read(&RangedPath {
-                path: path.clone(),
-                range: split.range,
-            })
-            .map_err(|e| format!("{text}: {e}"))?;
+            let bytes = range::read_unnamed(&place).map_err(|e| format!("{text}: {e}"))?;
+            if bytes.len() as u64 > self.config.max_blob {
+                return Err(too_big(bytes.len() as u64));
+            }
             return Ok(Blob {
                 bytes,
-                file: Some((path, start)),
+                file: Some(place),
                 source: text.clone(),
             });
         }
@@ -360,7 +344,8 @@ impl Engine {
     pub fn guess_type(&mut self, a: GuessType) -> Result<Value, String> {
         let blob = self.blob(&a.blob)?;
         let db = self.call_database(a.descriptor_set.as_deref())?;
-        let (guess, _) = guess(db, &blob, a.top.unwrap_or(5))?;
+        let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
+        let (guess, _) = guess(db, &blob, a.top.unwrap_or(5), only.as_ref())?;
         let mut out = guess;
         out["database"] = db.describe();
         out["blob"] = blob.describe();
@@ -387,10 +372,11 @@ impl Engine {
             None => 0,
         };
         let db = self.call_database(a.descriptor_set.as_deref())?;
+        let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
         let (root, verdict) = match &a.r#type {
             Some(t) => (Some(named_message(db, t)?), None),
             None => {
-                let (guess, winner) = guess(db, &blob, 5)?;
+                let (guess, winner) = guess(db, &blob, 5, only.as_ref())?;
                 match winner {
                     Some(w) => (Some(named_message(db, &w)?), Some(guess["verdict"].clone())),
                     None => {
@@ -406,36 +392,13 @@ impl Engine {
         let type_name = root.as_ref().map(|m| m.full_name().to_string());
         let (rendered, fqdns) = render(db, &blob.bytes, root.as_ref())?;
         let spans = &rendered.spans;
-        let top = prototools_findings::tree(spans);
-        let walker = Walk {
+        let walk = fields::walk(
             spans,
-            fqdns: &fqdns,
+            &fqdns,
+            type_name.clone(),
+            a.field.as_deref(),
             max_depth,
-        };
-        let mut walk = Vec::new();
-        match a.field.as_deref() {
-            // The whole message: its fields in document order, every one
-            // once with its path, so that a cursor is an index into them.
-            None => walker.flatten(&top, "", type_name.clone(), 0, &mut walk),
-            // One field, and what is under it.
-            Some(field) => {
-                let (node, owner) = select(&top, spans, &fqdns, field, type_name.clone())?;
-                let cut = max_depth <= 1 && !node.children.is_empty();
-                walk.push(Item {
-                    span: node.span,
-                    path: field.to_string(),
-                    depth: 0,
-                    owner,
-                    children: node.children.len(),
-                    cut,
-                });
-                if !cut {
-                    let inner = fqdns.get(spans[node.span].type_fqdn).map(str::to_string);
-                    walker.flatten(&node.children, field, inner, 1, &mut walk);
-                }
-            }
-        }
-
+        )?;
         let mut fields = Vec::new();
         let mut size = 0;
         let mut next = None;
@@ -444,7 +407,10 @@ impl Engine {
                 next = Some(k);
                 break;
             }
-            let field = describe_field(db, &blob, spans, &fqdns, item);
+            let field = field_json(
+                &fields::describe(item, spans, &fqdns, &blob.bytes, &mut |n| db.message(n)),
+                &blob,
+            );
             let len = field.to_string().len() + 1;
             if size + len > max_result.saturating_sub(1024) && !fields.is_empty() {
                 next = Some(k);
@@ -577,13 +543,14 @@ impl Engine {
             &a.field,
             &a.descriptor_set,
             (a.min_len, a.max_len),
+            (&a.candidates, &a.candidate_files),
         ));
         let kind = a
             .kind
             .as_deref()
             .map(prototools_findings::FindingKind::parse)
             .transpose()?;
-        let only = a
+        let under = a
             .field
             .as_deref()
             .map(prototools_findings::parse_path)
@@ -593,10 +560,11 @@ impl Engine {
             None => 0,
         };
         let db = self.call_database(a.descriptor_set.as_deref())?;
+        let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
         let (root, verdict) = match &a.r#type {
             Some(t) => (Some(named_message(db, t)?), None),
             None => {
-                let (guess, winner) = guess(db, &blob, 5)?;
+                let (guess, winner) = guess(db, &blob, 5, only.as_ref())?;
                 match winner {
                     Some(w) => (Some(named_message(db, &w)?), Some(guess["verdict"].clone())),
                     None => {
@@ -614,7 +582,7 @@ impl Engine {
         let mut nodes = prototools_findings::nodes(&rendered.spans, &fqdns, &blob.bytes);
         prototools_findings::select(
             &mut nodes,
-            only.as_deref(),
+            under.as_deref(),
             a.min_len.unwrap_or(0)..=a.max_len.unwrap_or(usize::MAX),
         )
         .map_err(|e| format!("field {}: {e}", a.field.as_deref().unwrap_or_default()))?;
@@ -630,6 +598,7 @@ impl Engine {
                 deadline: Some(deadline),
                 threads,
             },
+            only.as_ref().map(|o| o.roots.as_slice()),
         );
         prototools_findings::keep_kind(&mut swept.findings, kind);
         let findings: Vec<Value> = swept
@@ -652,6 +621,9 @@ impl Engine {
         });
         if let Some(v) = verdict {
             out["verdict"] = v;
+        }
+        if let Some(only) = &only {
+            out["restricted_to"] = only.describe();
         }
         if let Some(i) = swept.resume_at {
             out["cursor"] = Value::String(write_cursor(i, key));
@@ -682,7 +654,7 @@ fn map_address(
     let segment = elf.segment_at(vaddr).expect("file_range found it");
     let section = elf.place(range.clone()).section.map(str::to_string);
     Ok(json!({
-        "range": RangedPath { path: path.to_path_buf(), range: Some(ByteRange { start: range.start, end: range.end }) }.to_string(),
+        "range": RangedPath::file(path.to_path_buf(), Some(ByteRange { start: range.start, end: range.end })).to_string(),
         "segment": {
             "vaddr": format!("{:#x}", segment.vaddr),
             "offset": segment.offset,
@@ -700,10 +672,46 @@ fn number_text(n: &Number) -> Value {
     }
 }
 
+/// A call's candidates (spec 0548 S2): the patterns, and the graph's roots
+/// they select; `None` when unrestricted.
+struct Restricted {
+    candidates: Candidates,
+    roots: Vec<u32>,
+}
+
+impl Restricted {
+    /// What a result says of them (S4).
+    fn describe(&self) -> Value {
+        json!({"patterns": self.candidates.patterns(), "types": self.roots.len()})
+    }
+}
+
+fn restrict(db: &Database, candidates: &Candidates) -> Result<Option<Restricted>, String> {
+    if candidates.is_unrestricted() {
+        return Ok(None);
+    }
+    db.graph()?;
+    let roots = db.ctx.candidate_roots(candidates)?;
+    Ok(Some(Restricted {
+        candidates: candidates.clone(),
+        roots,
+    }))
+}
+
 /// S4's result, and the winner when the verdict is `clear`.
-fn guess(db: &Database, blob: &Blob, top: usize) -> Result<(Value, Option<String>), String> {
+fn guess(
+    db: &Database,
+    blob: &Blob,
+    top: usize,
+    only: Option<&Restricted>,
+) -> Result<(Value, Option<String>), String> {
     let graph = db.graph()?;
-    let ranking = rank_types(&blob.bytes, graph, &ScoringOpts::default());
+    let ranking = rank_types(
+        &blob.bytes,
+        graph,
+        &ScoringOpts::default(),
+        only.map(|o| o.roots.as_slice()),
+    );
     let alive: Vec<_> = ranking.iter().filter(|r| !r.vetoed).collect();
     let outcome = judge_ranking(&ranking, MinScore::default());
     let (verdict, winner) = match &outcome {
@@ -739,17 +747,18 @@ fn guess(db: &Database, blob: &Blob, top: usize) -> Result<(Value, Option<String
             })
         })
         .collect();
-    Ok((
-        json!({
-            "verdict": verdict,
-            "margin": margin,
-            "tied": tied,
-            "candidates": candidates,
-            "omitted": alive.len().saturating_sub(top),
-            "vetoed": ranking.len() - alive.len(),
-        }),
-        winner,
-    ))
+    let mut out = json!({
+        "verdict": verdict,
+        "margin": margin,
+        "tied": tied,
+        "candidates": candidates,
+        "omitted": alive.len().saturating_sub(top),
+        "vetoed": ranking.len() - alive.len(),
+    });
+    if let Some(only) = only {
+        out["restricted_to"] = only.describe();
+    }
+    Ok((out, winner))
 }
 
 fn named_message(db: &mut Database, name: &str) -> Result<Message, String> {
@@ -774,211 +783,52 @@ fn render(
     rendered
 }
 
-/// The node `field` names, and the type it is a field of.
-fn select<'t>(
-    top: &'t [Tree],
-    spans: &[NodeSpan],
-    fqdns: &FqdnTable,
-    field: &str,
-    root_type: Option<String>,
-) -> Result<(&'t Tree, Option<String>), String> {
-    let mut forest = top;
-    let mut owner = root_type;
-    let mut found: Option<&Tree> = None;
-    for (number, occurrence) in prototools_findings::parse_path(field)? {
-        if let Some(node) = found {
-            owner = fqdns.get(spans[node.span].type_fqdn).map(str::to_string);
-            forest = &node.children;
-        }
-        found = Some(
-            forest
-                .iter()
-                .filter(|t| {
-                    spans[t.span].field_number == number
-                        && spans[t.span].packed_record_start == NO_PACKED_RECORD
-                })
-                .nth(occurrence as usize)
-                .ok_or_else(|| format!("field {field}: no field {number}[{occurrence}] here"))?,
-        );
-    }
-    found
-        .map(|node| (node, owner))
-        .ok_or_else(|| "field: an empty path".to_string())
-}
-
-/// One field of the walk.
-struct Item {
-    span: usize,
-    path: String,
-    depth: usize,
-    /// The message type it is a field of.
-    owner: Option<String>,
-    children: usize,
-    cut: bool,
-}
-
-/// The walk's fixed inputs.
-struct Walk<'a> {
-    spans: &'a [NodeSpan],
-    fqdns: &'a FqdnTable,
-    max_depth: usize,
-}
-
-impl Walk<'_> {
-    /// `forest`'s fields in document order, each followed by its own
-    /// unless the depth budget cuts it.
-    fn flatten(
-        &self,
-        forest: &[Tree],
-        path: &str,
-        owner: Option<String>,
-        depth: usize,
-        out: &mut Vec<Item>,
-    ) {
-        let spans = self.spans;
-        let mut counts = std::collections::HashMap::<u32, u32>::new();
-        for t in forest {
-            *counts.entry(spans[t.span].field_number).or_default() += 1;
-        }
-        let mut seen = std::collections::HashMap::<u32, u32>::new();
-        for t in forest {
-            let span = &spans[t.span];
-            let number = span.field_number;
-            let k = seen.entry(number).or_default();
-            let step = if counts[&number] > 1 {
-                format!("{number}[{k}]")
-            } else {
-                number.to_string()
-            };
-            *k += 1;
-            let path = if path.is_empty() {
-                step
-            } else {
-                format!("{path}/{step}")
-            };
-            let cut = depth + 1 >= self.max_depth && !t.children.is_empty();
-            out.push(Item {
-                span: t.span,
-                path: path.clone(),
-                depth,
-                owner: owner.clone(),
-                children: t.children.len(),
-                cut,
-            });
-            if !cut {
-                let inner = self.fqdns.get(span.type_fqdn).map(str::to_string);
-                self.flatten(&t.children, &path, inner, depth + 1, out);
-            }
-        }
-    }
-}
-
-fn describe_field(
-    db: &mut Database,
-    blob: &Blob,
-    spans: &[NodeSpan],
-    fqdns: &FqdnTable,
-    item: &Item,
-) -> Value {
-    let span = &spans[item.span];
-    let raw = span.raw_range.start as usize..span.raw_range.end as usize;
-    let declared = item
-        .owner
-        .as_deref()
-        .and_then(|o| db.message(o))
-        .and_then(|m| {
-            m.get_field(span.field_number)
-                .or_else(|| m.get_extension(span.field_number))
-        });
-    let wire = u32::from(span.wire_type());
+/// A field as the server gives it (0543 S5): a bytes value's first bytes
+/// in hex, and its payload's place for a file.
+fn field_json(f: &fields::Field, blob: &Blob) -> Value {
     let mut out = json!({
-        "path": item.path,
-        "depth": item.depth,
-        "number": span.field_number,
-        "wire_type": wire_name(wire),
-        "at": [raw.start, raw.end],
+        "path": f.path,
+        "depth": f.depth,
+        "number": f.number,
+        "wire_type": fields::wire_name(f.wire_type),
+        "at": [f.raw.start, f.raw.end],
     });
-    if let Some(f) = &declared {
-        out["name"] = Value::String(if f.is_extension() {
-            format!("[{}]", f.full_name())
-        } else {
-            f.name().to_string()
-        });
-        out["type"] = Value::String(kind_name(&f.kind()));
-    } else if let Some(t) = fqdns.get(span.type_fqdn) {
-        out["type"] = Value::String(t.to_string());
+    if let Some(n) = &f.name {
+        out["name"] = Value::String(n.clone());
     }
-    let packed = span.packed_record_start != NO_PACKED_RECORD;
-    if packed {
+    if let Some(t) = &f.type_name {
+        out["type"] = Value::String(t.clone());
+    }
+    if f.packed {
         out["packed"] = Value::Bool(true);
     }
-    if span.kind == NodeKind::Message {
-        if let Some(t) = fqdns.get(span.type_fqdn) {
-            out["type"] = Value::String(t.to_string());
-        }
-        out["fields"] = json!(item.children);
-        if item.cut {
-            out["cut"] = Value::Bool(true);
-        }
-        let payload = prototools_findings::payload_range(&blob.bytes, raw.clone());
-        if let Some(r) = blob.place(&payload) {
-            out["payload"] = Value::String(r);
-        }
-        return out;
-    }
-    // The value's bytes: after the tag, unless an element of a packed run,
-    // whose range is the value alone.
-    let value_at = if packed {
-        raw.start
-    } else {
-        parse_wiretag(&blob.bytes, raw.start).next_pos
-    };
-    let kind = declared.as_ref().map(|f| f.kind());
-    match wire {
-        WT_VARINT => {
-            let v = parse_varint(&blob.bytes, value_at).varint.unwrap_or(0);
-            out["value"] = varint_value(v, kind.as_ref());
-        }
-        WT_I64 if value_at + 8 <= raw.end => {
-            let b: [u8; 8] = blob.bytes[value_at..value_at + 8]
-                .try_into()
-                .expect("8 bytes");
-            out["value"] = match kind {
-                Some(Kind::Double) => json!(f64::from_le_bytes(b)),
-                Some(Kind::Sfixed64) => int(i64::from_le_bytes(b) as i128),
-                _ => int(u64::from_le_bytes(b) as i128),
-            };
-        }
-        WT_I32 if value_at + 4 <= raw.end => {
-            let b: [u8; 4] = blob.bytes[value_at..value_at + 4]
-                .try_into()
-                .expect("4 bytes");
-            out["value"] = match kind {
-                Some(Kind::Float) => json!(f32::from_le_bytes(b)),
-                Some(Kind::Sfixed32) => json!(i32::from_le_bytes(b)),
-                _ => json!(u32::from_le_bytes(b)),
-            };
-        }
-        WT_LEN | WT_START_GROUP => {
-            let payload = prototools_findings::payload_range(&blob.bytes, raw.clone());
-            let bytes = &blob.bytes[payload.clone()];
-            let text = !matches!(kind, Some(Kind::Bytes)) && span.kind == NodeKind::String;
-            match std::str::from_utf8(bytes) {
-                Ok(s) if text || matches!(kind, Some(Kind::String)) => {
-                    out["value"] = Value::String(s.to_string());
-                }
-                _ => {
-                    out["hex"] = Value::String(hex(&bytes[..bytes.len().min(BYTES_SHOWN)]));
-                    out["len"] = json!(bytes.len());
-                    if let Some(r) = blob.place(&payload) {
-                        out["payload"] = Value::String(r);
-                    }
-                }
+    match &f.value {
+        FieldValue::Message => {
+            out["fields"] = json!(f.children);
+            if f.cut {
+                out["cut"] = Value::Bool(true);
             }
         }
-        _ => {
-            out["malformed"] = Value::Bool(true);
+        FieldValue::Bool(b) => out["value"] = Value::Bool(*b),
+        FieldValue::Int(v) => out["value"] = int(*v),
+        FieldValue::Float(v) => out["value"] = json!(v),
+        FieldValue::Double(v) => out["value"] = json!(v),
+        FieldValue::Enum { number, name } => {
+            out["value"] = match name {
+                Some(n) => json!({"number": number, "name": n}),
+                None => json!({"number": number}),
+            }
         }
+        FieldValue::Str(s) => out["value"] = Value::String(s.clone()),
+        FieldValue::Bytes(r) => {
+            let bytes = &blob.bytes[r.clone()];
+            out["hex"] = Value::String(hex(&bytes[..bytes.len().min(BYTES_SHOWN)]));
+            out["len"] = json!(bytes.len());
+        }
+        FieldValue::Malformed => out["malformed"] = Value::Bool(true),
+    }
+    if let Some(r) = f.payload.as_ref().and_then(|p| blob.place(p)) {
+        out["payload"] = Value::String(r);
     }
     out
 }
@@ -990,58 +840,6 @@ fn int(v: i128) -> Value {
     } else {
         Value::String(v.to_string())
     }
-}
-
-fn varint_value(v: u64, kind: Option<&Kind>) -> Value {
-    match kind {
-        Some(Kind::Bool) => Value::Bool(v != 0),
-        Some(Kind::Int64) => int(v as i64 as i128),
-        Some(Kind::Int32) => json!(v as i32),
-        Some(Kind::Uint32) => json!(v as u32),
-        Some(Kind::Sint32 | Kind::Sint64) => int(((v >> 1) as i64 ^ -((v & 1) as i64)) as i128),
-        Some(Kind::Enum(e)) => {
-            let number = v as i32;
-            match e.values().find(|x| x.number() == number) {
-                Some(x) => json!({"number": number, "name": x.name()}),
-                None => json!({"number": number}),
-            }
-        }
-        _ => int(v as i128),
-    }
-}
-
-fn wire_name(wire: u32) -> &'static str {
-    match wire {
-        WT_VARINT => "varint",
-        WT_I64 => "i64",
-        WT_LEN => "len",
-        WT_START_GROUP => "group",
-        WT_I32 => "i32",
-        _ => "malformed",
-    }
-}
-
-fn kind_name(kind: &Kind) -> String {
-    match kind {
-        Kind::Double => "double",
-        Kind::Float => "float",
-        Kind::Int64 => "int64",
-        Kind::Uint64 => "uint64",
-        Kind::Int32 => "int32",
-        Kind::Fixed64 => "fixed64",
-        Kind::Fixed32 => "fixed32",
-        Kind::Bool => "bool",
-        Kind::String => "string",
-        Kind::Bytes => "bytes",
-        Kind::Uint32 => "uint32",
-        Kind::Sfixed32 => "sfixed32",
-        Kind::Sfixed64 => "sfixed64",
-        Kind::Sint32 => "sint32",
-        Kind::Sint64 => "sint64",
-        Kind::Message(m) => return m.full_name().to_string(),
-        Kind::Enum(e) => return e.full_name().to_string(),
-    }
-    .to_string()
 }
 
 fn label(c: Cardinality) -> &'static str {
@@ -1061,7 +859,7 @@ fn describe_type(db: &mut Database, name: &str) -> Result<Value, String> {
         let file = m.parent_file();
         let fields: Vec<Value> = m
             .fields()
-            .map(|f| json!({"number": f.number(), "name": f.name(), "label": label(f.cardinality()), "type": kind_name(&f.kind())}))
+            .map(|f| json!({"number": f.number(), "name": f.name(), "label": label(f.cardinality()), "type": fields::kind_name(&f.kind())}))
             .collect();
         let nested: Vec<String> = m
             .child_messages()
@@ -1071,7 +869,7 @@ fn describe_type(db: &mut Database, name: &str) -> Result<Value, String> {
         let extensions: Vec<Value> = m
             .all_extensions()
             .iter()
-            .map(|f| json!({"number": f.number(), "name": f.full_name(), "type": kind_name(&f.kind()), "file": f.parent_file().name()}))
+            .map(|f| json!({"number": f.number(), "name": f.full_name(), "type": fields::kind_name(&f.kind()), "file": f.parent_file().name()}))
             .collect();
         return Ok(json!({
             "type": m.full_name(),

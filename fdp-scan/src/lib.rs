@@ -10,7 +10,6 @@
 
 use std::sync::OnceLock;
 
-mod class;
 pub mod elf;
 mod inflate;
 

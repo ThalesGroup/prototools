@@ -34,3 +34,7 @@ rmcp                = { version = "3.12", default-features = false, features = [
 # A current-thread runtime: the work is the engine thread's; "sync" for
 # its replies, "time" for the deadline.
 tokio               = { version = "1", default-features = false, features = ["rt", "io-std", "macros", "sync", "time"] }
+
+[dev-dependencies]
+# A gzip member for the tests (spec 0548), written by flate2's encoder.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

@@ -20,7 +20,7 @@ use prototext_core::{schema, serialize};
 use std::sync::Arc;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyCapsule};
+use pyo3::types::{PyBytes, PyCapsule, PyDict};
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction};
 
 use schema::{parse_schema, ParsedSchema};
@@ -155,6 +155,108 @@ impl SchemaHandle {
 }
 
 // ── API functions ─────────────────────────────────────────────────────────────
+
+/// Decode a protobuf payload into its fields, for scripts (spec 0548 S6).
+///
+/// The same fields as the MCP server's ``decode``, in document order, each
+/// a ``dict``: ``path`` (field numbers, ``"3[2]/1"``), ``depth``, ``number``,
+/// ``wire_type`` (``"varint"``, ``"i64"``, ``"len"``, ``"group"``, ``"i32"``),
+/// ``at`` (the record's ``(start, end)`` in ``data``), and when known
+/// ``name`` and ``type``. A message has ``fields`` (how many) and
+/// ``payload``; its fields follow it. Any other field has ``value``, a
+/// native Python value: ``int`` (whatever its size), ``float``, ``bool``,
+/// ``str``, ``bytes`` (also for a string that isn't UTF-8, with
+/// ``payload``), or for an enum a ``dict`` with ``number`` and, when known,
+/// ``name``. A malformed record has ``malformed: True``. A packed element
+/// has ``packed: True``.
+///
+/// Parameters
+/// ----------
+/// data : bytes
+///     The raw protobuf binary payload.
+/// schema : SchemaHandle, optional
+///     Schema handle from `register_schema()`; without it, fields have no
+///     names and messages are recognized by their bytes only.
+/// field : str, optional
+///     Only this field (a path, ``"3[2]/1"``) and what is under it.
+///
+/// Returns
+/// -------
+/// list[dict]
+///     Every field, unbounded.
+#[gen_stub_pyfunction]
+#[pyfunction]
+#[pyo3(signature = (data, schema=None, field=None))]
+fn decode_fields<'py>(
+    py: Python<'py>,
+    data: Bound<'py, PyBytes>,
+    schema: Option<&SchemaHandle>,
+    field: Option<&str>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    use prototools_findings::fields::{self, FieldValue};
+    let buf = data.as_bytes();
+    let root = schema.and_then(|sh| sh.inner.root_descriptor());
+    if let Some(sh) = schema {
+        set_any_loader(Box::new({
+            let schema = Arc::clone(&sh.inner);
+            move |fqdn: &str| schema.get_descriptor(fqdn).map(Arc::new)
+        }));
+    }
+    let rendered = prototools_findings::render(buf, root.as_ref());
+    if schema.is_some() {
+        clear_any_loader();
+    }
+    let (rendered, fqdns) =
+        rendered.map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let root_type = root.as_ref().map(|m| m.full_name().to_string());
+    let walk = fields::walk(&rendered.spans, &fqdns, root_type, field, usize::MAX)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let mut lookup = |name: &str| schema.and_then(|sh| sh.inner.get_descriptor(name));
+    let mut out = Vec::with_capacity(walk.len());
+    for item in &walk {
+        let f = fields::describe(item, &rendered.spans, &fqdns, buf, &mut lookup);
+        let d = PyDict::new(py);
+        d.set_item("path", &f.path)?;
+        d.set_item("depth", f.depth)?;
+        d.set_item("number", f.number)?;
+        d.set_item("wire_type", fields::wire_name(f.wire_type))?;
+        d.set_item("at", (f.raw.start, f.raw.end))?;
+        if let Some(n) = &f.name {
+            d.set_item("name", n)?;
+        }
+        if let Some(t) = &f.type_name {
+            d.set_item("type", t)?;
+        }
+        if f.packed {
+            d.set_item("packed", true)?;
+        }
+        match &f.value {
+            FieldValue::Message => {
+                d.set_item("fields", f.children)?;
+            }
+            FieldValue::Bool(b) => d.set_item("value", *b)?,
+            FieldValue::Int(v) => d.set_item("value", *v)?,
+            FieldValue::Float(v) => d.set_item("value", f64::from(*v))?,
+            FieldValue::Double(v) => d.set_item("value", *v)?,
+            FieldValue::Enum { number, name } => {
+                let e = PyDict::new(py);
+                e.set_item("number", *number)?;
+                if let Some(n) = name {
+                    e.set_item("name", n)?;
+                }
+                d.set_item("value", e)?;
+            }
+            FieldValue::Str(s) => d.set_item("value", s)?,
+            FieldValue::Bytes(r) => d.set_item("value", PyBytes::new(py, &buf[r.clone()]))?,
+            FieldValue::Malformed => d.set_item("malformed", true)?,
+        }
+        if let Some(p) = &f.payload {
+            d.set_item("payload", (p.start, p.end))?;
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
 
 /// Parse and register a protobuf schema for use with `format_as_text()`.
 ///
@@ -323,6 +425,7 @@ fn prototext_codec_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(register_schema, m)?)?;
     m.add_function(wrap_pyfunction!(format_as_text, m)?)?;
     m.add_function(wrap_pyfunction!(format_as_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_fields, m)?)?;
     m.add_class::<SchemaHandle>()?;
     m.add_function(wrap_pyfunction!(descriptor_text::parse_descriptor_text, m)?)?;
     m.add_function(wrap_pyfunction!(descriptor_text::scan_descriptor_text, m)?)?;

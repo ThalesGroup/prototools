@@ -53,6 +53,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -290,6 +305,16 @@ checksum = "e412e2cd0f2b2d93e02543ceae7917b3c70331573df19ee046bcbc35e45e87d7"
 dependencies = [
  "byteorder",
  "cipher",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -1206,6 +1231,8 @@ dependencies = [
  "memchr",
  "prototext",
  "prototext-graph",
+ "prototools-members",
+ "ruzstd",
  "serde_json",
  "workspace-hack",
 ]
@@ -3686,6 +3713,7 @@ version = "0.4.0"
 dependencies = [
  "prototext-core",
  "prototext-upb",
+ "prototools-findings",
  "pyo3",
  "pyo3-build-config",
  "pyo3-stub-gen",
@@ -3719,6 +3747,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "prototools-members",
  "shlex",
  "workspace-hack",
 ]
@@ -3741,6 +3770,7 @@ dependencies = [
  "base64",
  "clap",
  "fdp-scan",
+ "flate2",
  "prototext",
  "prototext-core",
  "prototext-graph",
@@ -3750,6 +3780,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "workspace-hack",
+]
+
+[[package]]
+name = "prototools-members"
+version = "0.4.0"
+dependencies = [
+ "brotli-decompressor",
+ "flate2",
+ "memchr",
+ "ruzstd",
  "workspace-hack",
 ]
 
@@ -4374,6 +4415,15 @@ name = "rustversion"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
+
+[[package]]
+name = "ruzstd"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -5273,6 +5323,12 @@ dependencies = [
  "tree-sitter-language",
  "workspace-hack",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typenum"

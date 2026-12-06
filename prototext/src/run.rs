@@ -20,7 +20,7 @@ use prototext_core::{
 };
 use prototext_graph::score::{
     load::{load_graph, LoadedGraph},
-    score_all, score_one, EntryScore, MinScore, ScoringOpts,
+    score_all, score_one, score_subset, Candidates, EntryScore, MinScore, ScoringOpts,
 };
 
 use crate::inputs::{expand_path, refuse_ranges, InputFile};
@@ -79,6 +79,23 @@ impl DescriptorContext {
         } else {
             self.pool.as_ref().unwrap()
         }
+    }
+
+    /// The name of the file defining type `fqdn`, for candidate files
+    /// (spec 0548 S2): from the index when there is one, so that nothing
+    /// is loaded.
+    pub fn file_of_type(&self, fqdn: &str) -> Option<String> {
+        prototext_schema::file_of_type(self.lazy.as_ref(), self.pool(), fqdn)
+    }
+
+    /// The candidate roots of the graph (spec 0548 S2), every root when
+    /// unrestricted.
+    pub fn candidate_roots(&self, candidates: &Candidates) -> Result<Vec<u32>, String> {
+        let graph = self
+            .graph
+            .as_ref()
+            .ok_or("candidates need a scoring graph")?;
+        candidates.roots(graph.graph(), |fqdn| self.file_of_type(fqdn))
     }
 
     /// Load a `DescriptorContext` from an optional descriptor path.
@@ -219,6 +236,7 @@ pub fn infer_type(
     graph: &LoadedGraph,
     scoring_opts: &ScoringOpts,
     min_score: MinScore,
+    roots: Option<&[u32]>,
 ) -> Result<InferOutcome, String> {
     let binary_buf;
     let pb_bytes = {
@@ -233,19 +251,24 @@ pub fn infer_type(
             .map_err(|e: CodecError| format!("encoding prototext to binary: {}", e))?;
         binary_buf.as_ref()
     };
-    judge_ranking(&rank_types(pb_bytes, graph, scoring_opts), min_score)
+    judge_ranking(&rank_types(pb_bytes, graph, scoring_opts, roots), min_score)
 }
 
 /// Every root of `graph` scored against the wire bytes `pb`, in the order
 /// [`infer_type`] judges them: the non-vetoed first, by score then name,
 /// then the vetoed by name. Shared with prototools-mcp's `guess_type`
 /// (spec 0543 S4), which lists the candidates with their counters.
+/// `roots`: the candidates (spec 0548 S2), every root when `None`.
 pub fn rank_types<'g>(
     pb: &[u8],
     graph: &'g LoadedGraph,
     scoring_opts: &ScoringOpts,
+    roots: Option<&[u32]>,
 ) -> Vec<EntryScore<'g>> {
-    let mut results = score_all(pb, graph, scoring_opts);
+    let mut results = match roots {
+        Some(roots) => score_subset(pb, graph, scoring_opts, roots, None),
+        None => score_all(pb, graph, scoring_opts),
+    };
     results.sort_by(|a, b| match (a.vetoed, b.vetoed) {
         (false, true) => std::cmp::Ordering::Less,
         (true, false) => std::cmp::Ordering::Greater,
@@ -439,24 +462,42 @@ pub fn write_output(data: &[u8], explicit_output: Option<&Path>) -> Result<(), S
     }
 }
 
+// ── Candidates (spec 0548) ────────────────────────────────────────────────────
+
+/// The candidate roots for `candidates`: `None` when unrestricted (every
+/// root), else the subset, an error when it is empty.
+pub fn candidate_roots(
+    desc_ctx: &DescriptorContext,
+    candidates: &Candidates,
+) -> Result<Option<Vec<u32>>, String> {
+    if candidates.is_unrestricted() {
+        return Ok(None);
+    }
+    desc_ctx.candidate_roots(candidates).map(Some)
+}
+
 // ── Schema listing helpers ────────────────────────────────────────────────────
+
+/// What `list-schemas` prints for each input.
+pub struct Listing<'a> {
+    pub top: Option<usize>,
+    pub detailed_score: bool,
+    /// The candidate patterns and roots (spec 0548), when restricted.
+    pub candidates: Option<&'a Candidates>,
+    pub roots: Option<&'a [u32]>,
+}
 
 pub fn list_schemas_one(
     pb_bytes: &[u8],
     graph: &LoadedGraph,
     path_label: &str,
-    top: Option<usize>,
-    detailed_score: bool,
+    listing: &Listing<'_>,
     scoring_opts: &ScoringOpts,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let mut results = score_all(pb_bytes, graph, scoring_opts);
-    results.sort_by(|a, b| match (a.vetoed, b.vetoed) {
-        (false, true) => std::cmp::Ordering::Less,
-        (true, false) => std::cmp::Ordering::Greater,
-        (true, true) => a.fqdn.cmp(b.fqdn),
-        (false, false) => b.score().cmp(&a.score()).then(a.fqdn.cmp(b.fqdn)),
-    });
+    let top = listing.top;
+    let detailed_score = listing.detailed_score;
+    let results = rank_types(pb_bytes, graph, scoring_opts, listing.roots);
 
     let non_vetoed: Vec<_> = results.iter().filter(|r| !r.vetoed).collect();
 
@@ -494,6 +535,16 @@ pub fn list_schemas_one(
         .collect();
 
     writeln!(out, "- path: {path_label}").map_err(|e| format!("writing list: {}", e))?;
+    if let (Some(candidates), Some(roots)) = (listing.candidates, listing.roots) {
+        // Spec 0548 S4: a ranking among the candidates says so.
+        writeln!(out, "  candidates:").map_err(|e| format!("writing list: {}", e))?;
+        writeln!(out, "    patterns:").map_err(|e| format!("writing list: {}", e))?;
+        for p in candidates.patterns() {
+            writeln!(out, "    - '{}'", p.replace('\'', "''"))
+                .map_err(|e| format!("writing list: {}", e))?;
+        }
+        writeln!(out, "    types: {}", roots.len()).map_err(|e| format!("writing list: {}", e))?;
+    }
     writeln!(out, "  types:").map_err(|e| format!("writing list: {}", e))?;
     for t in &entries {
         write_type_entry(out, "  ", t, detailed_score);
@@ -546,9 +597,11 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             hide_unknown_fields,
             min_score,
             strict,
+            candidates,
             paths,
         } => {
             let annotations = !no_annotations;
+            let candidates = candidates.patterns();
             let output_root = cli.output_root.clone();
             let scoring_opts = ScoringOpts {
                 expand_any: !no_expand_any,
@@ -566,6 +619,11 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             if auto_infer && desc_ctx.graph.is_none() {
                 return Err(no_graph("decode auto-inference", cli.descriptor.as_deref()));
             }
+            let roots = if auto_infer {
+                candidate_roots(&desc_ctx, &candidates)?
+            } else {
+                None
+            };
 
             run_decode(
                 &mut desc_ctx,
@@ -582,6 +640,7 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
                     scoring_opts: &scoring_opts,
                     min_score,
                     strict,
+                    roots: roots.as_deref(),
                     output: &cli.output,
                     output_root: output_root.as_ref(),
                     input_root: &cli.input_root,
@@ -614,12 +673,15 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             detailed_score,
             no_expand_any,
             no_packing_penalty,
+            candidates,
             paths,
         } => {
-            let graph = desc_ctx
-                .graph
-                .as_ref()
-                .ok_or_else(|| no_graph("list-schemas", cli.descriptor.as_deref()))?;
+            if desc_ctx.graph.is_none() {
+                return Err(no_graph("list-schemas", cli.descriptor.as_deref()));
+            }
+            let candidates = candidates.patterns();
+            let roots = candidate_roots(&desc_ctx, &candidates)?;
+            let graph = desc_ctx.graph.as_ref().expect("checked above");
             let scoring_opts = ScoringOpts {
                 expand_any: !no_expand_any,
                 packing_penalty: !no_packing_penalty,
@@ -629,9 +691,13 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             };
             run_list_schemas(
                 graph,
-                top,
+                &Listing {
+                    top,
+                    detailed_score,
+                    candidates: roots.as_ref().map(|_| &candidates),
+                    roots: roots.as_deref(),
+                },
                 assume_binary,
-                detailed_score,
                 &scoring_opts,
                 &cli.input_root,
                 &paths,
@@ -845,6 +911,8 @@ struct DecodeOpts<'a> {
     scoring_opts: &'a ScoringOpts,
     min_score: MinScore,
     strict: bool,
+    /// The candidate roots of inference (spec 0548), all when `None`.
+    roots: Option<&'a [u32]>,
     output: &'a Option<PathBuf>,
     output_root: Option<&'a PathBuf>,
     input_root: &'a Option<PathBuf>,
@@ -989,7 +1057,7 @@ fn run_decode(
 
         if auto_infer {
             let graph = desc_ctx.graph.as_ref().unwrap(); // checked earlier
-            match infer_type(&data, graph, scoring_opts, min_score)? {
+            match infer_type(&data, graph, scoring_opts, min_score, opts.roots)? {
                 InferOutcome::Ambiguous(tied) => {
                     let mut rep = InferFailureReporter::new();
                     rep.report_ambiguous("<stdin>", &tied, detailed_score);
@@ -1040,7 +1108,7 @@ fn run_decode(
 
         if auto_infer {
             let graph = desc_ctx.graph.as_ref().unwrap();
-            match infer_type(&data, graph, scoring_opts, min_score)? {
+            match infer_type(&data, graph, scoring_opts, min_score, opts.roots)? {
                 InferOutcome::Ambiguous(tied) => {
                     let mut rep = InferFailureReporter::new();
                     rep.report_ambiguous(&f.label(), &tied, detailed_score);
@@ -1093,6 +1161,7 @@ fn run_decode(
                 min_score,
                 detailed_score,
                 strict,
+                roots: opts.roots,
             },
             in_place,
             output_root,
@@ -1178,9 +1247,8 @@ fn run_encode(
 
 fn run_list_schemas(
     graph: &LoadedGraph,
-    top: Option<usize>,
+    listing: &Listing<'_>,
     assume_binary: bool,
-    detailed_score: bool,
     scoring_opts: &ScoringOpts,
     input_root: &Option<PathBuf>,
     paths: &[String],
@@ -1212,15 +1280,7 @@ fn run_list_schemas(
             .read_to_end(&mut data)
             .map_err(|e| format!("reading stdin: {}", e))?;
         let binary = read_data(&data, assume_binary)?;
-        return list_schemas_one(
-            &binary,
-            graph,
-            "<stdin>",
-            top,
-            detailed_score,
-            scoring_opts,
-            &mut out,
-        );
+        return list_schemas_one(&binary, graph, "<stdin>", listing, scoring_opts, &mut out);
     }
 
     let all_files = expand_all_paths(paths, &base)?;
@@ -1230,15 +1290,7 @@ fn run_list_schemas(
             .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
         let binary = read_data(&data, assume_binary)?;
         let label = f.label();
-        list_schemas_one(
-            &binary,
-            graph,
-            &label,
-            top,
-            detailed_score,
-            scoring_opts,
-            &mut out,
-        )?;
+        list_schemas_one(&binary, graph, &label, listing, scoring_opts, &mut out)?;
     }
     Ok(())
 }
@@ -1399,7 +1451,7 @@ fn run_is_canonical(
         // borrowed only to score; the lookup then goes through the pool.
         let inferred = if infer {
             let lookup = desc_ctx.graph.as_ref().and_then(|g| {
-                match infer_type(data, g, &scoring_opts, MinScore::default()) {
+                match infer_type(data, g, &scoring_opts, MinScore::default(), None) {
                     Ok(InferOutcome::Unique(t)) => Some(t.fqdn.trim_start_matches('.').to_string()),
                     // Ambiguous, below threshold, or an error: fall back to raw,
                     // the honest answer when no single type is clear.
@@ -1577,6 +1629,7 @@ struct BatchInferOpts<'a> {
     min_score: MinScore,
     detailed_score: bool,
     strict: bool,
+    roots: Option<&'a [u32]>,
 }
 
 fn run_batch_infer(
@@ -1620,7 +1673,13 @@ fn run_batch_infer(
                 continue;
             }
         };
-        match infer_type(&data, graph, infer.scoring_opts, infer.min_score) {
+        match infer_type(
+            &data,
+            graph,
+            infer.scoring_opts,
+            infer.min_score,
+            infer.roots,
+        ) {
             Err(e) => reporter.report_error(&f.label(), &e),
             Ok(InferOutcome::Ambiguous(tied)) => {
                 reporter.report_ambiguous(&f.label(), &tied, infer.detailed_score)
@@ -1820,12 +1879,12 @@ mod tests {
     #[test]
     fn a_winner_below_the_floor_is_not_used() {
         let graph = one_entry_graph();
-        let score = match infer_type(UNDECLARED, &graph, &opts(), MinScore::Any).unwrap() {
+        let score = match infer_type(UNDECLARED, &graph, &opts(), MinScore::Any, None).unwrap() {
             InferOutcome::Unique(t) => t.score,
             _ => panic!("with no floor, the one candidate wins"),
         };
         assert!(score < 0, "the mismatch must score below zero, got {score}");
-        match infer_type(UNDECLARED, &graph, &opts(), MinScore::default()).unwrap() {
+        match infer_type(UNDECLARED, &graph, &opts(), MinScore::default(), None).unwrap() {
             InferOutcome::BelowThreshold { best, threshold } => {
                 assert_eq!(best.fqdn.trim_start_matches('.'), "Msg");
                 assert_eq!(best.score, score);
@@ -1834,11 +1893,11 @@ mod tests {
             _ => panic!("below the default floor of 0, the winner is not used"),
         }
         assert!(matches!(
-            infer_type(UNDECLARED, &graph, &opts(), MinScore::AtLeast(score)).unwrap(),
+            infer_type(UNDECLARED, &graph, &opts(), MinScore::AtLeast(score), None).unwrap(),
             InferOutcome::Unique(_)
         ));
         assert!(matches!(
-            infer_type(MATCHING, &graph, &opts(), MinScore::default()).unwrap(),
+            infer_type(MATCHING, &graph, &opts(), MinScore::default(), None).unwrap(),
             InferOutcome::Unique(_)
         ));
     }

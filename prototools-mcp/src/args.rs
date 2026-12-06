@@ -12,7 +12,9 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct BlobArg {
     /// A file under the server's roots, or a byte range of one,
-    /// FILE@START..END (END exclusive; decimal, or hexadecimal with 0x).
+    /// FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or
+    /// any origin `protoscan --origin` prints, inside a member:
+    /// FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers).
     /// A relative path is relative to the server's first root.
     pub path: Option<String>,
     /// The bytes in base64.
@@ -26,6 +28,14 @@ pub struct GuessType {
     pub blob: BlobArg,
     /// How many candidates to list, best first (default 5).
     pub top: Option<usize>,
+    /// Rank only types whose full name matches one of these globs
+    /// (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then
+    /// one among them only.
+    pub candidates: Option<Vec<String>>,
+    /// Rank only types defined in a file matching one of these globs
+    /// (`foo/bar/*.proto`); with `candidates`, a type matching either is
+    /// one.
+    pub candidate_files: Option<Vec<String>>,
     /// A descriptor set to use instead of the server's (a relative path
     /// is relative to the server's first root).
     pub descriptor_set: Option<String>,
@@ -36,6 +46,14 @@ pub struct Decode {
     pub blob: BlobArg,
     /// The message type, fully qualified; guessed when absent.
     pub r#type: Option<String>,
+    /// Rank only types whose full name matches one of these globs
+    /// (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then
+    /// one among them only.
+    pub candidates: Option<Vec<String>>,
+    /// Rank only types defined in a file matching one of these globs
+    /// (`foo/bar/*.proto`); with `candidates`, a type matching either is
+    /// one.
+    pub candidate_files: Option<Vec<String>>,
     /// Decode only this field: field numbers, `3[2]/1` for the third
     /// occurrence of field 3, then its field 1 (`3` is `3[0]`).
     pub field: Option<String>,
@@ -90,6 +108,14 @@ pub struct Findings {
     pub blob: BlobArg,
     /// The message type, fully qualified; guessed when absent.
     pub r#type: Option<String>,
+    /// Rank only types whose full name matches one of these globs
+    /// (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then
+    /// one among them only.
+    pub candidates: Option<Vec<String>>,
+    /// Rank only types defined in a file matching one of these globs
+    /// (`foo/bar/*.proto`); with `candidates`, a type matching either is
+    /// one.
+    pub candidate_files: Option<Vec<String>>,
     /// Sweep only this field and what is under it (field numbers, as in
     /// decode).
     pub field: Option<String>,
@@ -133,5 +159,16 @@ impl Number {
                 .map_err(|_| format!("not a number: {t:?}"))
             }
         }
+    }
+}
+
+/// The candidate patterns of a call (spec 0548 S3).
+pub fn candidate_patterns(
+    types: &Option<Vec<String>>,
+    files: &Option<Vec<String>>,
+) -> prototext_graph::score::Candidates {
+    prototext_graph::score::Candidates {
+        types: types.clone().unwrap_or_default(),
+        files: files.clone().unwrap_or_default(),
     }
 }

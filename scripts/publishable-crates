@@ -11,6 +11,7 @@ crates=(
     prototext-core
     prototext-graph
     prototext-schema
+    prototools-members
     prototools-complete
     prototools-affinity
     prototext

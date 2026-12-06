@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobSetBuilder};
-use prototools_complete::range::{self, ByteRange};
+use prototools_complete::range::{self, RangedPath};
 use walkdir::WalkDir;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -17,25 +17,26 @@ pub struct InputFile {
     /// Absolute path to the input file.
     pub abs: PathBuf,
     /// Path relative to `--input-root` (or cwd), used to build the output path.
-    /// With a range, it ends in `@START..END` (spec 0542 S4).
+    /// With a range, it ends in `@ORIGIN` (spec 0542 S4, 0548 S8).
     pub rel: PathBuf,
-    /// The byte range to read, from `FILE@START..END` (spec 0542).
-    pub range: Option<ByteRange>,
+    /// What to read of it, from `FILE@ORIGIN`: a range, members, or both
+    /// (spec 0542, 0548 S8); `None` for the whole file.
+    pub range: Option<RangedPath>,
 }
 
 impl InputFile {
     /// The file's bytes, or its range's only.
     pub fn read(&self) -> Result<Vec<u8>, String> {
-        match self.range {
-            Some(r) => r.read(&self.abs),
+        match &self.range {
+            Some(r) => range::read_unnamed(r),
             None => std::fs::read(&self.abs).map_err(|e| e.to_string()),
         }
     }
 
-    /// The input as messages name it: its path, then `@START..END` if ranged.
+    /// The input as messages name it: its path, then `@ORIGIN` if ranged.
     pub fn label(&self) -> String {
-        match self.range {
-            Some(r) => format!("{}@{r}", self.abs.display()),
+        match &self.range {
+            Some(r) => r.to_string(),
             None => self.abs.display().to_string(),
         }
     }
@@ -65,7 +66,7 @@ pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
         }
     };
     let split = range::split(raw, |p| resolve(p).exists())?;
-    if let Some(range) = split.range {
+    if split.range.is_some() || !split.origin.layers.is_empty() {
         let abs = resolve(&split.path);
         if !abs.exists() && !split.path.to_string_lossy().contains(['*', '?', '[', '{']) {
             return Err(format!("input not found: {}", abs.display()));
@@ -82,12 +83,16 @@ pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
         } else {
             split.path.clone()
         };
+        let place = RangedPath {
+            path: abs.clone(),
+            ..split
+        };
         let mut rel = rel.into_os_string();
-        rel.push(format!("@{range}"));
+        rel.push(place.suffix());
         return Ok(vec![InputFile {
             abs,
             rel: PathBuf::from(rel),
-            range: Some(range),
+            range: Some(place),
         }]);
     }
     let raw_path = Path::new(raw);

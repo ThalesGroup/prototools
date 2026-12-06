@@ -248,8 +248,86 @@ fn inflate_summary() {
     assert_eq!(stdout(&out), "pkg/b.proto\n");
     assert_eq!(
         stderr(&out),
-        "protoscan: members read: zip 0, gzip 1, class 0; skipped: 0\n"
+        "protoscan: members read: zip 0, gzip 1, zstd 0, class 0; skipped: 0\n"
     );
+}
+
+/// A stored zip member, its local header written from the zip format.
+fn stored_zip_member(name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut crc = flate2::Crc::new();
+    crc.update(payload);
+    let mut b = b"PK\x03\x04".to_vec();
+    b.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // version, flags, method, time, date
+    b.extend_from_slice(&crc.sum().to_le_bytes());
+    b.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    b.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    b.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    b.extend_from_slice(&[0, 0]);
+    b.extend_from_slice(name.as_bytes());
+    b.extend_from_slice(payload);
+    b
+}
+
+/// Spec 0548 test plan 6: every origin `--inflate --origin` prints, given
+/// back as `FILE@ORIGIN`, reads the descriptor it was printed for: a gzip
+/// member, and a gzip member inside a stored zip member whose name needs
+/// escaping.
+#[test]
+fn origins_read_back() {
+    let dir = scratch("origins-read-back");
+    let bin = dir.join("mixed.bin");
+    let (a, b) = (fdp("pkg/a.proto"), fdp("pkg/b.proto"));
+    let mut inner = vec![0u8; 8];
+    inner.extend(gzip(&b));
+    let mut data = vec![0u8; 16];
+    data.extend(gzip(&a));
+    data.extend([0u8; 16]);
+    data.extend(stored_zip_member("x!y.pb", &inner));
+    data.extend([0u8; 16]);
+    std::fs::write(&bin, &data).unwrap();
+
+    let out = protoscan(&[&bin, Path::new("--inflate"), Path::new("--origin")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let lines = stdout(&out);
+    let found: Vec<(&str, &str)> = lines
+        .lines()
+        .map(|l| l.split_once('\t').expect("name and origin"))
+        .collect();
+    assert_eq!(found.len(), 2, "{lines}");
+    assert!(found[1].1.starts_with("zip@"), "{lines}");
+    assert!(found[1].1.contains("x%21y.pb!gzip@8!"), "{lines}");
+    for (name, origin) in found {
+        let arg = format!("{}@{origin}", bin.display());
+        let place = prototools_complete::range::split(&arg, Path::exists).unwrap();
+        let bytes = prototools_complete::range::read(&place).unwrap();
+        let expected = if name == "pkg/a.proto" { &a } else { &b };
+        assert_eq!(&bytes, expected, "{arg}");
+        assert_eq!(place.to_string(), arg, "it prints back as given");
+
+        // And through prototext's command line, as a plain range is.
+        use clap::Parser as _;
+        let decode = |input: &str, output: &Path| {
+            let args = [
+                "prototext",
+                "decode",
+                "--raw",
+                "--no-annotations",
+                input,
+                "-o",
+            ];
+            let cli = prototext::Cli::try_parse_from(
+                args.iter().copied().chain([output.to_str().unwrap()]),
+            )
+            .unwrap();
+            prototext::run::run(cli).unwrap();
+            std::fs::read_to_string(output).unwrap()
+        };
+        let cut = dir.join("cut.pb");
+        std::fs::write(&cut, expected).unwrap();
+        let read = decode(&arg, &dir.join("member.txt"));
+        let plain = decode(cut.to_str().unwrap(), &dir.join("plain.txt"));
+        assert_eq!(read, format!("# Range: {arg}\n\n{plain}"));
+    }
 }
 
 /// `--max-member` and `--max-total` bound --inflate, and need it.
@@ -321,7 +399,7 @@ fn inflate_origin_and_variants() {
         stderr(&out),
         format!(
             "skipped zip@{zip_at}!e.pb: encrypted\n\
-             protoscan: members read: zip 0, gzip 1, class 0; skipped: 1\n"
+             protoscan: members read: zip 0, gzip 1, zstd 0, class 0; skipped: 1\n"
         )
     );
     assert_eq!(std::fs::read(out_dir.join("pkg/a.pb")).unwrap(), clear);

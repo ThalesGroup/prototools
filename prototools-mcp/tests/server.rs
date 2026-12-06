@@ -737,6 +737,142 @@ fn address_range_in_batch() {
     assert!(both.contains("vaddr and len, or ranges"), "{both}");
 }
 
+/// Spec 0548 test plan 3: candidates in guess_type, decode and findings;
+/// the result says it was restricted.
+#[test]
+fn server_candidates() {
+    let dir = Dir::new("candidates");
+    let mut c = Client::start(&dir, &[]);
+    let blob = json!({"hex": hex(&name_only(b"M"))});
+    let all = c.ok("guess_type", json!({"blob": blob}));
+    assert_eq!(all["verdict"], "ambiguous", "{all}");
+    assert!(all.get("restricted_to").is_none());
+
+    let only = c.ok(
+        "guess_type",
+        json!({"blob": blob, "candidates": ["google.protobuf.DescriptorProto"]}),
+    );
+    assert_eq!(only["verdict"], "clear", "{only}");
+    assert_eq!(
+        only["candidates"][0]["type"],
+        "google.protobuf.DescriptorProto"
+    );
+    assert_eq!(
+        only["restricted_to"],
+        json!({"patterns": ["google.protobuf.DescriptorProto"], "types": 1})
+    );
+
+    let by_file = c.ok(
+        "guess_type",
+        json!({"blob": blob, "candidate_files": ["google/protobuf/descriptor.proto"]}),
+    );
+    assert!(
+        by_file["restricted_to"]["types"].as_u64().unwrap() > 1,
+        "{by_file}"
+    );
+
+    let decoded = c.ok(
+        "decode",
+        json!({"blob": blob, "candidates": ["google.protobuf.DescriptorProto"]}),
+    );
+    assert_eq!(
+        decoded["type"], "google.protobuf.DescriptorProto",
+        "{decoded}"
+    );
+
+    let none = c
+        .call(
+            "guess_type",
+            json!({"blob": blob, "candidates": ["no.such.*"]}),
+        )
+        .expect_err("matches nothing");
+    assert!(
+        none.contains("no candidate type matches no.such.*"),
+        "{none}"
+    );
+
+    // findings: field 4's name-only message ties with every type that has
+    // a string field 1; among two candidates, with those two only. Field
+    // 99 is still a mismatch, FieldDescriptorProto fitting it.
+    let args = json!({
+        "blob": {"path": dir.file_range()},
+        "type": "google.protobuf.FileDescriptorProto",
+    });
+    let every = c.ok("findings", args.clone());
+    let tie = |r: &Value| {
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "4[0]")
+            .cloned()
+            .unwrap_or_else(|| panic!("{r}"))
+    };
+    assert!(tie(&every)["tie_count"].as_u64().unwrap() > 2, "{every}");
+    let mut among = args.clone();
+    among["candidates"] = json!([
+        "google.protobuf.DescriptorProto",
+        "google.protobuf.FieldDescriptorProto"
+    ]);
+    let found = c.ok("findings", among);
+    assert_eq!(tie(&found)["tie_count"], 2, "{found}");
+    assert!(
+        found["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "99" && f["kind"] == "mismatch"),
+        "{found}"
+    );
+    assert_eq!(found["restricted_to"]["types"], 2);
+}
+
+/// Spec 0548 test plan 6, the server's part: a blob inside a gzip member,
+/// by the origin protoscan prints, and a payload in it, given as a chain
+/// that feeds back.
+#[test]
+fn members_read_back() {
+    use std::io::Write as _;
+    let dir = Dir::new("members");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&file_proto(false)).unwrap();
+    let mut data = b"abc".to_vec();
+    data.extend(gz.finish().unwrap());
+    std::fs::write(dir.0.join("gz.bin"), &data).unwrap();
+    let mut c = Client::start(&dir, &[]);
+
+    let decoded = c.ok(
+        "decode",
+        json!({"blob": {"path": "gz.bin@gzip@3"}, "type": "google.protobuf.FileDescriptorProto"}),
+    );
+    let root = dir.0.canonicalize().unwrap();
+    let whole = format!(
+        "{}@gzip@3!0..{}",
+        root.join("gz.bin").display(),
+        file_proto(false).len()
+    );
+    assert_eq!(decoded["blob"]["range"], whole, "{decoded}");
+    let unknown = decoded["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "99")
+        .cloned()
+        .unwrap_or_else(|| panic!("{decoded}"));
+    let payload = unknown["payload"].as_str().unwrap();
+    assert!(payload.contains("@gzip@3!"), "{payload}");
+    let inner = c.ok(
+        "decode",
+        json!({"blob": {"path": payload}, "type": "google.protobuf.FieldDescriptorProto"}),
+    );
+    assert_eq!(inner["fields"][0]["value"], "f", "{inner}");
+
+    let bad = c
+        .call("guess_type", json!({"blob": {"path": "gz.bin@gzip@2"}}))
+        .expect_err("no member there");
+    assert!(bad.contains("gzip@2: no gzip header there"), "{bad}");
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

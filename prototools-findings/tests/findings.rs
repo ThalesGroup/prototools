@@ -144,6 +144,7 @@ fn findings_sweep() {
         graph.graph(),
         &ScoringOpts::default(),
         budget(),
+        None,
     );
     for f in &swept.findings {
         eprintln!("{f:?}");
@@ -195,6 +196,7 @@ fn findings_sweep() {
                 max_nodes: 1,
                 ..budget()
             },
+            None,
         );
         resumed.extend(one.findings);
         match one.resume_at {
@@ -242,6 +244,7 @@ fn select_nodes() {
             max_nodes: 1,
             ..budget()
         },
+        None,
     );
     assert_eq!(one.resume_at, None, "one node in the budget reaches it");
     assert_eq!(one.findings.len(), 1);
@@ -264,6 +267,7 @@ fn select_nodes() {
         graph.graph(),
         &ScoringOpts::default(),
         budget(),
+        None,
     );
     let mut mismatches = every.findings.clone();
     keep_kind(&mut mismatches, Some(FindingKind::Mismatch));

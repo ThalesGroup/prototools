@@ -88,6 +88,24 @@ impl Blob {
     ///
     /// With `range` (spec 0542 S6), only that range is read, never mapped,
     /// and it is taken for text or wire bytes by its own first bytes.
+    /// Reads `place` (spec 0548 S8): inside its members when it names
+    /// some, never mapped, then taken for text or wire bytes by its own
+    /// first bytes; otherwise as [`Blob::load`].
+    pub fn load_place(
+        place: &prototools_complete::range::RangedPath,
+        assume_binary: bool,
+        eager_read: bool,
+    ) -> io::Result<Blob> {
+        if place.origin.layers.is_empty() {
+            return Blob::load(&place.path, place.range, assume_binary, eager_read);
+        }
+        let bytes = prototools_complete::range::read_unnamed(place).map_err(io::Error::other)?;
+        if !assume_binary && is_prototext_text(&bytes[..bytes.len().min(13)]) {
+            return Blob::from_text(bytes);
+        }
+        Ok(Blob::wrap(&bytes))
+    }
+
     pub fn load(
         path: &Path,
         range: Option<ByteRange>,

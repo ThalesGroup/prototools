@@ -56,7 +56,6 @@ use prototext_core::serialize::render_text::{
     NodeSpan, NO_PACKED_RECORD,
 };
 use prototext_core::Arena;
-use prototools_complete::range::ByteRange;
 // Every `NO_FQDN` outside `decode.rs` is in a test module building a
 // literal `NodeSpan`.
 #[cfg(test)]
@@ -1232,10 +1231,10 @@ pub struct App {
     /// Original blob's own path — basis for `default_extract_path()`'s
     /// proposed `:export`/`x` default path.
     blob_path: PathBuf,
-    /// The range of `blob_path` read, from `BLOB@START..END` (spec 0542
-    /// S6). Offsets shown stay relative to it; names derived from the
-    /// blob carry it.
-    pub blob_range: Option<ByteRange>,
+    /// What of `blob_path` was read, `@ORIGIN` from `BLOB@ORIGIN` (spec
+    /// 0542 S6, 0548 S8), `""` for the whole file. Offsets shown stay
+    /// relative to it; names derived from the blob carry it.
+    pub blob_suffix: String,
     /// Whether the main pane currently shows each line's trailing `#@ ...`
     /// annotation (spec 0133) — a pure *display* attribute, toggled by the
     /// `a` key, decoupled from the underlying `lines`, which always carry
@@ -2320,10 +2319,7 @@ impl App {
     /// and overrides, so two ranges of one file never share one.
     pub(super) fn blob_stem(&self) -> Option<String> {
         let stem = self.blob_path.file_stem()?.to_string_lossy().into_owned();
-        Some(match self.blob_range {
-            Some(r) => format!("{stem}@{r}"),
-            None => stem,
-        })
+        Some(format!("{stem}{}", self.blob_suffix))
     }
 
     /// The blob's file name, then `@START..END` when a range was read.
@@ -2332,10 +2328,7 @@ impl App {
             || self.blob_path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
-        match self.blob_range {
-            Some(r) => format!("{name}@{r}"),
-            None => name,
-        }
+        format!("{name}{}", self.blob_suffix)
     }
 
     pub fn new(
@@ -2405,7 +2398,7 @@ impl App {
             blob: decoded.blob,
             wrapper_offset: decoded.wrapper_offset,
             blob_path,
-            blob_range: None,
+            blob_suffix: String::new(),
             // Always on (spec 0133): a pure main-pane display attribute
             // from here on, toggled at runtime by the `a` key.
             annotations: true,

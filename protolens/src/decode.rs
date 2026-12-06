@@ -146,6 +146,26 @@ impl DescriptorContext {
         }
     }
 
+    /// The candidate roots of the graph for `candidates` (spec 0548 S3):
+    /// `None` when unrestricted, an error when they match no type.
+    pub fn candidate_roots(
+        &self,
+        candidates: &prototext_graph::score::Candidates,
+    ) -> Result<Option<Vec<u32>>, String> {
+        if candidates.is_unrestricted() {
+            return Ok(None);
+        }
+        let graph = self
+            .graph
+            .as_ref()
+            .ok_or("--candidates needs a scoring graph")?;
+        candidates
+            .roots(graph.graph(), |fqdn| {
+                prototext_schema::file_of_type(self.lazy.as_ref(), self.pool(), fqdn)
+            })
+            .map(Some)
+    }
+
     /// Resolve a message by name, loading its file's dependency closure
     /// first on the lazy branch. A load error is a miss, not a crash —
     /// same rule as `prototext`'s `install_any_loader`.
@@ -472,6 +492,9 @@ pub enum RootType<'a> {
     /// winner.
     #[default]
     Infer,
+    /// Infer it among these roots of the graph only (spec 0548 S3,
+    /// `--candidates`).
+    InferAmong(&'a [u32]),
     /// Decode as exactly this type (`protolens --type <fqdn>`). A
     /// pool-lookup failure is a hard error — the user named it.
     Named(&'a str),
@@ -532,17 +555,28 @@ pub fn determine_root_type_meanwhile<T>(
             }
         }
         RootType::Raw => Ok((None, Vec::new(), meanwhile(0))),
-        RootType::Infer => {
+        RootType::Infer | RootType::InferAmong(_) => {
             let Some(graph) = ctx.graph.clone() else {
                 return Ok((None, Vec::new(), meanwhile(0)));
+            };
+            let roots = match root_type {
+                RootType::InferAmong(roots) => Some(roots),
+                _ => None,
             };
             // Spec 0310 S7: a document's end is never declared by anything
             // inside it, so a file cut by its capture scores what it has
             // rather than vetoing every candidate at its last token.
             let (candidates, meanwhile) =
-                sweep::ranked_with(blob, graph.graph(), jobs, None, true, meanwhile);
+                sweep::ranked_with(blob, graph.graph(), jobs, None, true, roots, meanwhile);
             let desc = pick_winner(&candidates, min_score).and_then(|fqdn| ctx.message(&fqdn));
-            Ok((desc, candidates, meanwhile))
+            // Among candidates, the ranking is not the root range's heat
+            // (the heat cues keep every type): it seeds nothing.
+            let seed = if roots.is_some() {
+                Vec::new()
+            } else {
+                candidates
+            };
+            Ok((desc, seed, meanwhile))
         }
     }
 }

@@ -165,6 +165,36 @@ fn gzip_member_found() {
     );
 }
 
+/// Spec 0548 test plan 8: a zstd frame is found, read and walked, and
+/// reported `zstd@N`, the descriptor its literals hold in the clear its
+/// own, not the input's; written by ruzstd's encoder, not the walk. A
+/// frame past the member limit is skipped.
+#[test]
+fn inflate_finds_zstd() {
+    let a = fdp("z.proto");
+    let frame =
+        ruzstd::encoding::compress_to_vec(&a[..], ruzstd::encoding::CompressionLevel::Fastest);
+    let data = embedded(&[&frame]);
+    assert_eq!(
+        walk(&data, &InflateLimits::default()),
+        [format!("found zstd@64!0..{}", a.len())]
+    );
+    let tight = InflateLimits {
+        max_member: 4,
+        ..InflateLimits::default()
+    };
+    // Its literals are in the clear: a frame not read leaves them the
+    // input's, as a stored member that fails its check does.
+    let clear = format!("found 76..{}", 76 + a.len());
+    assert_eq!(
+        walk(&data, &tight),
+        [clear.as_str(), "skipped zstd@64 member-limit"]
+    );
+    // A magic number by chance, its frame not decoding: dropped.
+    let chance = embedded(&[b"\x28\xb5\x2f\xfd\xff\xff\xff"]);
+    assert!(walk(&chance, &InflateLimits::default()).is_empty());
+}
+
 #[test]
 fn zip_members_stored_and_deflated() {
     let (a, b) = (fdp("a.proto"), fdp("b.proto"));
@@ -277,6 +307,7 @@ fn visit_order() {
                             MemberKind::Zip { name } => name.clone(),
                             MemberKind::Gzip => "gzip".into(),
                             MemberKind::Class => "class".into(),
+                            other => format!("{other:?}"),
                         })
                         .collect::<Vec<_>>()
                         .join("/"),

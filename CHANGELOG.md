@@ -68,6 +68,20 @@ user of `main`:
 
 ### Changed, needing action
 
+- protoscan `--inflate` reads zstd frames too (spec 0548 S10), and its
+  closing line counts them: `members read: zip N, gzip N, zstd N, class
+  N; skipped: N` (the line of spec 0547 gains `zstd N`). A descriptor in
+  a zstd frame is reported inside it (`zstd@N!0..12`), not also in the
+  clear, where zstd often leaves its literals.
+- Build: the lock gains `ruzstd`, `twox-hash`, `brotli-decompressor`,
+  `alloc-no-stdlib` and `alloc-stdlib` (spec 0548 S12), and a new
+  workspace crate, `prototools-members`. Nothing locked moved;
+  `workspace-hack` is unchanged. A consumer built on our layers rebuilds
+  its dependencies once.
+- fdp-scan: `Origin`, `Layer` and `MemberKind` are prototools-members'
+  (re-exported, same names); `MemberKind` gains `Zstd`, `Brotli` and
+  `Snappy`, so an exhaustive `match` on it must handle them.
+
 - prototools-mcp: a relative path in a call (a blob's `path`,
   `descriptor_set`, address_range's `path`) is relative to the server's
   first `--root`, no longer to its working directory, which the MCP
@@ -102,6 +116,29 @@ user of `main`:
   running a bare `prune` must add `--all`.
 
 ### Added
+
+- Candidates by name (spec 0548 S1-S4): `--candidates GLOB` (a type's
+  full name, `foo.bar.*`) and `--candidate-files GLOB` (its file,
+  `foo/*.proto`), repeatable, in `prototext list-schemas` and `decode`'s
+  inference, and in protolens (inference and `findings`); `candidates`
+  and `candidate_files` in the server's `guess_type`, `decode` and
+  `findings`. The types left out are not scored. A verdict is one among
+  the candidates; list-schemas and the server's results say so
+  (`candidates:`, `restricted_to`).
+- Origins read back (spec 0548 S8-S11): every place `protoscan --origin`
+  prints is an input of prototext, protolens and the server, as
+  `FILE@ORIGIN`: `FILE@gzip@16!0..12`, `FILE@zip@7!a.jar!class!0..40`, or
+  `FILE@gzip@16` for the whole member. New layers, read where an origin
+  names them: `zstd@N`, `brotli@N`, `snappy@N` (raw Snappy). The server's
+  `payload` places inside a member are chains too, and feed back.
+- prototext-pyo3: `decode_fields(data, schema=None, field=None)` (spec
+  0548 S5-S7), a decode's fields as Python values (`int` of any size,
+  `bytes`, `str`, an enum as `{number, name}`), with their paths and
+  offsets, unbounded: what the server's `decode` lists, for scripts that
+  parsed prototext's text.
+- prototools-members (library): the members' formats (zip, gzip, zstd,
+  brotli, Snappy, class strings) and their origins, shared by fdp-scan's
+  walk and the tools that read origins back.
 
 - prototools-mcp `findings` and `protolens findings`: `min_len` and
   `max_len` (`--min-len`, `--max-len`) sweep only the nodes whose payload

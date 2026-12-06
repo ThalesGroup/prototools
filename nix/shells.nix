@@ -393,6 +393,7 @@ with open('pyrightconfig.json', 'w') as f:
         local bin3="$PWD/target/quick/protoscan"
         local watch3=(protoscan/src fdp-scan/src prototext/src prototext-core/src
                       prototext-graph/src prototext-upb/src prototools-complete/src
+                      prototools-members/src
                       protoscan/Cargo.toml fdp-scan/Cargo.toml Cargo.lock)
         local stale3=0
         if [[ ! -f "$bin3" ]]; then

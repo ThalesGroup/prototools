@@ -64,6 +64,31 @@ fn parse_min_score(s: &str) -> Result<MinScore, String> {
     s.parse()
 }
 
+/// The candidate types of inference and list-schemas (spec 0548 S1).
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct CandidateArgs {
+    /// Rank only types whose full name matches GLOB (`foo.bar.*`,
+    /// `*.Config`; `*` any run of characters, `?` one), repeatable. A
+    /// verdict is then one among these types only.
+    #[arg(long = "candidates", value_name = "GLOB")]
+    pub types: Vec<String>,
+
+    /// Rank only types defined in a file whose name matches GLOB
+    /// (`foo/bar/*.proto`), repeatable; with --candidates, a type matching
+    /// either is a candidate.
+    #[arg(long = "candidate-files", value_name = "GLOB")]
+    pub files: Vec<String>,
+}
+
+impl CandidateArgs {
+    pub fn patterns(&self) -> prototext_graph::score::Candidates {
+        prototext_graph::score::Candidates {
+            types: self.types.clone(),
+            files: self.files.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "prototext",
@@ -160,6 +185,10 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Decode binary protobuf to prototext.
+    ///
+    /// For scripts, the Python package prototext_codec_lib has
+    /// decode_fields(): the fields of a decode as Python values (int,
+    /// bytes, str), with their paths and offsets, no text to parse.
     Decode {
         /// Decode as this fully-qualified message type.
         #[arg(
@@ -241,9 +270,14 @@ pub enum Command {
         #[arg(long = "strict", help_heading = "Advanced options")]
         strict: bool,
 
+        #[command(flatten)]
+        candidates: CandidateArgs,
+
         /// Input files, glob patterns, or directories (recursive), or a
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
-        /// hexadecimal with 0x), as protoscan --origin prints it.
+        /// hexadecimal with 0x), or any origin protoscan --origin prints,
+        /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
+        /// snappy and class layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -301,9 +335,14 @@ pub enum Command {
         #[arg(long = "no-packing-penalty", help_heading = "Advanced options")]
         no_packing_penalty: bool,
 
+        #[command(flatten)]
+        candidates: CandidateArgs,
+
         /// Input files, glob patterns, or directories (recursive), or a
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
-        /// hexadecimal with 0x), as protoscan --origin prints it.
+        /// hexadecimal with 0x), or any origin protoscan --origin prints,
+        /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
+        /// snappy and class layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -344,7 +383,9 @@ pub enum Command {
 
         /// Input files, glob patterns, or directories (recursive), or a
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
-        /// hexadecimal with 0x), as protoscan --origin prints it.
+        /// hexadecimal with 0x), or any origin protoscan --origin prints,
+        /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
+        /// snappy and class layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -376,7 +417,9 @@ pub enum Command {
 
         /// Input files, glob patterns, or directories (recursive), or a
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
-        /// hexadecimal with 0x), as protoscan --origin prints it.
+        /// hexadecimal with 0x), or any origin protoscan --origin prints,
+        /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
+        /// snappy and class layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",

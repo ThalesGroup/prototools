@@ -6,7 +6,8 @@
 #
 # Produces $out/ with one tarball per publishable workspace crate:
 #   tree-sitter-textproto, prototext-upb, prototext-core, prototext-graph, prototext-schema,
-#   prototools-complete, prototools-affinity, prototext, fdp-scan,
+#   prototools-members, prototools-complete, prototools-affinity, prototext,
+#   fdp-scan,
 #   prototools-findings, protoscan, prototext-lens, prototools-mcp, seriation,
 #   git-seriate, git-seriate-fdp
 # (that is also their dependency order: the list scripts/publishable-crates
@@ -75,6 +76,7 @@ prototext-upb    = { path = "$PWD/prototext-upb" }
 prototext-core   = { path = "$PWD/prototext-core" }
 prototext-graph  = { path = "$PWD/prototext-graph" }
 prototext-schema = { path = "$PWD/prototext-schema" }
+prototools-members = { path = "$PWD/prototools-members" }
 prototools-complete = { path = "$PWD/prototools-complete" }
 prototools-affinity = { path = "$PWD/prototools-affinity" }
 prototools-findings = { path = "$PWD/prototools-findings" }
@@ -94,6 +96,7 @@ EOF
     cargo package -p prototext-core   --no-verify
     cargo package -p prototext-graph  --no-verify
     cargo package -p prototext-schema --no-verify
+    cargo package -p prototools-members --no-verify
     cargo package -p prototools-complete --no-verify
     cargo package -p prototools-affinity --no-verify
     cargo package -p prototext        --no-verify
@@ -114,6 +117,7 @@ EOF
     cp target/package/prototext-core-*.crate   $out/
     cp target/package/prototext-graph-*.crate  $out/
     cp target/package/prototext-schema-*.crate $out/
+    cp target/package/prototools-members-*.crate $out/
     cp target/package/prototools-complete-*.crate $out/
     cp target/package/prototools-affinity-*.crate $out/
     cp target/package/prototext-*.crate        $out/

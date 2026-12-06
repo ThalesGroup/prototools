@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Descriptors inside zip and gzip members (spec 0480).
+//! Descriptors inside zip, gzip and zstd members (specs 0480, 0548).
 //!
 //! A container walker around the unchanged scanner: each buffer, the input
 //! first, is scanned as [`crate::scan_explained_with_options`] scans it, and
@@ -10,27 +10,16 @@
 //! depth-first. The caller sees each buffer once, through a visitor, and
 //! nothing is kept once visited (spec 0480 G5).
 
-use flate2::{Crc, Decompress, FlushDecompress, Status};
 use memchr::memmem;
 use prototext_graph::score::load::LoadedGraph;
+use prototools_members::class::{self, Read};
+use prototools_members::{
+    gzip_check, gzip_header, zip_check, zip_header, Decoded, ZipHeader, CHUNK, GZIP, ZIP_ENCRYPTED,
+    ZIP_LOCAL, ZSTD,
+};
+pub use prototools_members::{Layer, MemberKind, Origin};
 
-use crate::class::{self, Read};
 use crate::{decode_varint, scan_explained_with_options, wkt_graph, Explained, ScanOptions, FDP};
-
-/// A zip local file header's signature.
-const ZIP_LOCAL: &[u8] = b"PK\x03\x04";
-/// A zip data descriptor's optional signature.
-const ZIP_DESCRIPTOR: &[u8] = b"PK\x07\x08";
-/// A gzip member's magic and its one compression method, deflate.
-const GZIP: &[u8] = b"\x1f\x8b\x08";
-/// What one inflate call writes at most: the scratch buffer's size.
-const CHUNK: usize = 64 * 1024;
-/// General-purpose bit 0: the member is encrypted.
-const ZIP_ENCRYPTED: u16 = 1;
-/// General-purpose bit 3: crc and sizes follow the data, in a descriptor.
-const ZIP_TRAILING_SIZES: u16 = 1 << 3;
-/// A size the zip64 extra field holds instead.
-const ZIP64_SIZE: u32 = u32::MAX;
 
 /// How far [`scan_inflating`] goes (spec 0480 S4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,68 +42,6 @@ impl Default for InflateLimits {
             max_total: 1 << 30,
         }
     }
-}
-
-/// What kind of container a member is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MemberKind {
-    /// A zip member, by the name its local header gives.
-    Zip { name: String },
-    /// A gzip member.
-    Gzip,
-    /// A Java class file's string constants, decoded (spec 0481 S4): a
-    /// transform of the whole enclosing buffer, written without an offset.
-    Class,
-}
-
-/// One container of an [`Origin`]'s chain.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Layer {
-    /// The offset of its header in the enclosing buffer: a zip member's
-    /// local header (its `P`), a gzip member's `1f 8b` (spec 0480 S6).
-    /// 0, and not written, for a transform of the whole buffer (`Class`).
-    pub at: usize,
-    pub kind: MemberKind,
-}
-
-/// Where a buffer is: the chain of containers from the input inward, empty
-/// for the input itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Origin {
-    pub layers: Vec<Layer>,
-}
-
-impl Origin {
-    /// The chain as text (spec 0480 S6), headed by the caller's `prefix`:
-    /// `zip@7340032!assets/api.binpb`, `""` for the input with no prefix.
-    pub fn chain(&self, prefix: Option<&str>) -> String {
-        let mut parts: Vec<String> = prefix.map(str::to_string).into_iter().collect();
-        for layer in &self.layers {
-            parts.push(match &layer.kind {
-                MemberKind::Zip { name } => format!("zip@{}!{}", layer.at, escape(name)),
-                MemberKind::Gzip => format!("gzip@{}", layer.at),
-                MemberKind::Class => "class".into(),
-            });
-        }
-        parts.join("!")
-    }
-
-    /// A range of this buffer as text (spec 0480 S6): the chain, then
-    /// `start..end`.
-    pub fn text(&self, prefix: Option<&str>, start: usize, end: usize) -> String {
-        match self.chain(prefix) {
-            chain if chain.is_empty() => format!("{start}..{end}"),
-            chain => format!("{chain}!{start}..{end}"),
-        }
-    }
-}
-
-/// A member name with `%`, `!` and `;` escaped: `!` always separates
-/// layers, and `;` the origins a record joins (spec 0480 S6, S8).
-fn escape(name: &str) -> String {
-    name.replace('%', "%25")
-        .replace('!', "%21")
-        .replace(';', "%3B")
 }
 
 /// Why a member found was not read (spec 0480 S5), or a descriptor found
@@ -249,33 +176,20 @@ enum Header {
     Gzip {
         body: usize,
     },
+    /// A zstd frame (spec 0548 S10).
+    Zstd,
 }
 
-struct ZipHeader {
-    name: String,
-    flags: u16,
-    method: u16,
-    crc: u32,
-    compressed: u64,
-    uncompressed: u64,
-    /// Where its data starts.
-    data: usize,
+/// A zstd frame, decoded before its buffer is scanned.
+enum Frame {
+    /// Where it ends in the buffer, and what it decodes to.
+    Read {
+        end: usize,
+        bytes: Vec<u8>,
+    },
+    Limit(SkipReason),
 }
 
-impl ZipHeader {
-    /// Where its data ends, when the header says.
-    fn end(&self, len: usize) -> Option<usize> {
-        if self.flags & ZIP_TRAILING_SIZES != 0 {
-            return None;
-        }
-        let end = self
-            .data
-            .checked_add(usize::try_from(self.compressed).ok()?)?;
-        (end <= len).then_some(end)
-    }
-}
-
-/// How inflating a member went.
 enum Inflated {
     /// The deflate stream ended after `consumed` bytes of input.
     Done {
@@ -330,10 +244,32 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
             }
             if h.method == 0 && h.flags & ZIP_ENCRYPTED == 0 && h.compressed == h.uncompressed {
                 if let Some(end) = h.end(data.len()) {
-                    if crc32(&data[h.data..end]) == h.crc {
+                    if prototools_members::crc32(&data[h.data..end]) == h.crc {
                         stored.push((*at, h.data..end));
                     }
                 }
+            }
+        }
+
+        // zstd frames likewise (spec 0548 S10): their literals are often in
+        // the clear, so a descriptor in one is the frame's to report. They
+        // are decoded now, within the limits, and walked below.
+        let mut frames: Vec<(usize, Frame)> = Vec::new();
+        for (at, header) in &headers {
+            let Header::Zstd = header else { continue };
+            let within = |r: &std::ops::Range<usize>| r.contains(at);
+            if stored.iter().any(|(_, r)| within(r))
+                || frames
+                    .iter()
+                    .any(|(s, f)| matches!(f, Frame::Read { end, .. } if (*s..*end).contains(at)))
+            {
+                continue;
+            }
+            if self.exhausted {
+                break;
+            }
+            if let Some(frame) = self.zstd_frame(data, *at) {
+                frames.push((*at, frame));
             }
         }
 
@@ -343,7 +279,12 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
             let mut explained =
                 scan_explained_with_options(data, self.graph, self.root, self.options);
             if !deep {
-                let inside = |start: usize| stored.iter().any(|(_, r)| r.contains(&start));
+                let inside = |start: usize| {
+                    stored.iter().any(|(_, r)| r.contains(&start))
+                        || frames.iter().any(|(at, f)| {
+                            matches!(f, Frame::Read { end, .. } if (*at..*end).contains(&start))
+                        })
+                };
                 explained.found.retain(|&(start, _)| !inside(start));
                 explained.rejected.retain(|r| !inside(r.start));
                 explained.order_cuts.retain(|c| !inside(c.start));
@@ -380,6 +321,28 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
                 Header::Gzip { body } => {
                     self.gzip_member(data, at, body, origin, depth, &mut claimed)
                 }
+                Header::Zstd => {
+                    let Some(i) = frames.iter().position(|(s, _)| *s == at) else {
+                        continue;
+                    };
+                    let (_, frame) = frames.swap_remove(i);
+                    origin.layers.push(Layer {
+                        at,
+                        kind: MemberKind::Zstd,
+                    });
+                    match frame {
+                        Frame::Read { end, bytes } => {
+                            claimed = claimed.max(end);
+                            if deep {
+                                self.skipped(origin, SkipReason::DepthLimit);
+                            } else {
+                                self.walk(&bytes, origin, depth + 1);
+                            }
+                        }
+                        Frame::Limit(reason) => self.skipped(origin, reason),
+                    }
+                    origin.layers.pop();
+                }
             }
         }
     }
@@ -410,10 +373,11 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
         if reason.is_none() && self.exhausted {
             return;
         }
-        let (flags, crc, uncompressed, start) = (h.flags, h.crc, h.uncompressed, h.data);
+        let start = h.data;
+        let name = h.name.clone();
         origin.layers.push(Layer {
             at,
-            kind: MemberKind::Zip { name: h.name },
+            kind: MemberKind::Zip { name },
         });
         if let Some(reason) = reason {
             *claimed = (*claimed).max(known_end.unwrap_or(at));
@@ -425,20 +389,7 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
                 depth,
                 origin,
                 claimed,
-                |data, consumed, sum, size| {
-                    let end = start + consumed;
-                    if flags & ZIP_TRAILING_SIZES == 0 {
-                        let size_ok = uncompressed == u64::from(ZIP64_SIZE) || uncompressed == size;
-                        return (sum == crc && size_ok).then_some(end);
-                    }
-                    // The descriptor: an optional signature, then the crc.
-                    let at = if data.get(end..end + 4) == Some(ZIP_DESCRIPTOR) {
-                        end + 4
-                    } else {
-                        end
-                    };
-                    (read_u32(data, at)? == sum).then_some(at + 12)
-                },
+                |data, consumed, sum, size| zip_check(data, &h, consumed, sum, size),
             );
         }
         origin.layers.pop();
@@ -466,14 +417,44 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
             depth,
             origin,
             claimed,
-            |data, consumed, sum, size| {
-                // The trailer: crc and size, modulo 2^32.
-                let end = body + consumed;
-                let ok = read_u32(data, end)? == sum && read_u32(data, end + 4)? == size as u32;
-                ok.then_some(end + 8)
-            },
+            |data, consumed, sum, size| gzip_check(data, body, consumed, sum, size),
         );
         origin.layers.pop();
+    }
+
+    /// The zstd frame at `at` in `data` (spec 0548 S10), decoded within the
+    /// limits; `None` for a magic number found by chance, whose frame
+    /// doesn't decode.
+    fn zstd_frame(&mut self, data: &[u8], at: usize) -> Option<Frame> {
+        let input = &data[at..];
+        let (limits, spent) = (self.limits, &mut self.spent);
+        let mut size = 0usize;
+        let mut over = None;
+        let mut bytes = Vec::new();
+        let decoded = prototools_members::zstd(input, &mut bytes, &mut |n| {
+            size += n;
+            *spent += n;
+            if *spent > limits.max_total {
+                over = Some(SkipReason::InputLimit);
+            } else if size > limits.max_member {
+                over = Some(SkipReason::MemberLimit);
+            }
+            over.is_none()
+        });
+        match decoded {
+            Decoded::Done { consumed, .. } => Some(Frame::Read {
+                end: at + consumed,
+                bytes,
+            }),
+            Decoded::Failed => None,
+            Decoded::Limit => {
+                let reason = over.expect("a limit says which");
+                if reason == SkipReason::InputLimit {
+                    self.exhausted = true;
+                }
+                Some(Frame::Limit(reason))
+            }
+        }
     }
 
     /// Inflates the member whose deflate data starts at `start` and whose
@@ -524,43 +505,37 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
 
     /// Inflates the raw deflate stream at the start of `input` into `out`
     /// (or nowhere), within the limits.
-    fn inflate(&mut self, input: &[u8], mut out: Option<&mut Vec<u8>>) -> Inflated {
-        let mut stream = Decompress::new(false);
-        let mut crc = Crc::new();
+    fn inflate(&mut self, input: &[u8], out: Option<&mut Vec<u8>>) -> Inflated {
+        let (limits, spent) = (self.limits, &mut self.spent);
         let mut size = 0usize;
-        loop {
-            let (read, written) = (stream.total_in(), stream.total_out());
-            let Ok(status) = stream.decompress(
-                &input[read as usize..],
-                &mut self.scratch,
-                FlushDecompress::None,
-            ) else {
-                return Inflated::Failed;
-            };
-            let n = (stream.total_out() - written) as usize;
-            crc.update(&self.scratch[..n]);
-            if let Some(out) = out.as_mut() {
-                out.extend_from_slice(&self.scratch[..n]);
-            }
+        let mut over = None;
+        let decoded = prototools_members::inflate(input, out, &mut self.scratch, &mut |n| {
             size += n;
-            self.spent += n;
-            if self.spent > self.limits.max_total {
-                self.exhausted = true;
-                return Inflated::Limit(SkipReason::InputLimit);
+            *spent += n;
+            if *spent > limits.max_total {
+                over = Some(SkipReason::InputLimit);
+            } else if size > limits.max_member {
+                over = Some(SkipReason::MemberLimit);
             }
-            if size > self.limits.max_member {
-                return Inflated::Limit(SkipReason::MemberLimit);
-            }
-            if status == Status::StreamEnd {
-                return Inflated::Done {
-                    consumed: stream.total_in() as usize,
-                    crc: crc.sum(),
-                    size: size as u64,
-                };
-            }
-            if n == 0 && stream.total_in() == read {
-                // No progress: the input ended before the stream did.
-                return Inflated::Failed;
+            over.is_none()
+        });
+        match decoded {
+            Decoded::Done {
+                consumed,
+                size,
+                crc,
+            } => Inflated::Done {
+                consumed,
+                crc,
+                size,
+            },
+            Decoded::Failed => Inflated::Failed,
+            Decoded::Limit => {
+                let reason = over.expect("a limit says which");
+                if reason == SkipReason::InputLimit {
+                    self.exhausted = true;
+                }
+                Inflated::Limit(reason)
             }
         }
     }
@@ -646,95 +621,10 @@ fn headers(data: &[u8]) -> Vec<(usize, Header)> {
                 },
             ))
         }))
+        .chain(memmem::find_iter(data, ZSTD).map(|at| (at, Header::Zstd)))
         .collect();
     found.sort_by_key(|(at, _)| *at);
     found
-}
-
-/// The zip local file header at `at`, if it reads as one: a known version, a
-/// name and an extra field that fit, no NUL in the name.
-fn zip_header(data: &[u8], at: usize) -> Option<ZipHeader> {
-    let version = read_u16(data, at + 4)?;
-    let flags = read_u16(data, at + 6)?;
-    let method = read_u16(data, at + 8)?;
-    let crc = read_u32(data, at + 14)?;
-    let compressed = read_u32(data, at + 18)?;
-    let uncompressed = read_u32(data, at + 22)?;
-    let name_len = usize::from(read_u16(data, at + 26)?);
-    let extra_len = usize::from(read_u16(data, at + 28)?);
-    // Versions needed to extract go up to 6.3 (63).
-    if version & 0xff > 63 || name_len == 0 {
-        return None;
-    }
-    let name = data.get(at + 30..at + 30 + name_len)?;
-    let extra = data.get(at + 30 + name_len..at + 30 + name_len + extra_len)?;
-    if name.contains(&0) {
-        return None;
-    }
-    let (mut compressed, mut uncompressed) = (u64::from(compressed), u64::from(uncompressed));
-    if compressed == u64::from(ZIP64_SIZE) || uncompressed == u64::from(ZIP64_SIZE) {
-        (uncompressed, compressed) = zip64_sizes(extra, uncompressed, compressed)?;
-    }
-    Some(ZipHeader {
-        name: String::from_utf8_lossy(name).into_owned(),
-        flags,
-        method,
-        crc,
-        compressed,
-        uncompressed,
-        data: at + 30 + name_len + extra_len,
-    })
-}
-
-/// The sizes a zip64 extra field (id 1) holds: each one the header gives as
-/// `0xffffffff`, uncompressed first.
-fn zip64_sizes(mut extra: &[u8], uncompressed: u64, compressed: u64) -> Option<(u64, u64)> {
-    while extra.len() >= 4 {
-        let id = read_u16(extra, 0)?;
-        let len = usize::from(read_u16(extra, 2)?);
-        let body = extra.get(4..4 + len)?;
-        if id == 1 {
-            let mut fields = body
-                .chunks_exact(8)
-                .map(|c| u64::from_le_bytes(c.try_into().unwrap()));
-            let mut pick = |given: u64| {
-                if given == u64::from(ZIP64_SIZE) {
-                    fields.next()
-                } else {
-                    Some(given)
-                }
-            };
-            let uncompressed = pick(uncompressed)?;
-            return Some((uncompressed, pick(compressed)?));
-        }
-        extra = &extra[4 + len..];
-    }
-    None
-}
-
-/// Where the deflate data of the gzip member at `at` starts, if its header
-/// reads as one: reserved flags clear, a known extra-flags value and
-/// operating system, optional fields that fit.
-fn gzip_header(data: &[u8], at: usize) -> Option<usize> {
-    let flags = *data.get(at + 3)?;
-    let extra_flags = *data.get(at + 8)?;
-    let os = *data.get(at + 9)?;
-    if flags & 0xe0 != 0 || !matches!(extra_flags, 0 | 2 | 4) || !(os <= 13 || os == 255) {
-        return None;
-    }
-    let mut pos = at + 10;
-    if flags & 0x04 != 0 {
-        pos += 2 + usize::from(read_u16(data, pos)?);
-    }
-    for bit in [0x08, 0x10] {
-        if flags & bit != 0 {
-            pos += memchr::memchr(0, data.get(pos..)?)? + 1;
-        }
-    }
-    if flags & 0x02 != 0 {
-        pos += 2;
-    }
-    (pos < data.len()).then_some(pos)
 }
 
 /// The name a record starts with: field 1, a string.
@@ -748,51 +638,4 @@ fn record_name(record: &[u8]) -> String {
         })
         .map(|name| String::from_utf8_lossy(name).into_owned())
         .unwrap_or_default()
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = Crc::new();
-    crc.update(bytes);
-    crc.sum()
-}
-
-fn read_u16(data: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn read_u32(data: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn origin_text() {
-        let origin = Origin {
-            layers: vec![
-                Layer {
-                    at: 7,
-                    kind: MemberKind::Zip {
-                        name: "a!b%c;d.jar".into(),
-                    },
-                },
-                Layer {
-                    at: 0,
-                    kind: MemberKind::Gzip,
-                },
-            ],
-        };
-        assert_eq!(
-            origin.text(None, 1, 2),
-            "zip@7!a%21b%25c%3Bd.jar!gzip@0!1..2"
-        );
-        assert_eq!(
-            origin.text(Some("f/m"), 1, 2),
-            "f/m!zip@7!a%21b%25c%3Bd.jar!gzip@0!1..2"
-        );
-        assert_eq!(Origin::default().text(None, 3, 4), "3..4");
-        assert_eq!(Origin::default().text(Some("f"), 3, 4), "f!3..4");
-    }
 }

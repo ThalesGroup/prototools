@@ -374,6 +374,100 @@ fn a_cut_capture_is_scored_and_says_so() {
     );
 }
 
+// ── Spec 0548: candidates by name ────────────────────────────────────────────
+
+/// Runs prototext on `payload` from stdin, as binary; (status, stdout, stderr).
+#[cfg(feature = "wkt-db")]
+fn on_stdin(args: &[&str], payload: &[u8]) -> (Option<i32>, String, String) {
+    let out = prototext_cmd()
+        .args(args)
+        .arg("--assume-binary")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to spawn prototext")
+        .wait_with_output_and_stdin(payload);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Test plan 1: list-schemas ranks only the matching types, says so, and a
+/// pattern matching nothing fails naming it.
+#[test]
+#[cfg(feature = "wkt-db")]
+fn candidates_by_name() {
+    // Field 1, a string: every well-known type with a string field 1 ties.
+    let blob: &[u8] = &[0x0a, 0x03, b'x', b'y', b'z'];
+    let (code, all, err) = on_stdin(&["list-schemas"], blob);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(all.matches("- type: ").count() > 1, "{all}");
+    assert!(!all.contains("candidates:"), "{all}");
+
+    let (code, only, err) = on_stdin(
+        &["list-schemas", "--candidates", "google.protobuf.Option*"],
+        blob,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(only.contains("- type: google.protobuf.Option\n"), "{only}");
+    assert!(
+        only.lines()
+            .filter(|l| l.trim_start().starts_with("- type: "))
+            .all(|l| l.contains("google.protobuf.Option")),
+        "{only}"
+    );
+    assert!(
+        only.contains("  candidates:\n    patterns:\n    - 'google.protobuf.Option*'\n    types: "),
+        "{only}"
+    );
+
+    let (code, by_file, err) = on_stdin(
+        &[
+            "list-schemas",
+            "--top",
+            "50",
+            "--candidate-files",
+            "google/protobuf/type.proto",
+        ],
+        blob,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        by_file.contains("- type: google.protobuf.Option\n"),
+        "{by_file}"
+    );
+    assert!(
+        !by_file.contains("google.protobuf.FileDescriptorProto"),
+        "{by_file}"
+    );
+
+    let (code, _, err) = on_stdin(&["list-schemas", "--candidates", "no.such.*"], blob);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("no candidate type matches no.such.*"), "{err}");
+}
+
+/// Test plan 2: a blob tying among types decodes clearly once the others
+/// are left out.
+#[test]
+#[cfg(feature = "wkt-db")]
+fn inference_among_candidates() {
+    let blob: &[u8] = &[0x0a, 0x03, b'x', b'y', b'z'];
+    let (code, out, err) = on_stdin(&["decode"], blob);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains("ambiguous") || out.is_empty(),
+        "a tie: {out}{err}"
+    );
+
+    let (code, out, err) = on_stdin(&["decode", "--candidates", "google.protobuf.Option"], blob);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("# Type: google.protobuf.Option"), "{out}{err}");
+    assert!(out.contains("name: \"xyz\""), "{out}");
+}
+
 // ── §3.2 No crash without annotations (all fixtures) ─────────────────────────
 
 /// CLI: `prototext decode --no-annotations` must exit 0 for every fixture.

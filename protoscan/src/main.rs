@@ -179,6 +179,7 @@ struct Members {
     zip: usize,
     gzip: usize,
     class: usize,
+    zstd: usize,
     skipped: usize,
 }
 
@@ -189,7 +190,10 @@ impl Members {
             Some(MemberKind::Zip { .. }) => self.zip += 1,
             Some(MemberKind::Gzip) => self.gzip += 1,
             Some(MemberKind::Class) => self.class += 1,
-            None => {}
+            Some(MemberKind::Zstd) => self.zstd += 1,
+            // Never found by the walk: read only where an origin names them
+            // (spec 0548 N4).
+            Some(MemberKind::Brotli | MemberKind::Snappy) | None => {}
         }
     }
 
@@ -203,13 +207,13 @@ impl Members {
 
 impl std::fmt::Display for Members {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.zip + self.gzip + self.class == 0 {
+        if self.zip + self.gzip + self.class + self.zstd == 0 {
             write!(f, "members read: none")?;
         } else {
             write!(
                 f,
-                "members read: zip {}, gzip {}, class {}",
-                self.zip, self.gzip, self.class
+                "members read: zip {}, gzip {}, zstd {}, class {}",
+                self.zip, self.gzip, self.zstd, self.class
             )?;
         }
         write!(f, "; skipped: {}", self.skipped)

@@ -12,6 +12,8 @@
 //! TUI's work (its sharded sweep, its seating on the fast cores, its
 //! caches) stays in protolens: a batch here is divided by node instead.
 
+pub mod fields;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
@@ -460,23 +462,52 @@ pub struct Budget {
     pub threads: usize,
 }
 
-/// The ranking of `bytes` against every root, vetoed entries dropped, in
-/// [`candidate_order`]: what protolens' sharded sweep computes, on one
-/// thread.
+/// The ranking of `bytes` against every root (or `roots`, the candidates
+/// of spec 0548), vetoed entries dropped, in [`candidate_order`]: what
+/// protolens' sharded sweep computes, on one thread.
 pub fn ranked(
     bytes: &[u8],
     graph: &ArchivedCompiledGraph,
     opts: &ScoringOpts,
+    roots: Option<&[u32]>,
     cancel: Option<&AtomicBool>,
 ) -> Ranking {
-    let all: Vec<u32> = (0..graph.roots.len() as u32).collect();
-    let mut out: Ranking = score_subset(bytes, graph, opts, &all, cancel)
+    let all: Vec<u32>;
+    let roots = match roots {
+        Some(r) => r,
+        None => {
+            all = (0..graph.roots.len() as u32).collect();
+            &all
+        }
+    };
+    let mut out: Ranking = score_subset(bytes, graph, opts, roots, cancel)
         .into_iter()
         .filter(|r| !r.vetoed)
         .map(|r| (r.fqdn.to_owned(), r.score()))
         .collect();
     out.sort_by(candidate_order);
     out
+}
+
+/// `candidates` and the roots of the nodes' current types, sorted.
+fn with_current_types(
+    graph: &ArchivedCompiledGraph,
+    candidates: &[u32],
+    nodes: &[Node],
+) -> Vec<u32> {
+    let current: std::collections::HashSet<&str> = nodes
+        .iter()
+        .filter_map(|n| n.current_type.as_deref())
+        .map(|t| t.trim_start_matches('.'))
+        .collect();
+    let mut roots: Vec<u32> = candidates.to_vec();
+    roots.extend(
+        (0..graph.roots.len() as u32)
+            .filter(|&i| current.contains(graph.roots[i as usize].fqdn.as_str())),
+    );
+    roots.sort_unstable();
+    roots.dedup();
+    roots
 }
 
 /// One range's finding, if any: `best` from its ranking, `current` the
@@ -501,7 +532,12 @@ pub fn sweep(
     graph: &ArchivedCompiledGraph,
     opts: &ScoringOpts,
     budget: Budget,
+    candidates: Option<&[u32]>,
 ) -> Swept {
+    // Restricted candidates (spec 0548 S3): each node's own type is scored
+    // too, so that a node is judged against the candidates rather than
+    // found a mismatch for its type being left out.
+    let roots: Option<Vec<u32>> = candidates.map(|c| with_current_types(graph, c, nodes));
     // The nodes to sweep, in order, at most `max_nodes`.
     let mut order: Vec<usize> = Vec::new();
     let mut stop = None;
@@ -534,7 +570,7 @@ pub fn sweep(
                 end_undeclared: ends_where_the_bytes_end(&range, buf.len()),
                 ..opts.clone()
             };
-            let ranking = ranked(&buf[range], graph, &opts, Some(&cancel));
+            let ranking = ranked(&buf[range], graph, &opts, roots.as_deref(), Some(&cancel));
             if !cancel.load(AtomicOrdering::Relaxed) {
                 *results[k].lock().expect("no panic holds it") = Some(ranking);
             }

@@ -103,6 +103,18 @@ struct Cli {
     #[arg(global = true, long = "raw")]
     raw: bool,
 
+    /// Infer the root type only among types whose full name matches GLOB
+    /// (`foo.bar.*`; `*` any run of characters, `?` one), repeatable (spec
+    /// 0548). `findings` judges its nodes against them too. The heat cues
+    /// keep every type.
+    #[arg(global = true, long = "candidates", value_name = "GLOB")]
+    candidates: Vec<String>,
+
+    /// Likewise, types defined in a file matching GLOB (`foo/*.proto`),
+    /// repeatable; with --candidates, a type matching either is one.
+    #[arg(global = true, long = "candidate-files", value_name = "GLOB")]
+    candidate_files: Vec<String>,
+
     /// Number of spaces per nesting level in the rendered text.
     #[arg(global = true, long = "indent", default_value_t = 2)]
     indent: usize,
@@ -233,7 +245,8 @@ struct Cli {
 
     /// Binary protobuf to decode, or a file's byte range,
     /// BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x),
-    /// as protoscan --origin prints it.
+    /// or any origin protoscan --origin prints, inside a member:
+    /// BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class).
     #[arg(add = ArgValueCompleter::new(complete::complete_any_path))]
     blob: PathBuf,
 }
@@ -560,34 +573,33 @@ fn main() -> ExitCode {
     // implicit script is as hard an error as the explicit one — a
     // malformed file that is silently ignored is indistinguishable from
     // one that was never found.
-    // Spec 0542 S2, S6: `BLOB@START..END` reads one range of BLOB. From
-    // here on `cli.blob` is the file, and `blob_range` the range.
-    let blob_range = match cli.blob.to_str() {
+    // Spec 0542 S2, S6, 0548 S8: `BLOB@ORIGIN` reads one range of BLOB,
+    // or of a member inside it. From here on `cli.blob` is the file, and
+    // `blob_place` what is read of it.
+    let blob_place = match cli.blob.to_str() {
         Some(arg) => match range::split(arg, Path::exists) {
             Ok(split) => {
-                cli.blob = split.path;
-                split.range
+                cli.blob = split.path.clone();
+                split
             }
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
         },
-        None => None,
+        None => range::RangedPath::file(cli.blob.clone(), None),
     };
-    let blob_arg = range::RangedPath {
-        path: cli.blob.clone(),
-        range: blob_range,
-    }
-    .to_string();
-    let blob_size = match blob_range {
+    let blob_suffix = blob_place.suffix();
+    let blob_arg = blob_place.to_string();
+    let blob_size = match blob_place.range {
         Some(r) => bytes_suffix(r.end - r.start),
-        None => size_suffix(&cli.blob),
+        None if blob_place.origin.layers.is_empty() => size_suffix(&cli.blob),
+        None => String::new(),
     };
     let script_path = match (&cli.script, cli.no_script) {
         (Some(p), _) => Some(p.clone()),
         (None, true) => None,
-        (None, false) => script::Script::beside(&cli.blob, blob_range),
+        (None, false) => script::Script::beside(&cli.blob, &blob_suffix),
     };
     let script = match script_path {
         Some(path) => match script::Script::load(&path) {
@@ -611,7 +623,7 @@ fn main() -> ExitCode {
     // session ever shows is a view of it. A `#@ prototext` text blob is
     // accepted transparently, by encoding it into that same buffer rather
     // than converting it and copying the result in.
-    let blob = match Blob::load(&cli.blob, blob_range, cli.assume_binary, cli.eager_read) {
+    let blob = match Blob::load_place(&blob_place, cli.assume_binary, cli.eager_read) {
         Ok(b) => Arc::new(b),
         Err(e) => {
             eprintln!("error: cannot read '{blob_arg}': {e}");
@@ -680,10 +692,21 @@ fn main() -> ExitCode {
         eprintln!("protolens: warning: {file}: skipped ({why})");
     }
 
-    let root_type = match (cli.raw, cli.r#type.as_deref()) {
-        (true, _) => decode::RootType::Raw,
-        (false, Some(fqdn)) => decode::RootType::Named(fqdn),
-        (false, None) => decode::RootType::Infer,
+    let candidates = match ctx.candidate_roots(&prototext_graph::score::Candidates {
+        types: cli.candidates.clone(),
+        files: cli.candidate_files.clone(),
+    }) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let root_type = match (cli.raw, cli.r#type.as_deref(), candidates.as_deref()) {
+        (true, _, _) => decode::RootType::Raw,
+        (false, Some(fqdn), _) => decode::RootType::Named(fqdn),
+        (false, None, Some(roots)) => decode::RootType::InferAmong(roots),
+        (false, None, None) => decode::RootType::Infer,
     };
 
     // Spec 0168 G1/G4: root-type inference runs here, synchronously, for
@@ -787,15 +810,13 @@ fn main() -> ExitCode {
         return run_findings(
             &decoded,
             &mut ctx,
-            &range::RangedPath {
-                path: cli.blob.clone(),
-                range: blob_range,
-            },
+            &blob_place,
             &FindingsAsked {
                 field: field.as_deref(),
                 max_nodes: *max_nodes,
                 len: min_len.unwrap_or(0)..=max_len.unwrap_or(usize::MAX),
                 kind: kind.as_deref(),
+                roots: candidates.as_deref(),
             },
             jobs,
             output.as_deref(),
@@ -808,10 +829,7 @@ fn main() -> ExitCode {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| cli.blob.display().to_string());
     // Spec 0542 S6: the title names the range read.
-    let blob_label = match blob_range {
-        Some(r) => format!("{blob_name}@{r}"),
-        None => blob_name,
-    };
+    let blob_label = format!("{blob_name}{blob_suffix}");
 
     // Theme/color resolution is irrelevant to batch mode's plain stdout/
     // file output (spec 0123 Non-goals) — only resolved, and only probes
@@ -864,7 +882,7 @@ fn main() -> ExitCode {
     app.override_preview_byte_budget = cli.override_preview_byte_budget;
     app.sweep_jobs = jobs;
     app.script_height = cli.script_height;
-    app.blob_range = blob_range;
+    app.blob_suffix = blob_suffix;
     // Spec 0271 S8: the pane is on screen from the first frame, with
     // navigation on and step 1 already applied. `export` is left out —
     // its output is a view of the document, and a step folds.
@@ -888,10 +906,7 @@ fn main() -> ExitCode {
             output,
         }) => run_export(
             &mut app,
-            &range::RangedPath {
-                path: cli.blob.clone(),
-                range: blob_range,
-            },
+            &blob_place,
             &path,
             load_overrides.as_deref(),
             format,
@@ -980,6 +995,8 @@ struct FindingsAsked<'a> {
     /// Bytes of payload of the nodes swept.
     len: std::ops::RangeInclusive<usize>,
     kind: Option<&'a str>,
+    /// The candidate roots (spec 0548 S3), every root when `None`.
+    roots: Option<&'a [u32]>,
 }
 
 /// The `findings` subcommand (spec 0543 S16): the Findings sweep without
@@ -1001,6 +1018,7 @@ fn run_findings(
         max_nodes,
         ref len,
         kind,
+        roots,
     } = *asked;
     let kind = match kind
         .map(prototools_findings::FindingKind::parse)
@@ -1061,25 +1079,18 @@ fn run_findings(
             deadline: None,
             threads: jobs,
         },
+        roots,
     );
-    // File offsets when the bytes are the file's: not for a text blob,
-    // whose bytes are an encoding (spec 0542 S6).
-    let base = (!decoded.blob.is_from_text()).then(|| blob.range.map_or(0, |r| r.start));
+    // File offsets when the bytes are the file's or a member's: not for a
+    // text blob, whose bytes are an encoding (spec 0542 S6).
+    let as_bytes = !decoded.blob.is_from_text();
     prototools_findings::keep_kind(&mut swept.findings, kind);
     let mut out = String::new();
     for f in &swept.findings {
         let mut line = f.json();
-        if let Some(base) = base {
-            line["range"] = serde_json::Value::String(
-                range::RangedPath {
-                    path: blob.path.clone(),
-                    range: Some(range::ByteRange {
-                        start: base + f.at.start as u64,
-                        end: base + f.at.end as u64,
-                    }),
-                }
-                .to_string(),
-            );
+        if as_bytes {
+            line["range"] =
+                serde_json::Value::String(blob.sub(f.at.start as u64, f.at.end as u64).to_string());
         }
         out.push_str(&line.to_string());
         out.push('\n');
@@ -1199,14 +1210,7 @@ fn run_export(
         let bytes = if format == ExtractFormatArg::Payload {
             app.payload()[payload].to_vec()
         } else {
-            let base = blob.range.map_or(0, |r| r.start);
-            let absolute = range::RangedPath {
-                path: blob.path.clone(),
-                range: Some(range::ByteRange {
-                    start: base + payload.start as u64,
-                    end: base + payload.end as u64,
-                }),
-            };
+            let absolute = blob.sub(payload.start as u64, payload.end as u64);
             format!("{absolute}\n").into_bytes()
         };
         return write_output(&bytes, output);

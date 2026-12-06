@@ -4,6 +4,7 @@ import builtins
 import typing
 __all__ = [
     "SchemaHandle",
+    "decode_fields",
     "format_as_bytes",
     "format_as_text",
     "parse_descriptor_text",
@@ -22,6 +23,38 @@ class SchemaHandle:
     Lifetime managed by Python reference counting.
     """
     ...
+
+def decode_fields(data: bytes, schema: typing.Optional[SchemaHandle] = None, field: typing.Optional[builtins.str] = None) -> builtins.list[dict]:
+    r"""
+    Decode a protobuf payload into its fields, for scripts (spec 0548 S6).
+    
+    The same fields as the MCP server's ``decode``, in document order, each
+    a ``dict``: ``path`` (field numbers, ``"3[2]/1"``), ``depth``, ``number``,
+    ``wire_type`` (``"varint"``, ``"i64"``, ``"len"``, ``"group"``, ``"i32"``),
+    ``at`` (the record's ``(start, end)`` in ``data``), and when known
+    ``name`` and ``type``. A message has ``fields`` (how many) and
+    ``payload``; its fields follow it. Any other field has ``value``, a
+    native Python value: ``int`` (whatever its size), ``float``, ``bool``,
+    ``str``, ``bytes`` (also for a string that isn't UTF-8, with
+    ``payload``), or for an enum a ``dict`` with ``number`` and, when known,
+    ``name``. A malformed record has ``malformed: True``. A packed element
+    has ``packed: True``.
+    
+    Parameters
+    ----------
+    data : bytes
+        The raw protobuf binary payload.
+    schema : SchemaHandle, optional
+        Schema handle from `register_schema()`; without it, fields have no
+        names and messages are recognized by their bytes only.
+    field : str, optional
+        Only this field (a path, ``"3[2]/1"``) and what is under it.
+    
+    Returns
+    -------
+    list[dict]
+        Every field, unbounded.
+    """
 
 def format_as_bytes(data: bytes, assume_binary: builtins.bool = False) -> bytes:
     r"""

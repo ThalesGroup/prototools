@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name        = "prototools-members"
+version.workspace    = true
+edition     = "2021"
+description = "Compressed and archived members inside binaries, and where they are: zip, gzip, zstd, brotli, Snappy, Java class strings; the origins protoscan prints, read back"
+license     = "MIT"
+repository.workspace = true
+keywords    = ["zip", "gzip", "zstd", "brotli", "snappy"]
+categories  = ["compression", "parsing"]
+
+[dependencies]
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+# Zip and gzip members (spec 0480 S1): the back end `git-seriate` already
+# builds, pure Rust; `memchr` finds the members' signatures.
+flate2          = { version = "1", default-features = false, features = ["zlib-rs"] }
+memchr          = "2"
+# zstd and brotli (spec 0548 S9), pure Rust decoders, no C library.
+# `hash`: the frame's checksum, which the decoder computes but leaves to
+# its caller to compare.
+ruzstd              = { version = "0.8", default-features = false, features = ["std", "hash"] }
+brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# The gzip members of the tests, written by flate2's encoder.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

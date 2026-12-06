@@ -11,7 +11,7 @@
 //! protobuf-java hands the descriptor parser.
 
 /// What a buffer is, read as a class file.
-pub(crate) enum Read {
+pub enum Read {
     /// Not a class file: no magic, or a version no class file has.
     NotClass,
     /// The magic and version, but a constant pool that doesn't parse.
@@ -38,7 +38,7 @@ const PART_SIZES: [usize; 2] = [400, 16_000];
 const CONSTANT_UTF8: u8 = 1;
 const CONSTANT_STRING: u8 = 8;
 
-pub(crate) fn read(data: &[u8]) -> Read {
+pub fn read(data: &[u8]) -> Read {
     if data.get(..4) != Some(&MAGIC) || be16(data, 6).is_none_or(|v| v < FIRST_MAJOR) {
         return Read::NotClass;
     }
@@ -102,7 +102,7 @@ fn strings(data: &[u8]) -> Option<Vec<Vec<u8>>> {
 /// the last shorter. All parts full, for either size, the next may be
 /// missing: no. That includes one 400-byte part, which protoc 3.5 and later
 /// write whole, but which could be an older protoc's first.
-pub(crate) fn protoc_shape(lengths: &[usize]) -> bool {
+pub fn protoc_shape(lengths: &[usize]) -> bool {
     let Some((last, inner)) = lengths.split_last() else {
         return false;
     };

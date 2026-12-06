@@ -5,11 +5,17 @@
 //! Spec 0542 S1–S3: `FILE@START..END`, a byte range of a file, in the form
 //! `protoscan --origin` prints (END exclusive). The bounds are decimal or
 //! `0x` hexadecimal on input, and always decimal on output.
+//!
+//! Spec 0548 S8: `FILE@ORIGIN`, any origin `protoscan --origin` prints, its
+//! chain of members then a range of the innermost (`FILE@gzip@16!0..12`),
+//! or a chain alone for the whole member (`FILE@gzip@16`).
 
 use std::fmt;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
+
+pub use prototools_members::{Layer, MemberKind, Origin};
 
 /// `START..END`, END exclusive, START ≤ END.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,50 +30,114 @@ impl fmt::Display for ByteRange {
     }
 }
 
-/// A command-line input: a path, and the range of it to read, if any.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A command-line input: a path, the members to read inside it (none: the
+/// file itself), and the range of the innermost to read, if any.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RangedPath {
     pub path: PathBuf,
+    pub origin: Origin,
     pub range: Option<ByteRange>,
 }
 
-impl fmt::Display for RangedPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.range {
-            Some(r) => write!(f, "{}@{r}", self.path.display()),
-            None => write!(f, "{}", self.path.display()),
+impl RangedPath {
+    /// A plain path, or a range of the file itself.
+    pub fn file(path: PathBuf, range: Option<ByteRange>) -> RangedPath {
+        RangedPath {
+            path,
+            origin: Origin::default(),
+            range,
+        }
+    }
+
+    /// `start..end` of the bytes this input reads, as an input of its own:
+    /// the same members, the range moved by where this one starts.
+    pub fn sub(&self, start: u64, end: u64) -> RangedPath {
+        let base = self.range.map_or(0, |r| r.start);
+        RangedPath {
+            path: self.path.clone(),
+            origin: self.origin.clone(),
+            range: Some(ByteRange {
+                start: base + start,
+                end: base + end,
+            }),
         }
     }
 }
 
-/// Splits `arg` into a path and a range (S2). `exists` says whether a path
-/// names an existing file, as the caller resolves paths (prototext's `-I`).
+impl RangedPath {
+    /// What follows the path: `@ORIGIN`, or nothing for the whole file.
+    pub fn suffix(&self) -> String {
+        let chain = self.origin.chain(None);
+        match (chain.is_empty(), self.range) {
+            (true, Some(r)) => format!("@{r}"),
+            (true, None) => String::new(),
+            (false, Some(r)) => format!("@{chain}!{r}"),
+            (false, None) => format!("@{chain}"),
+        }
+    }
+}
+
+impl fmt::Display for RangedPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.path.display(), self.suffix())
+    }
+}
+
+/// Splits `arg` into a path, an origin and a range (0542 S2, 0548 S8).
+/// `exists` says whether a path names an existing file, as the caller
+/// resolves paths (prototext's `-I`).
 ///
 /// - `arg` naming an existing file is that file, whatever `@` it holds.
-/// - Otherwise the last `@` splits it. When the part after the `@` is a
-///   range, that is the result.
-/// - When it is not a range, `arg` stays a plain path (the caller's `input
-///   not found`), unless it contains `..` and the part before the `@`
-///   exists: then it is a mistyped range, and the error says so. An open
-///   end (`START..`) is refused the same way (spec 0542 N1).
+/// - Otherwise an `@` splits it, the last one first: when the part after
+///   it is an origin (a range, a chain then a range, or a chain), that is
+///   the result. A chain holds `@` itself (`gzip@16`), so an earlier `@`
+///   is tried when a later one gives no origin.
+/// - When no `@` gives one, `arg` stays a plain path (the caller's `input
+///   not found`), unless a part after an `@` contains `..` and the part
+///   before it exists: then it is a mistyped origin, and the error says
+///   so. An open end (`START..`) is refused the same way (spec 0542 N1).
 pub fn split(arg: &str, exists: impl Fn(&Path) -> bool) -> Result<RangedPath, String> {
-    let plain = || RangedPath {
-        path: PathBuf::from(arg),
-        range: None,
-    };
+    let plain = || RangedPath::file(PathBuf::from(arg), None);
     if exists(Path::new(arg)) {
         return Ok(plain());
     }
-    let Some((path, text)) = arg.rsplit_once('@') else {
-        return Ok(plain());
-    };
-    match parse(text) {
-        Ok(range) => Ok(RangedPath {
-            path: PathBuf::from(path),
-            range: Some(range),
-        }),
-        Err(why) if text.contains("..") && exists(Path::new(path)) => Err(format!("{arg}: {why}")),
-        Err(_) => Ok(plain()),
+    let mut mistyped = None;
+    for (i, _) in arg.rmatch_indices('@') {
+        let (path, text) = (&arg[..i], &arg[i + 1..]);
+        match parse_origin(text) {
+            Ok((origin, range)) => {
+                return Ok(RangedPath {
+                    path: PathBuf::from(path),
+                    origin,
+                    range,
+                })
+            }
+            Err(why) if mistyped.is_none() && text.contains("..") && exists(Path::new(path)) => {
+                mistyped = Some(format!("{arg}: {why}"));
+            }
+            Err(_) => {}
+        }
+    }
+    match mistyped {
+        Some(why) => Err(why),
+        None => Ok(plain()),
+    }
+}
+
+/// An origin as `protoscan --origin` prints it (0548 S8): `START..END`, a
+/// chain then `!START..END`, or a chain alone (the whole member).
+pub fn parse_origin(text: &str) -> Result<(Origin, Option<ByteRange>), String> {
+    let (chain, last) = text.rsplit_once('!').unwrap_or(("", text));
+    // A range last: of the innermost buffer, or of the file.
+    let range = parse(last);
+    if let Ok(range) = range {
+        return Ok((Origin::parse_chain(chain)?, Some(range)));
+    }
+    // A chain alone: the whole member.
+    match Origin::parse_chain(text) {
+        Ok(origin) if !origin.layers.is_empty() => Ok((origin, None)),
+        // Neither: why, as a range, the common case.
+        _ => Err(range.unwrap_err()),
     }
 }
 
@@ -125,13 +195,31 @@ impl ByteRange {
     }
 }
 
-/// Reads `input`: its range, or the whole file. The error names the input.
+/// Reads `input`: its range, or the whole file; inside its members when it
+/// has some, each read as `protoscan --inflate` reads it (0548 S8). The
+/// error names the input.
 pub fn read(input: &RangedPath) -> Result<Vec<u8>, String> {
-    match input.range {
-        Some(range) => range.read(&input.path),
-        None => std::fs::read(&input.path).map_err(|e| e.to_string()),
+    read_unnamed(input).map_err(|e| format!("{input}: {e}"))
+}
+
+/// [`read`], the error without the input's name, for a caller that adds
+/// it its own way.
+pub fn read_unnamed(input: &RangedPath) -> Result<Vec<u8>, String> {
+    if input.origin.layers.is_empty() {
+        return match input.range {
+            Some(range) => range.read(&input.path),
+            None => std::fs::read(&input.path).map_err(|e| e.to_string()),
+        };
     }
-    .map_err(|e| format!("{input}: {e}"))
+    let file = std::fs::read(&input.path).map_err(|e| e.to_string())?;
+    let member =
+        prototools_members::read_chain(&file, &input.origin, prototools_members::MAX_MEMBER)?;
+    match input.range {
+        Some(r) => {
+            prototools_members::slice(&member, r.start as usize..r.end as usize).map(<[u8]>::to_vec)
+        }
+        None => Ok(member),
+    }
 }
 
 #[cfg(test)]
@@ -198,10 +286,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("blob");
         std::fs::write(&file, b"0123456789").unwrap();
-        let input = |range| RangedPath {
-            path: file.clone(),
-            range,
-        };
+        let input = |range| RangedPath::file(file.clone(), range);
         assert_eq!(read(&input(r(2, 5))).unwrap(), b"234");
         assert_eq!(read(&input(None)).unwrap(), b"0123456789");
         let err = read(&input(r(2, 11))).unwrap_err();
