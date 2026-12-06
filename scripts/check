@@ -3,11 +3,12 @@
 # three modes, each stopping at its first failing step, cheapest first:
 #
 #   check            the quick world, in the working tree, incremental:
-#                    the preflight (cargo fmt, ruff, nixfmt, REUSE, the
-#                    evaluation, the protobuf-release check), then clippy,
-#                    the Rust tests, pyright and pytest, with ci's options
-#                    at `--profile quick`; the pyo3 extensions deployed
-#                    first when stale (scripts/deploy-extensions)
+#                    the preflight (cargo fmt, the lock guard, ruff,
+#                    nixfmt, REUSE, the evaluation, the protobuf-release
+#                    check), then clippy, the Rust tests, pyright and
+#                    pytest, with ci's options at `--profile quick`; the
+#                    pyo3 extensions deployed first when stale
+#                    (scripts/deploy-extensions)
 #   check --nix      the quick world's CI, after the preflight: ci-quick,
 #                    then its siblings pypi-quick and crates-io; a push is
 #                    decided on it (spec 0525)
@@ -23,11 +24,15 @@
 #
 # Usage:
 #   scripts/check [--nix [--announce] | --release | --preflight | --budget] [--staging]
+#                 [--allow-lock-moves]
 #                 [--target ci|ci-no-clippy] [--max-jobs N] [--cores N]
 #   scripts/check --release --list-steps
 #
 #   --preflight   the preflight alone: seconds, no build
 #   --announce    with --nix, root the quick world it built (spec 0526 S7)
+#   --allow-lock-moves  let the lock guard pass packages Cargo.lock moved
+#                 (spec 0545): a bump decided under spec 0533, named in its
+#                 commit and in the CHANGELOG
 #   --staging     with --release, also build the staged nixpkgs recipes
 #   --target      with --release, the ci target (nix.yml's
 #                 matrix.ci-target), default ci
@@ -63,7 +68,7 @@ nix-build -A crates-io
 STEPS
 }
 
-mode=loop staging=0 announce=0 target=ci max_jobs= cores=
+mode=loop staging=0 announce=0 target=ci max_jobs= cores= lock_moves=
 while [ $# -gt 0 ]; do
   case $1 in
     --nix)        mode=nix ;;
@@ -72,6 +77,7 @@ while [ $# -gt 0 ]; do
     --budget)     mode=budget ;;
     --staging)    staging=1 ;;
     --announce)   announce=1 ;;
+    --allow-lock-moves) lock_moves=--allow-moves ;;
     --target)     target=${2:?--target needs a value}; shift ;;
     --max-jobs)   max_jobs=${2:?--max-jobs needs a value}; shift ;;
     --cores)      cores=${2:?--cores needs a value}; shift ;;
@@ -225,6 +231,7 @@ mapfile -t steps < <(nix_steps)
 # The local checks, which a ci member or a workflow step runs much later,
 # then nix.yml's own cheap steps: those before its first nix-build.
 step "cargo fmt" cargo fmt --all -- --check
+step "lock guard" scripts/lock-guard $lock_moves
 step "ruff" eval 'ruff check --no-cache $(python_files)'
 step "nixfmt (staged recipes)" sh -c 'nixfmt --check $(git ls-files "nixpkgs/pkgs/*.nix")'
 step "reuse lint" sh -c 'reuse lint > /dev/null || reuse lint'

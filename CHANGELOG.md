@@ -93,6 +93,13 @@ user of `main`:
 
 ### Added
 
+- Build: the lock only grows (spec 0545, invariant 0005). The preflight
+  (`scripts/check`, every mode) runs `scripts/lock-guard`: a change to
+  `Cargo.lock` may add packages, or edges to a package, but every package
+  the last commit locks from a registry or git keeps its version, source
+  and edges. A move fails, named, with how to pin it back; a bump decided
+  with consumers (spec 0533) passes with `scripts/check
+  --allow-lock-moves`, and is named in its commit and here.
 - prototools-mcp: an MCP server for agents (spec 0543), over stdio, on
   our libraries. Five tools, each returning bounded JSON that names the
   database that answered:

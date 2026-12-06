@@ -1326,6 +1326,28 @@ let
       touch $out
     '';
 
+  # Spec 0545, invariant 0005: the lock guard on its fixture locks. Added
+  # packages and a gained edge pass; a moved edge and a moved version fail,
+  # named; --allow-moves passes them.
+  lockGuardCases = pkgs.runCommand "lock-guard-cases" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    guard="python3 -I ${./scripts/lock-guard.py}"
+    cases=${./tests/lock-guard}
+    $guard $cases/base.lock $cases/grown.lock > out
+    grep -qF "gained an edge (a feature turned on): dep 1.0.0 -> extra 2.0.0" out
+    grep -qF "nothing locked moved" out
+    if $guard $cases/base.lock $cases/edge-moved.lock 2> err; then
+      echo "a moved edge passed" >&2; exit 1; fi
+    grep -qF "moved: dep 1.0.0 -> tool: 0.10.5 in the base lock, 0.11.0 now" err
+    if $guard $cases/base.lock $cases/version-moved.lock 2> err; then
+      echo "a moved version passed" >&2; exit 1; fi
+    grep -qF "moved: tool 0.10.5: gone from the lock (now 0.10.6, 0.11.0)" err
+    $guard --allow-moves $cases/base.lock $cases/version-moved.lock 2> err
+    grep -qF "move(s) allowed" err
+    touch $out
+  '';
+
   # Spec 0374 S2: the regular bundle carries no build inputs. (wl-clipboard
   # and perl are allowed here: they are the desktop clipboard feature.)
   prototoolsClosureCheck = mkClosureCheck {
@@ -1397,7 +1419,7 @@ let
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
     wktVariantCheck upbReleaseCheck descriptorCopiesCheck
     wktDb wktPrebuiltCheck prototextFixturesCheck fdpScanCorpusCheck
-    prototoolsClosureCheck
+    prototoolsClosureCheck lockGuardCases
     completionTests ciWorkflowCheck
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.
@@ -1462,7 +1484,7 @@ let
     python.pythonLint python.pythonRuff
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
     wktDb wktPrebuiltCheck prototextFixturesCheck fdpScanCorpusCheck
-    prototoolsClosureCheck
+    prototoolsClosureCheck lockGuardCases
     completionTests ciWorkflowCheck
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.

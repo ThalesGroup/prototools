@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The lock only grows (spec 0545): the working tree's Cargo.lock against
+# the last commit's. Every package locked from a registry or git keeps its
+# version, source and edges; packages and edges may be added.
+#
+# Usage: scripts/lock-guard [--allow-moves]
+#   --allow-moves   list the moves and pass: for a bump decided under spec
+#                   0533, named in its commit and in the CHANGELOG
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+if git diff --quiet HEAD -- Cargo.lock; then
+  echo "lock-guard: Cargo.lock as committed"
+  exit 0
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git show HEAD:Cargo.lock > "$tmp/base.lock"
+python3 -I scripts/lock-guard.py "$@" "$tmp/base.lock" Cargo.lock
