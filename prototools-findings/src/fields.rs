@@ -16,7 +16,7 @@ use prototext_core::helpers::{
 use prototext_core::schema::{Kind, Message};
 use prototext_core::serialize::render_text::{FqdnTable, NodeKind, NodeSpan, NO_PACKED_RECORD};
 
-use crate::{parse_path, payload_range, tree, Tree};
+use crate::{find_field, parse_path, payload_range, tree, Tree};
 
 /// One field of the walk, before its value is read.
 #[derive(Clone, Debug)]
@@ -127,28 +127,13 @@ fn select<'t>(
     field: &str,
     root_type: Option<String>,
 ) -> Result<(&'t Tree, Option<String>), String> {
-    let mut forest = top;
-    let mut owner = root_type;
-    let mut found: Option<&Tree> = None;
-    for (number, occurrence) in parse_path(field)? {
-        if let Some(node) = found {
-            owner = fqdns.get(spans[node.span].type_fqdn).map(str::to_string);
-            forest = &node.children;
-        }
-        found = Some(
-            forest
-                .iter()
-                .filter(|t| {
-                    spans[t.span].field_number == number
-                        && spans[t.span].packed_record_start == NO_PACKED_RECORD
-                })
-                .nth(occurrence as usize)
-                .ok_or_else(|| format!("field {field}: no field {number}[{occurrence}] here"))?,
-        );
-    }
-    found
-        .map(|node| (node, owner))
-        .ok_or_else(|| "field: an empty path".to_string())
+    let (node, parent) =
+        find_field(top, spans, &parse_path(field)?).map_err(|e| format!("field {field}: {e}"))?;
+    let owner = match parent {
+        Some(p) => fqdns.get(spans[p.span].type_fqdn).map(str::to_string),
+        None => root_type,
+    };
+    Ok((node, owner))
 }
 
 /// The walk's fixed inputs.

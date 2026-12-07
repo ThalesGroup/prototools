@@ -109,7 +109,7 @@ impl Server {
 
     /// Spec 0543 S6.
     #[tool(
-        description = "Describe a message or enum type of the database: its fields or values, nested types, extensions, and the types it uses. A short name matching several types returns their full names."
+        description = "Describe a message or enum type of the database: its fields or values, nested types, the extensions this database knows (with their files), and the types it uses, beyond the first level by name and field count. A short name matching several types returns their full names."
     )]
     async fn show_type(
         &self,

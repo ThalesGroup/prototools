@@ -7,6 +7,7 @@ mod arena;
 mod fqdn;
 mod helpers;
 mod packed;
+pub mod paths;
 mod shape;
 mod sink;
 mod varint;

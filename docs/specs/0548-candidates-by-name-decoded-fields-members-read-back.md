@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0548 — candidates by name, decoded fields for scripts, members read back, and what `--inflate` costs
 
-Status: implemented, except S14's fix (see Measured outcome)
+Status: implemented (S14: no fix needed, see Measured outcome)
 Implemented in: 2026-12-06
 App: prototext (list-schemas, decode), prototext-pyo3, prototools-mcp,
         prototools-findings, prototools-members (new), prototools-complete
@@ -264,15 +264,14 @@ inflated and scanned besides the input. A profile of that last run
 search for member signatures (`memchr`, three magic numbers) 20 %,
 UTF-8 checks 7.5 %; no part out of proportion.
 
-**prototools' slowdown is not reproduced:** 3 min 38 s against 15 s on
-their 390 MB binary. Their plain scan is itself about 20 times slower
-per byte than ours on libLLVM (15 s for 390 MB, against 0.4 s for
-188 MB), so their binary is dense in what the scanner examines, and
-whatever it inflates is likely as dense, up to `--max-total` (1 GiB).
-That is a hypothesis, not a measurement. S14's fix is therefore not
-decided here: it needs prototools' 0547 S11 line on their binary (how
-many members were read and skipped) and a profile of the run (`perf
-record -g`, function names only), which we have asked for.
+**prototools' slowdown was contention, not protoscan (S14: no fix).**
+Their 3 min 38 s against 15 s on their 390 MB binary came from a run
+started while another process unpacked about 3 GB onto the same disk.
+On a quiet machine, they measured `--inflate` at 0.73 s against 1.32 s
+for the plain scan (the plain run first, reading the file cold), with 8
+gzip members and 2 zstd frames read. Their profile shows no inflate
+function among the rows above 0.5 %: the scan itself takes the time.
+They withdrew the request, so S14 calls for no fix.
 
 The rest of this spec is implemented and tested as its test plan says
 (prototext 2 tests, prototools-mcp 2, prototools-findings 1, pytest 1,

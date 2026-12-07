@@ -262,7 +262,13 @@ enum Command {
         /// notation (`/` = document root; `/1/2` = root's 1st child's
         /// 2nd child — same notation the TUI's status line displays per
         /// node).
-        path: String,
+        #[arg(required_unless_present = "field")]
+        path: Option<String>,
+
+        /// The node to export as a path of field numbers instead (`3[2]/1`;
+        /// `3` is `3[0]`), as the server's decode and findings take it.
+        #[arg(long = "field", value_name = "FIELD", conflicts_with = "path")]
+        field: Option<String>,
 
         /// Previously-saved override collection (spec 0117 §4 YAML, the
         /// same file `:save-overrides` writes) to apply before
@@ -341,6 +347,11 @@ enum Command {
         /// still scored: this shortens the answer, not the work.
         #[arg(long = "kind", value_name = "KIND", value_parser = ["mismatch", "tie"])]
         kind: Option<String>,
+
+        /// Sweep the nodes under a node with no type too: by default they
+        /// are left out, and its finding counts them as `collapsed`.
+        #[arg(long = "expand-unknown")]
+        expand_unknown: bool,
 
         /// Write to this file instead of stdout.
         #[arg(short = 'o', long = "output")]
@@ -692,10 +703,13 @@ fn main() -> ExitCode {
         eprintln!("protolens: warning: {file}: skipped ({why})");
     }
 
-    let candidates = match ctx.candidate_roots(&prototext_graph::score::Candidates {
-        types: cli.candidates.clone(),
-        files: cli.candidate_files.clone(),
-    }) {
+    let candidates = match ctx.candidate_roots(
+        &prototext_graph::score::Candidates {
+            types: cli.candidates.clone(),
+            files: cli.candidate_files.clone(),
+        },
+        &prototext_graph::score::database_name(cli.descriptor_set.as_deref()),
+    ) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
@@ -804,6 +818,7 @@ fn main() -> ExitCode {
         min_len,
         max_len,
         kind,
+        expand_unknown,
         output,
     }) = &cli.command
     {
@@ -817,6 +832,7 @@ fn main() -> ExitCode {
                 len: min_len.unwrap_or(0)..=max_len.unwrap_or(usize::MAX),
                 kind: kind.as_deref(),
                 roots: candidates.as_deref(),
+                collapse: !expand_unknown,
             },
             jobs,
             output.as_deref(),
@@ -901,13 +917,17 @@ fn main() -> ExitCode {
         }
         Some(Command::Export {
             path,
+            field,
             load_overrides,
             format,
             output,
         }) => run_export(
             &mut app,
             &blob_place,
-            &path,
+            &ExportNode {
+                path: path.as_deref(),
+                field: field.as_deref(),
+            },
             load_overrides.as_deref(),
             format,
             output.as_deref(),
@@ -997,6 +1017,8 @@ struct FindingsAsked<'a> {
     kind: Option<&'a str>,
     /// The candidate roots (spec 0548 S3), every root when `None`.
     roots: Option<&'a [u32]>,
+    /// Whether untyped subtrees are collapsed (spec 0551 S1).
+    collapse: bool,
 }
 
 /// The `findings` subcommand (spec 0543 S16): the Findings sweep without
@@ -1019,6 +1041,7 @@ fn run_findings(
         ref len,
         kind,
         roots,
+        collapse,
     } = *asked;
     let kind = match kind
         .map(prototools_findings::FindingKind::parse)
@@ -1064,7 +1087,8 @@ fn run_findings(
         }
     };
     let mut nodes = prototools_findings::nodes(&rendered.spans, &fqdns, bytes);
-    if let Err(e) = prototools_findings::select(&mut nodes, only.as_deref(), len.clone()) {
+    if let Err(e) = prototools_findings::select(&mut nodes, only.as_deref(), len.clone(), collapse)
+    {
         eprintln!("error: --field {}: {e}", field.unwrap_or_default());
         return ExitCode::FAILURE;
     }
@@ -1098,12 +1122,20 @@ fn run_findings(
     let summary = serde_json::json!({
         "type": decoded.root_type,
         "swept": swept.swept,
+        "collapsed": swept.collapsed,
         "findings": swept.findings.len(),
         "omitted": swept.resume_at.map(|i| nodes[i..].iter().filter(|n| n.swept).count()),
     });
     out.push_str(&summary.to_string());
     out.push('\n');
     write_output(out.as_bytes(), output)
+}
+
+/// The node `export` names: a positional path, or a path of field
+/// numbers (spec 0551 S6).
+struct ExportNode<'a> {
+    path: Option<&'a str>,
+    field: Option<&'a str>,
 }
 
 /// The `export` subcommand, from a fully built `App`.
@@ -1117,7 +1149,7 @@ fn run_findings(
 fn run_export(
     app: &mut tui::App,
     blob: &range::RangedPath,
-    path: &str,
+    node: &ExportNode,
     load_overrides: Option<&Path>,
     format: Option<ExtractFormatArg>,
     output: Option<&Path>,
@@ -1186,7 +1218,28 @@ fn run_export(
         );
     }
 
-    let Some(idx) = app.resolve_path(path) else {
+    let (path, idx) = match *node {
+        ExportNode {
+            field: Some(field), ..
+        } => {
+            let idx = prototools_findings::parse_path(field).and_then(|p| {
+                app.resolve_field_path(&p)
+                    .ok_or("no such field".to_string())
+            });
+            match idx {
+                Ok(idx) => (field, Some(idx)),
+                Err(e) => {
+                    eprintln!("error: --field {field}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        ExportNode { path, .. } => {
+            let path = path.expect("clap requires a path or --field");
+            (path, app.resolve_path(path))
+        }
+    };
+    let Some(idx) = idx else {
         eprintln!("error: export path '{path}' does not resolve");
         return ExitCode::FAILURE;
     };

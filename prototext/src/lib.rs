@@ -273,6 +273,12 @@ pub enum Command {
         #[command(flatten)]
         candidates: CandidateArgs,
 
+        /// Decode only this field, a path of field numbers (`3[2]/1`; `3` is
+        /// `3[0]`), as its own type: what FILE@START..END --type T prints
+        /// for its payload. One binary input file.
+        #[arg(long = "field", value_name = "FIELD", conflicts_with = "in_place")]
+        field: Option<String>,
+
         /// Input files, glob patterns, or directories (recursive), or a
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
         /// hexadecimal with 0x), or any origin protoscan --origin prints,

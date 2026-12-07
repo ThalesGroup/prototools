@@ -7,7 +7,18 @@
 //! subset is what [`super::score_subset`] scores, so the types left out
 //! cost nothing.
 
+use std::path::Path;
+
 use crate::build_scoring_graph::serial::ArchivedCompiledGraph;
+
+/// How errors and results name the database when no descriptor set was
+/// given: the built-in well-known types.
+pub const BUILT_IN: &str = "(built-in well-known types)";
+
+/// How errors name a database (spec 0551 S9): its path, or [`BUILT_IN`].
+pub fn database_name(path: Option<&Path>) -> String {
+    path.map_or_else(|| BUILT_IN.to_string(), |p| p.display().to_string())
+}
 
 /// Patterns restricting the candidates: a type is one when its full name
 /// matches any of `types`, or the name of its file any of `files`. No
@@ -30,12 +41,13 @@ impl Candidates {
 
     /// The indices of `graph.roots` that are candidates, in graph order;
     /// every index when unrestricted. `file_of` gives the name of the file
-    /// defining a type, `None` when unknown. An error when patterns match
-    /// no root.
+    /// defining a type, `None` when unknown. An error, naming `database`
+    /// (spec 0551 S9), when patterns match no root.
     pub fn roots(
         &self,
         graph: &ArchivedCompiledGraph,
         file_of: impl Fn(&str) -> Option<String>,
+        database: &str,
     ) -> Result<Vec<u32>, String> {
         let all = 0..graph.roots.len() as u32;
         if self.is_unrestricted() {
@@ -52,7 +64,7 @@ impl Candidates {
             .collect();
         if kept.is_empty() {
             return Err(format!(
-                "no candidate type matches {}",
+                "no candidate type matches {} in {database}",
                 self.patterns().join(", ")
             ));
         }

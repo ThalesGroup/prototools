@@ -227,7 +227,7 @@ fn select_nodes() {
 
     // Field 99 is the only payload of 8 bytes or more.
     let mut large = all.clone();
-    select(&mut large, None, 8..=usize::MAX).expect("select");
+    select(&mut large, None, 8..=usize::MAX, false).expect("select");
     assert_eq!(
         large.len(),
         all.len(),
@@ -251,14 +251,26 @@ fn select_nodes() {
     assert_eq!(one.findings[0].path, "99");
 
     let mut small = all.clone();
-    select(&mut small, None, 0..=3).expect("select");
+    select(&mut small, None, 0..=3, false).expect("select");
     assert!(swept_paths(&small).iter().all(|p| p != "99"));
 
     let mut under = all.clone();
-    select(&mut under, Some(&parse_path("99").unwrap()), 0..=usize::MAX).expect("select");
+    select(
+        &mut under,
+        Some(&parse_path("99").unwrap()),
+        0..=usize::MAX,
+        false,
+    )
+    .expect("select");
     assert!(under.iter().all(|n| n.path[0].number == 99));
     let mut none = all.clone();
-    assert!(select(&mut none, Some(&parse_path("7").unwrap()), 0..=usize::MAX).is_err());
+    assert!(select(
+        &mut none,
+        Some(&parse_path("7").unwrap()),
+        0..=usize::MAX,
+        false
+    )
+    .is_err());
 
     let every = sweep(
         &buf,
@@ -284,4 +296,111 @@ fn select_nodes() {
     assert_eq!(kept, every.findings);
     assert_eq!(FindingKind::parse("tie"), Ok(FindingKind::Tie));
     assert!(FindingKind::parse("settled").is_err());
+}
+
+/// Spec 0551 test plan 1: an untyped field 99 holding a field 2 repeated
+/// 20 times, each a `FieldDescriptorProto` with two length-delimited
+/// fields, as an extension unknown to the database is decoded.
+fn untyped_repeated() -> Vec<u8> {
+    let mut field = Vec::new();
+    len_field(1, b"f", &mut field);
+    varint_field(3, 7, &mut field);
+    len_field(10, b"f", &mut field);
+    let mut list = Vec::new();
+    for _ in 0..20 {
+        len_field(2, &field, &mut list);
+    }
+    let mut file = Vec::new();
+    len_field(1, b"a.proto", &mut file);
+    len_field(99, &list, &mut file);
+    file
+}
+
+#[test]
+fn collapsed_under_untyped() {
+    let (pool, graph) = setup();
+    let buf = untyped_repeated();
+    let root = pool
+        .get_message_by_name("google.protobuf.FileDescriptorProto")
+        .expect("root");
+    let (rendered, fqdns) = render(&buf, Some(&root)).expect("render");
+    let all = nodes(&rendered.spans, &fqdns, &buf);
+    let sweep_all = |ns: &[prototools_findings::Node], max_nodes| {
+        sweep(
+            &buf,
+            ns,
+            0,
+            graph.graph(),
+            &ScoringOpts::default(),
+            Budget {
+                max_nodes,
+                ..budget()
+            },
+            None,
+        )
+    };
+    let swept_count = |ns: &[prototools_findings::Node]| ns.iter().filter(|n| n.swept).count();
+
+    // Expanded: field 1, field 99, its 20 elements and their 40 fields.
+    let mut expanded = all.clone();
+    select(&mut expanded, None, 0..=usize::MAX, false).expect("select");
+    assert_eq!(swept_count(&expanded), 62);
+
+    // Collapsed: field 99 stands for the 60 nodes under it.
+    let mut collapsed = all.clone();
+    select(&mut collapsed, None, 0..=usize::MAX, true).expect("select");
+    assert_eq!(swept_count(&collapsed), 2);
+    let found = sweep_all(&collapsed, usize::MAX);
+    let at_99: Vec<_> = found.findings.iter().filter(|f| f.path == "99").collect();
+    assert_eq!(at_99.len(), 1, "{:?}", found.findings);
+    assert_eq!(at_99[0].collapsed, 60);
+    assert_eq!(found.collapsed, 60);
+    assert_eq!(at_99[0].json()["collapsed"], 60);
+    assert!(found
+        .findings
+        .iter()
+        .all(|f| f.path == "99" || f.collapsed == 0));
+    assert!(found.findings.iter().all(|f| !f.path.starts_with("99/")));
+
+    // `field` on it expands one level: its 20 elements, each standing
+    // for its own two fields.
+    let mut one_level = all.clone();
+    select(
+        &mut one_level,
+        Some(&parse_path("99").unwrap()),
+        0..=usize::MAX,
+        true,
+    )
+    .expect("select");
+    let swept: Vec<_> = one_level.iter().filter(|n| n.swept).collect();
+    assert_eq!(swept.len(), 21, "99 and its elements");
+    assert!(swept
+        .iter()
+        .filter(|n| n.path.len() == 2)
+        .all(|n| n.collapsed == 2));
+
+    // A cursor resumes on the same nodes: one node at a time gives what
+    // one sweep gives.
+    let mut resumed = Vec::new();
+    let mut at = 0;
+    loop {
+        let one = sweep(
+            &buf,
+            &collapsed,
+            at,
+            graph.graph(),
+            &ScoringOpts::default(),
+            Budget {
+                max_nodes: 1,
+                ..budget()
+            },
+            None,
+        );
+        resumed.extend(one.findings);
+        match one.resume_at {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    assert_eq!(resumed, found.findings);
 }

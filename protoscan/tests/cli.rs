@@ -487,3 +487,132 @@ fn origins_feed_prototext() {
         assert_eq!(ranged, format!("{range_line}{plain}"));
     }
 }
+
+/// Spec 0551 S10's descriptor, its zstd frame and its brotli stream, from
+/// the reference tools: `protoc --descriptor_set_out=t.desc t.proto` on
+///
+/// ```proto
+/// syntax = "proto3";
+/// package chain;
+/// message Layered { string name = 1; }
+/// ```
+///
+/// (protoc 36.2), the set's one file cut out (its first 2 bytes, tag and
+/// length, dropped) as `t.fdp`; then `zstd -q -19 -c t.fdp` (zstd 1.5.7)
+/// and `brotli -c -q 11 t.fdp` (brotli 1.2.0); each through `od -An -tx1
+/// -v`. Both tools store data this small rather than compress it.
+const CHAIN_FDP_HEX: &str = "
+    0a 07 74 2e 70 72 6f 74 6f 12 05 63 68 61 69 6e
+    22 1d 0a 07 4c 61 79 65 72 65 64 12 12 0a 04 6e
+    61 6d 65 18 01 20 01 28 09 52 04 6e 61 6d 65 62
+    06 70 72 6f 74 6f 33";
+const CHAIN_ZSTD_HEX: &str = "
+    28 b5 2f fd 24 37 b9 01 00 0a 07 74 2e 70 72 6f
+    74 6f 12 05 63 68 61 69 6e 22 1d 0a 07 4c 61 79
+    65 72 65 64 12 12 0a 04 6e 61 6d 65 18 01 20 01
+    28 09 52 04 6e 61 6d 65 62 06 70 72 6f 74 6f 33
+    27 99 fc 2f";
+const CHAIN_BROTLI_HEX: &str = "
+    21 d8 00 04 0a 07 74 2e 70 72 6f 74 6f 12 05 63
+    68 61 69 6e 22 1d 0a 07 4c 61 79 65 72 65 64 12
+    12 0a 04 6e 61 6d 65 18 01 20 01 28 09 52 04 6e
+    61 6d 65 62 06 70 72 6f 74 6f 33 03";
+
+fn unhex(text: &str) -> Vec<u8> {
+    text.split_whitespace()
+        .map(|b| u8::from_str_radix(b, 16).unwrap())
+        .collect()
+}
+
+/// Spec 0551 test plan 8: a zstd frame inside a stored zip member, found
+/// by `--inflate` and read back through the chain; a brotli stream and a
+/// raw Snappy block, which `--inflate` doesn't look for, read back where
+/// an origin names them. Each reads the same descriptor, through
+/// prototext's command line as well.
+#[test]
+fn chained_origins_read_back() {
+    let dir = scratch("chained-origins");
+    let fdp = unhex(CHAIN_FDP_HEX);
+    // The Snappy block written from the format description: the length,
+    // then one literal (a tag of (length - 1) << 2).
+    let mut snappy = vec![fdp.len() as u8, ((fdp.len() - 1) << 2) as u8];
+    snappy.extend(&fdp);
+
+    let mut member = vec![0u8; 8];
+    member.extend(unhex(CHAIN_ZSTD_HEX));
+    let mut data = vec![0u8; 16];
+    data.extend(stored_zip_member("frames.bin", &member));
+    data.extend([0u8; 16]);
+    let brotli_at = data.len();
+    data.extend(unhex(CHAIN_BROTLI_HEX));
+    data.extend([0u8; 16]);
+    let snappy_at = data.len();
+    data.extend(&snappy);
+    data.extend([0u8; 16]);
+    let bin = dir.join("layers.bin");
+    std::fs::write(&bin, &data).unwrap();
+
+    let out = protoscan(&[&bin, Path::new("--inflate"), Path::new("--origin")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let lines = stdout(&out);
+    let in_zstd = lines
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, origin)| origin.contains("!frames.bin!zstd@8!"))
+        .map(|(_, origin)| origin.to_string())
+        .unwrap_or_else(|| panic!("the frame's descriptor: {lines}"));
+    assert!(
+        in_zstd.ends_with(&format!("!0..{}", fdp.len())),
+        "{in_zstd}"
+    );
+    assert!(
+        stderr(&out).contains("zstd 1"),
+        "the closing line counts the frame: {}",
+        stderr(&out)
+    );
+
+    let len = fdp.len();
+    let origins = [
+        in_zstd,
+        format!("brotli@{brotli_at}!0..{len}"),
+        format!("snappy@{snappy_at}!0..{len}"),
+    ];
+    let cut = dir.join("cut.pb");
+    std::fs::write(&cut, &fdp).unwrap();
+    use clap::Parser as _;
+    let decode = |input: &str, output: &Path| {
+        let args = [
+            "prototext",
+            "decode",
+            "--type",
+            "google.protobuf.FileDescriptorProto",
+            input,
+            "-o",
+        ];
+        let cli =
+            prototext::Cli::try_parse_from(args.iter().copied().chain([output.to_str().unwrap()]))
+                .unwrap();
+        prototext::run::run(cli).unwrap();
+        std::fs::read_to_string(output).unwrap()
+    };
+    let plain = decode(cut.to_str().unwrap(), &dir.join("plain.txt"));
+    let body = plain
+        .strip_prefix("#@ prototext: protoc\n")
+        .expect("the header first");
+    assert!(body.contains("package: \"chain\""), "{plain}");
+    for origin in origins {
+        let arg = format!("{}@{origin}", bin.display());
+        let place = prototools_complete::range::split(&arg, Path::exists).unwrap();
+        assert_eq!(
+            prototools_complete::range::read(&place).unwrap(),
+            fdp,
+            "{arg}"
+        );
+        let read = decode(&arg, &dir.join("layer.txt"));
+        assert_eq!(
+            read,
+            format!("#@ prototext: protoc\n# Range: {arg}\n\n{body}"),
+            "{arg}"
+        );
+    }
+}

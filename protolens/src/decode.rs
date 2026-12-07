@@ -151,6 +151,7 @@ impl DescriptorContext {
     pub fn candidate_roots(
         &self,
         candidates: &prototext_graph::score::Candidates,
+        database: &str,
     ) -> Result<Option<Vec<u32>>, String> {
         if candidates.is_unrestricted() {
             return Ok(None);
@@ -160,9 +161,11 @@ impl DescriptorContext {
             .as_ref()
             .ok_or("--candidates needs a scoring graph")?;
         candidates
-            .roots(graph.graph(), |fqdn| {
-                prototext_schema::file_of_type(self.lazy.as_ref(), self.pool(), fqdn)
-            })
+            .roots(
+                graph.graph(),
+                |fqdn| prototext_schema::file_of_type(self.lazy.as_ref(), self.pool(), fqdn),
+                database,
+            )
             .map(Some)
     }
 

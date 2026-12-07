@@ -73,7 +73,8 @@ pub struct Decode {
 pub struct ShowType {
     /// A type's full name, or a short name.
     pub name: String,
-    /// Levels of referenced types to describe too (default 1).
+    /// Levels of referenced types to describe too (default 1): the first
+    /// in full, the others by name and field count.
     pub depth: Option<usize>,
     /// A descriptor set to use instead of the server's (a relative path
     /// is relative to the server's first root).
@@ -130,6 +131,10 @@ pub struct Findings {
     /// List only this kind of finding, `mismatch` or `tie`. Every node
     /// is still scored: this shortens the answer, not the work.
     pub kind: Option<String>,
+    /// Sweep the nodes under a node with no type too; by default they are
+    /// left out and its finding counts them as `collapsed` (`field` on it
+    /// expands it one level).
+    pub expand_unknown: Option<bool>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
     /// A descriptor set to use instead of the server's (a relative path

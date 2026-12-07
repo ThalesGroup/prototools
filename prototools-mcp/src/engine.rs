@@ -72,9 +72,14 @@ impl Database {
         })
     }
 
+    /// Its path, or that it is the built-in types.
+    fn name(&self) -> String {
+        prototext_graph::score::database_name(self.path.as_deref())
+    }
+
     fn describe(&self) -> Value {
         json!({
-            "path": self.path.as_ref().map_or("(built-in well-known types)".to_string(), |p| p.display().to_string()),
+            "path": self.name(),
             "files": self.files,
             "types": self.types,
         })
@@ -470,13 +475,14 @@ impl Engine {
         let mut out = describe_type(db, &full)?;
         let mut references = Vec::new();
         let mut frontier = type_references(&out);
-        for _ in 0..depth {
+        for level in 0..depth {
             let mut next = Vec::new();
             for name in frontier {
                 if seen.insert(name.clone()) {
                     if let Ok(t) = describe_type(db, &name) {
                         next.extend(type_references(&t));
-                        references.push(t);
+                        // Spec 0551 S7: in full at the first level only.
+                        references.push(if level == 0 { t } else { summary(&t) });
                     }
                 }
             }
@@ -544,6 +550,7 @@ impl Engine {
             &a.descriptor_set,
             (a.min_len, a.max_len),
             (&a.candidates, &a.candidate_files),
+            a.expand_unknown,
         ));
         let kind = a
             .kind
@@ -584,6 +591,7 @@ impl Engine {
             &mut nodes,
             under.as_deref(),
             a.min_len.unwrap_or(0)..=a.max_len.unwrap_or(usize::MAX),
+            !a.expand_unknown.unwrap_or(false),
         )
         .map_err(|e| format!("field {}: {e}", a.field.as_deref().unwrap_or_default()))?;
         let graph = db.graph()?;
@@ -619,6 +627,9 @@ impl Engine {
             "swept": swept.swept,
             "findings": findings,
         });
+        if swept.collapsed > 0 {
+            out["collapsed"] = json!(swept.collapsed);
+        }
         if let Some(v) = verdict {
             out["verdict"] = v;
         }
@@ -691,7 +702,7 @@ fn restrict(db: &Database, candidates: &Candidates) -> Result<Option<Restricted>
         return Ok(None);
     }
     db.graph()?;
-    let roots = db.ctx.candidate_roots(candidates)?;
+    let roots = db.ctx.candidate_roots(candidates, &db.name())?;
     Ok(Some(Restricted {
         candidates: candidates.clone(),
         roots,
@@ -896,6 +907,18 @@ fn describe_type(db: &mut Database, name: &str) -> Result<Value, String> {
         }));
     }
     Err(format!("no type named {name}"))
+}
+
+/// A type's description, summarized (spec 0551 S7): its fields or values
+/// counted, not listed.
+fn summary(t: &Value) -> Value {
+    let mut out = json!({"type": t["type"], "kind": t["kind"], "file": t["file"]});
+    for list in ["fields", "values"] {
+        if let Some(a) = t[list].as_array() {
+            out[list] = json!(a.len());
+        }
+    }
+    out
 }
 
 /// The message and enum types a description's fields use.

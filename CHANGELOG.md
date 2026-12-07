@@ -68,6 +68,14 @@ user of `main`:
 
 ### Changed, needing action
 
+- Findings (protolens `findings`, the server's `findings`): the nodes
+  under a node with no type, such as an extension the database doesn't
+  know, are no longer swept (spec 0551 S1-S4). The untyped node's
+  finding counts them as `collapsed: N`, and the result (the summary
+  line, in protolens) gives the total `collapsed`. `field` on that node
+  expands it one level; `expand_unknown` (`--expand-unknown`) sweeps
+  everything, as before. Counts of findings and `swept` change.
+
 - protoscan `--inflate` reads zstd frames too (spec 0548 S10), and its
   closing line counts them: `members read: zip N, gzip N, zstd N, class
   N; skipped: N` (the line of spec 0547 gains `zstd N`). A descriptor in
@@ -116,6 +124,19 @@ user of `main`:
   running a bare `prune` must add `--all`.
 
 ### Added
+
+- `prototext decode --field PATH` and `protolens export --field PATH`
+  (spec 0551 S6): one field by its path of field numbers (`3[2]/1`), as
+  the server's `decode` and `findings` take it. prototext prints what
+  `FILE@START..END --type T` prints for the field's payload and type (no
+  schema for an untyped field); protolens exports the node its
+  positional path names.
+- prototools-mcp `show_type`: beyond the first level, referenced types
+  are listed by name, kind, file and field count, not in full (spec 0551
+  S7). Its description says the extensions listed are those the
+  database knows.
+- The candidates error names the database: `no candidate type matches
+  GLOB in DATABASE` (spec 0551 S9).
 
 - Candidates by name (spec 0548 S1-S4): `--candidates GLOB` (a type's
   full name, `foo.bar.*`) and `--candidate-files GLOB` (its file,

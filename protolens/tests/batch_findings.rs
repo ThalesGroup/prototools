@@ -150,6 +150,18 @@ fn findings_cli() {
     // bytes) and length, 5 bytes into the file.
     assert_eq!(unknown["at"], serde_json::json!([17, 29]));
     assert_eq!(unknown["range"], format!("{path}@22..34"));
+    // Spec 0551 test plan 3: its two fields are collapsed under it, and
+    // --expand-unknown sweeps them.
+    assert_eq!(unknown["collapsed"], 2, "{unknown}");
+    assert_eq!(summary["collapsed"], 2);
+    let expanded = lines(&typed(&ranged, &["--expand-unknown"]));
+    let wide = expanded.last().unwrap();
+    assert_eq!(
+        wide["swept"].as_u64().unwrap(),
+        summary["swept"].as_u64().unwrap() + 2,
+        "{wide}"
+    );
+    assert_eq!(wide["collapsed"], 0);
 
     // The range feeds back: field 99's payload, read alone.
     let back = lines(&run(&[
@@ -191,4 +203,54 @@ fn findings_cli() {
     assert_eq!(only["swept"], summary["swept"]);
     assert!(!kept.is_empty() && kept.iter().all(|f| f["kind"] == "mismatch"));
     assert!(kept.len() < findings.len(), "the tie is dropped");
+}
+
+/// Spec 0551 test plan 5: `export --field` names the node export's
+/// positional path names; with both, or a field not there, an error.
+#[test]
+fn export_field() {
+    let dir = TempDir(
+        std::env::temp_dir().join(format!("protolens-export-field-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&dir.0).expect("mkdir");
+    let db = database(&dir);
+    let blob = fixture(&dir);
+    let ranged = format!("{}@5..34", blob.to_str().expect("UTF-8 path"));
+    let export = |more: &[&str]| {
+        let mut args = vec![
+            "--descriptor-set",
+            &db,
+            "--type",
+            "google.protobuf.FileDescriptorProto",
+            &ranged,
+            "export",
+        ];
+        args.extend_from_slice(more);
+        run(&args)
+    };
+    let ok = |out: Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    // Fields 1, 4 and 99 are the root's 1st, 2nd and 3rd children.
+    for (field, position) in [("4", "/2"), ("99", "/3"), ("4/1", "/2/1")] {
+        assert_eq!(
+            ok(export(&["--field", field])),
+            ok(export(&[position])),
+            "{field}"
+        );
+    }
+    for field in ["4", "99"] {
+        let range = ok(export(&["--field", field, "--format", "range"]));
+        assert!(String::from_utf8(range).unwrap().contains("blob.pb@"));
+    }
+    let both = export(&["/2", "--field", "4"]);
+    assert!(!both.status.success());
+    let missing = export(&["--field", "7"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--field 7: no such field"));
 }

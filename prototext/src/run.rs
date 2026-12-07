@@ -19,6 +19,7 @@ use prototext_core::{
     set_any_loader, set_ext_loader, AnyLoader, CodecError, ExtLoader, ExtLoaderGuard, RenderOpts,
 };
 use prototext_graph::score::{
+    database_name,
     load::{load_graph, LoadedGraph},
     score_all, score_one, score_subset, Candidates, EntryScore, MinScore, ScoringOpts,
 };
@@ -90,12 +91,17 @@ impl DescriptorContext {
 
     /// The candidate roots of the graph (spec 0548 S2), every root when
     /// unrestricted.
-    pub fn candidate_roots(&self, candidates: &Candidates) -> Result<Vec<u32>, String> {
+    /// `database` names it in the error (spec 0551 S9).
+    pub fn candidate_roots(
+        &self,
+        candidates: &Candidates,
+        database: &str,
+    ) -> Result<Vec<u32>, String> {
         let graph = self
             .graph
             .as_ref()
             .ok_or("candidates need a scoring graph")?;
-        candidates.roots(graph.graph(), |fqdn| self.file_of_type(fqdn))
+        candidates.roots(graph.graph(), |fqdn| self.file_of_type(fqdn), database)
     }
 
     /// Load a `DescriptorContext` from an optional descriptor path.
@@ -469,11 +475,14 @@ pub fn write_output(data: &[u8], explicit_output: Option<&Path>) -> Result<(), S
 pub fn candidate_roots(
     desc_ctx: &DescriptorContext,
     candidates: &Candidates,
+    descriptor: Option<&Path>,
 ) -> Result<Option<Vec<u32>>, String> {
     if candidates.is_unrestricted() {
         return Ok(None);
     }
-    desc_ctx.candidate_roots(candidates).map(Some)
+    desc_ctx
+        .candidate_roots(candidates, &database_name(descriptor))
+        .map(Some)
 }
 
 // ── Schema listing helpers ────────────────────────────────────────────────────
@@ -598,6 +607,7 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
             min_score,
             strict,
             candidates,
+            field,
             paths,
         } => {
             let annotations = !no_annotations;
@@ -620,9 +630,33 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
                 return Err(no_graph("decode auto-inference", cli.descriptor.as_deref()));
             }
             let roots = if auto_infer {
-                candidate_roots(&desc_ctx, &candidates)?
+                candidate_roots(&desc_ctx, &candidates, cli.descriptor.as_deref())?
             } else {
                 None
+            };
+            // Spec 0551 S6: the field becomes the input, as its own type.
+            let (paths, r#type, raw) = match &field {
+                None => (paths, r#type, raw),
+                Some(field) => {
+                    if output_root.is_some() {
+                        return Err("--field: one input, written to stdout or --output".into());
+                    }
+                    let focus = focus_field(
+                        &mut desc_ctx,
+                        field,
+                        &FieldOf {
+                            type_name: r#type.as_deref(),
+                            raw,
+                            paths: &paths,
+                            input_root: &cli.input_root,
+                            scoring_opts: &scoring_opts,
+                            min_score,
+                            roots: roots.as_deref(),
+                        },
+                    )?;
+                    let raw = focus.type_name.is_none();
+                    (vec![focus.input], focus.type_name, raw)
+                }
             };
 
             run_decode(
@@ -680,7 +714,7 @@ pub fn run(mut cli: Cli) -> Result<(), String> {
                 return Err(no_graph("list-schemas", cli.descriptor.as_deref()));
             }
             let candidates = candidates.patterns();
-            let roots = candidate_roots(&desc_ctx, &candidates)?;
+            let roots = candidate_roots(&desc_ctx, &candidates, cli.descriptor.as_deref())?;
             let graph = desc_ctx.graph.as_ref().expect("checked above");
             let scoring_opts = ScoringOpts {
                 expand_any: !no_expand_any,
@@ -894,6 +928,139 @@ pub fn install_loaders(desc_ctx: &mut DescriptorContext) -> ExtLoaderGuard {
             .and_then(|ed| ed.get_extension(number))
     });
     set_ext_loader(ext_loader)
+}
+
+// ── decode --field (spec 0551 S6) ─────────────────────────────────────────────
+
+/// Where `decode --field` looks for its field.
+struct FieldOf<'a> {
+    type_name: Option<&'a str>,
+    raw: bool,
+    paths: &'a [String],
+    input_root: &'a Option<PathBuf>,
+    scoring_opts: &'a ScoringOpts,
+    min_score: MinScore,
+    roots: Option<&'a [u32]>,
+}
+
+/// A field, as an input of its own.
+struct Focus {
+    /// `FILE@START..END`: the field's payload.
+    input: String,
+    /// The field's message type; `None` for a field with no type, decoded
+    /// without a schema.
+    type_name: Option<String>,
+}
+
+/// The field `field` names in the one input of `of`, decoded as `of`
+/// says (a type, `--raw`, or the type inferred), as an input of its own.
+fn focus_field(
+    desc_ctx: &mut DescriptorContext,
+    field: &str,
+    of: &FieldOf<'_>,
+) -> Result<Focus, String> {
+    use prototext_core::serialize::render_text::paths::{
+        find_field, parse_path, payload_range, tree,
+    };
+    use prototext_core::serialize::render_text::{
+        decode_and_render_indexed, DecodeRenderOpts, FqdnTable, NodeKind,
+    };
+
+    let base = of
+        .input_root
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let files = match of.paths {
+        [] => return Err("--field needs an input file, not stdin".into()),
+        paths => expand_all_paths(paths, &base)?,
+    };
+    let [f] = files.as_slice() else {
+        return Err(format!("--field needs one input file, not {}", files.len()));
+    };
+    let data = f
+        .read()
+        .map_err(|e| format!("reading '{}': {}", f.label(), e))?;
+    if is_prototext_text(&data) {
+        return Err(format!(
+            "{}: --field needs a binary input: its offsets are the file's",
+            f.label()
+        ));
+    }
+    let root_name = match (of.raw, of.type_name) {
+        (true, _) => None,
+        (false, Some(t)) => Some(t.trim_start_matches('.').to_string()),
+        (false, None) => {
+            let graph = desc_ctx.graph.as_ref().expect("checked by the caller");
+            match infer_type(&data, graph, of.scoring_opts, of.min_score, of.roots)? {
+                InferOutcome::Unique(inferred) => {
+                    Some(inferred.fqdn.trim_start_matches('.').to_string())
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: --field: its type is not clear; give --type",
+                        f.label()
+                    ))
+                }
+            }
+        }
+    };
+    let root = match &root_name {
+        Some(name) => {
+            if let Some(lazy) = &mut desc_ctx.lazy {
+                lazy.get_message(name)
+                    .map_err(|e| format!("loading type '{name}': {e}"))?;
+            }
+            Some(resolve_root_desc(desc_ctx, name)?)
+        }
+        None => None,
+    };
+    let mut fqdns = FqdnTable::new();
+    let rendered = {
+        let _ext_guard = install_loaders(desc_ctx);
+        let r = decode_and_render_indexed(
+            &data,
+            root.as_ref(),
+            &mut fqdns,
+            DecodeRenderOpts {
+                annotations: false,
+                expand_any: false,
+                expand_message_set: false,
+                ..DecodeRenderOpts::default()
+            },
+        );
+        clear_any_loader();
+        r.map_err(|e| format!("{}: {e}", f.label()))?
+    };
+    let spans = &rendered.spans;
+    let top = tree(spans);
+    let (node, _) = find_field(&top, spans, &parse_path(field)?)
+        .map_err(|e| format!("--field {field}: {e}"))?;
+    let span = &spans[node.span];
+    if span.kind != NodeKind::Message {
+        return Err(format!(
+            "--field {field}: not a message but {}",
+            match span.kind {
+                NodeKind::Varint => "a varint",
+                NodeKind::Fixed32 => "a 32-bit value",
+                NodeKind::Fixed64 => "a 64-bit value",
+                NodeKind::String => "a string",
+                _ => "bytes",
+            }
+        ));
+    }
+    let raw = span.raw_range.start as usize..span.raw_range.end as usize;
+    let payload = payload_range(&data, raw);
+    let place = f
+        .range
+        .clone()
+        .unwrap_or_else(|| prototools_complete::range::RangedPath::file(f.abs.clone(), None))
+        .sub(payload.start as u64, payload.end as u64);
+    Ok(Focus {
+        input: place.to_string(),
+        type_name: fqdns
+            .get(span.type_fqdn)
+            .map(|t| t.trim_start_matches('.').to_string()),
+    })
 }
 
 // ── decode handler ────────────────────────────────────────────────────────────

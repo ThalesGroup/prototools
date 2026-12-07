@@ -446,7 +446,11 @@ fn candidates_by_name() {
 
     let (code, _, err) = on_stdin(&["list-schemas", "--candidates", "no.such.*"], blob);
     assert_eq!(code, Some(1), "{err}");
-    assert!(err.contains("no candidate type matches no.such.*"), "{err}");
+    // Spec 0551 S9: the error names the database.
+    assert!(
+        err.contains("no candidate type matches no.such.* in (built-in well-known types)"),
+        "{err}"
+    );
 }
 
 /// Test plan 2: a blob tying among types decodes clearly once the others
@@ -728,4 +732,87 @@ fn list_schemas_a_range() {
     let out = run_in(&dir, &["decode", "--raw", "-O", "out", "b.bin@4..11"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(dir.join("out/b.bin@4..11").is_file());
+}
+
+// ── Spec 0551 S6: decode --field ──────────────────────────────────────────────
+
+/// A `FileDescriptorProto` after 3 junk bytes: `name`, a `message_type`
+/// `M` with a field `f`, and field 99, undeclared, holding a message.
+fn file_with_fields(dir: &Path) -> (PathBuf, Vec<u8>) {
+    fn len(number: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![number << 3 | 2, payload.len() as u8];
+        out.extend_from_slice(payload);
+        out
+    }
+    let field = [len(1, b"f"), vec![3 << 3, 7]].concat();
+    let message = [len(1, b"M"), len(2, &field)].concat();
+    let unknown = [vec![0xd8, 0x01, 0x05], len(2, b"x")].concat();
+    let mut file = b"JNK".to_vec();
+    file.extend(len(1, b"a.proto"));
+    file.extend(len(4, &message));
+    file.extend([0x9a, 0x06, unknown.len() as u8]);
+    file.extend(&unknown);
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("file.pb");
+    std::fs::write(&path, &file).unwrap();
+    (path, file)
+}
+
+/// Test plan 4: `--field` prints what the field's payload as its type
+/// prints; an untyped field decodes without a schema; a scalar is refused.
+#[test]
+fn decode_field() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e-decode-field");
+    let (path, file) = file_with_fields(&dir);
+    let end = file.len();
+    let input = format!("{}@3..{end}", path.display());
+    let file_type = "google.protobuf.FileDescriptorProto";
+    let decode = |args: &[&str]| {
+        let out = run_in(&dir, &[&["decode"], args].concat());
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    // message_type: bytes 3 + 9 (name) + 2 (its tag and length) on.
+    let start = 3 + 9 + 2;
+    let message_end = start + 10;
+    assert_eq!(
+        decode(&["--type", file_type, "--field", "4", &input]),
+        decode(&[
+            "--type",
+            "google.protobuf.DescriptorProto",
+            &format!("{}@{start}..{message_end}", path.display()),
+        ])
+    );
+    // One level down: field 2 of the message type.
+    assert_eq!(
+        decode(&["--type", file_type, "--field", "4/2", &input]),
+        decode(&[
+            "--type",
+            "google.protobuf.FieldDescriptorProto",
+            &format!("{}@{}..{message_end}", path.display(), start + 5),
+        ])
+    );
+    // Field 99 has no type: no schema.
+    let unknown_start = message_end + 3;
+    assert_eq!(
+        decode(&["--type", file_type, "--field", "99", &input]),
+        decode(&[
+            "--raw",
+            &format!("{}@{unknown_start}..{end}", path.display()),
+        ])
+    );
+
+    let refused = |args: &[&str], why: &str| {
+        let out = run_in(&dir, &[&["decode"], args].concat());
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+        assert!(text(&out.stderr).contains(why), "{}", text(&out.stderr));
+    };
+    refused(
+        &["--type", file_type, "--field", "1", &input],
+        "--field 1: not a message but a string",
+    );
+    refused(
+        &["--type", file_type, "--field", "7", &input],
+        "--field 7: no field 7[0] here",
+    );
 }

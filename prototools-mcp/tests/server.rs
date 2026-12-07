@@ -452,6 +452,28 @@ fn show_type_short_name() {
     );
 }
 
+/// Spec 0551 test plan 6: beyond the first level, referenced types are
+/// summarized: counted, not listed.
+#[test]
+fn show_type_summarizes_beyond_the_first_level() {
+    let dir = Dir::new("show-depth");
+    let mut c = Client::start(&dir, &[]);
+    let deep = c.ok(
+        "show_type",
+        json!({"name": "google.protobuf.FileDescriptorProto", "depth": 2}),
+    );
+    let refs = deep["references"].as_array().unwrap();
+    let find = |name: &str| refs.iter().find(|r| r["type"] == name).cloned();
+    // DescriptorProto is used by FileDescriptorProto: in full.
+    let first = find("google.protobuf.DescriptorProto").expect("first level");
+    assert!(first["fields"].is_array(), "{first}");
+    // ExtensionRange is used by DescriptorProto only: summarized.
+    let second = find("google.protobuf.DescriptorProto.ExtensionRange").expect("second level");
+    assert_eq!(second["fields"], 3, "start, end, options: {second}");
+    assert_eq!(second["kind"], "message");
+    assert!(second.get("nested").is_none(), "{second}");
+}
+
 #[test]
 fn roots_and_limits() {
     let dir = Dir::new("roots");
@@ -694,6 +716,41 @@ fn findings_by_size_and_kind() {
     assert!(e.contains("mismatch or tie"), "{e}");
 }
 
+/// Spec 0551 test plan 2: the nodes under untyped field 99 are collapsed
+/// by default, expanded one level by `field`, and all by `expand_unknown`.
+#[test]
+fn findings_collapse_and_expand() {
+    let dir = Dir::new("findings-collapse");
+    let mut c = Client::start(&dir, &[]);
+    let args =
+        json!({"blob": {"path": dir.file_range()}, "type": "google.protobuf.FileDescriptorProto"});
+    let collapsed = c.ok("findings", args.clone());
+    let at_99: Vec<&Value> = collapsed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["path"] == "99")
+        .collect();
+    assert_eq!(at_99.len(), 1, "{collapsed}");
+    assert_eq!(at_99[0]["collapsed"], 2, "its fields 1 and 10: {collapsed}");
+    assert_eq!(collapsed["collapsed"], 2, "{collapsed}");
+
+    let mut expand = args.clone();
+    expand["expand_unknown"] = json!(true);
+    let expanded = c.ok("findings", expand);
+    assert_eq!(
+        expanded["swept"].as_u64().unwrap(),
+        collapsed["swept"].as_u64().unwrap() + 2,
+        "{expanded}"
+    );
+    assert!(expanded.get("collapsed").is_none(), "{expanded}");
+
+    let mut under = args.clone();
+    under["field"] = json!("99");
+    let one_level = c.ok("findings", under);
+    assert_eq!(one_level["swept"], 3, "99 and its two fields: {one_level}");
+}
+
 /// Spec 0547 test plan 6: many addresses, the file read once, a failing
 /// entry reported in its place.
 #[test]
@@ -786,8 +843,13 @@ fn server_candidates() {
             json!({"blob": blob, "candidates": ["no.such.*"]}),
         )
         .expect_err("matches nothing");
+    // Spec 0551 S9: the error names the database.
+    let db = dir.0.join("db.desc");
     assert!(
-        none.contains("no candidate type matches no.such.*"),
+        none.contains(&format!(
+            "no candidate type matches no.such.* in {}",
+            db.display()
+        )),
         "{none}"
     );
 

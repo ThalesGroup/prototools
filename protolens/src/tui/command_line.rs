@@ -1094,6 +1094,20 @@ impl App {
         Some(cur)
     }
 
+    /// A path in field numbers (spec 0551 S6), parsed (`3[2]/1` as
+    /// `[(3, 2), (1, 0)]`), to a tree index: at each level, that
+    /// occurrence of that field among the node's children. `None` when a
+    /// step has no such field.
+    pub(crate) fn resolve_field_path(&self, path: &[(u32, u32)]) -> Option<usize> {
+        let mut cur = self.first_node;
+        for &(number, occurrence) in path {
+            cur = self
+                .children_with_field(cur, u64::from(number))
+                .nth(occurrence as usize)?;
+        }
+        Some(cur)
+    }
+
     /// Whether `origin` resolves against the currently-loaded tree/
     /// descriptor pool (spec 0117 §4 restore-time validation): `Path`
     /// needs the path to resolve to a node; `PathField` additionally
