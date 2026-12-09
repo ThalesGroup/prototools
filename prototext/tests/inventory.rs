@@ -10,3 +10,9 @@ fn inventory() {
         .join("../docs/manual/inventory/prototext.md");
     prototools_complete::inventory::check(prototext::command(), &path);
 }
+
+/// The help keeps spec 0553 C6.
+#[test]
+fn help_lint() {
+    prototools_complete::inventory::assert_lint_clean(prototext::command());
+}

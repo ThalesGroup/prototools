@@ -184,11 +184,12 @@ impl Client {
     fn start_in(dir: &Dir, extra: &[&str], cwd: &Path) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_prototools-mcp"))
             .current_dir(cwd)
-            .arg("--descriptor-set")
+            .arg("--db")
             .arg(dir.0.join("db.desc"))
             .arg("--root")
             .arg(&dir.0)
             .args(extra)
+            .env_remove("PROTOTOOLS_DB")
             .env_remove("PROTOTEXT_DESCRIPTOR_SET")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -427,7 +428,7 @@ fn decode_payload_feeds_back() {
 fn show_type_short_name() {
     let dir = Dir::new("show");
     let mut c = Client::start(&dir, &[]);
-    let one = c.ok("show_type", json!({"name": "FieldDescriptorProto"}));
+    let one = c.ok("show_type", json!({"type": "FieldDescriptorProto"}));
     assert_eq!(one["type"], "google.protobuf.FieldDescriptorProto");
     let referenced: Vec<&str> = one["references"]
         .as_array()
@@ -440,10 +441,13 @@ fn show_type_short_name() {
         "{referenced:?}"
     );
 
-    let several = c.ok("show_type", json!({"name": "Type"}));
+    let several = c.ok("show_type", json!({"type": "Type"}));
     assert!(several["count"].as_u64().unwrap() >= 2, "{several}");
 
-    let ext = c.ok("show_type", json!({"name": "google.protobuf.FieldOptions", "depth": 0, "descriptor_set": dir.path("ext.desc")}));
+    let ext = c.ok(
+        "show_type",
+        json!({"type": "google.protobuf.FieldOptions", "depth": 0, "db": dir.path("ext.desc")}),
+    );
     let exts = ext["extensions"].as_array().unwrap();
     assert!(
         exts.iter()
@@ -460,7 +464,7 @@ fn show_type_summarizes_beyond_the_first_level() {
     let mut c = Client::start(&dir, &[]);
     let deep = c.ok(
         "show_type",
-        json!({"name": "google.protobuf.FileDescriptorProto", "depth": 2}),
+        json!({"type": "google.protobuf.FileDescriptorProto", "depth": 2}),
     );
     let refs = deep["references"].as_array().unwrap();
     let find = |name: &str| refs.iter().find(|r| r["type"] == name).cloned();
@@ -507,7 +511,7 @@ fn roots_and_limits() {
 
     let cut = c.ok(
         "show_type",
-        json!({"name": "FieldDescriptorProto", "depth": 0}),
+        json!({"type": "FieldDescriptorProto", "depth": 0}),
     );
     assert!(cut["fields_omitted"].as_u64().unwrap() > 0, "{cut}");
     assert!(cut.to_string().len() <= 700);
@@ -523,7 +527,7 @@ fn database_named() {
         ("guess_type", json!({"blob": blob})),
         ("decode", json!({"blob": blob})),
         ("findings", json!({"blob": blob})),
-        ("show_type", json!({"name": "Label"})),
+        ("show_type", json!({"type": "Label"})),
     ] {
         let r = c.ok(tool, args);
         assert_eq!(
@@ -535,7 +539,7 @@ fn database_named() {
     }
     let other = c.ok(
         "show_type",
-        json!({"name": "Label", "descriptor_set": dir.path("ext.desc")}),
+        json!({"type": "Label", "db": dir.path("ext.desc")}),
     );
     assert_eq!(
         other["database"]["path"],
@@ -638,7 +642,7 @@ fn relative_paths_are_from_the_root() {
     let len = file_proto(false).len();
     let guessed = c.ok(
         "guess_type",
-        json!({"blob": {"path": format!("blob.pb@5..{}", 5 + len)}, "descriptor_set": "db.desc"}),
+        json!({"blob": {"path": format!("blob.pb@5..{}", 5 + len)}, "db": "db.desc"}),
     );
     assert_eq!(guessed["blob"]["len"], len, "{guessed}");
     assert_eq!(
@@ -1050,4 +1054,31 @@ fn schema_type(s: &Value) -> String {
         Value::Null => String::from("any"),
         t => one(t),
     }
+}
+
+/// Spec 0553 C8: the former names, `descriptor_set` and `show_type`'s
+/// `name`, are still accepted, and absent from the schemas; a former name
+/// given with its new one is refused.
+#[test]
+fn former_parameter_names() {
+    let dir = Dir::new("former");
+    let mut c = Client::start(&dir, &[]);
+    let list = c.request("tools/list", json!({}));
+    let schemas = list["result"]["tools"].to_string();
+    assert!(!schemas.contains("descriptor_set"), "{schemas}");
+    let old = c.ok(
+        "show_type",
+        json!({"name": "Label", "descriptor_set": dir.path("ext.desc")}),
+    );
+    let new = c.ok(
+        "show_type",
+        json!({"type": "Label", "db": dir.path("ext.desc")}),
+    );
+    assert_eq!(old, new);
+    let both = c.request(
+        "tools/call",
+        json!({"name": "show_type", "arguments": {"type": "Label", "name": "Label"}}),
+    );
+    let refused = both.get("error").is_some() || both["result"]["isError"] == true;
+    assert!(refused, "{both}");
 }

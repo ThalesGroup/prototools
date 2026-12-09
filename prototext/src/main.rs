@@ -3,7 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-use clap::{CommandFactory, Parser};
+use clap::CommandFactory;
 use clap_complete::CompleteEnv;
 
 use prototext::Cli;
@@ -24,7 +24,7 @@ fn main() {
         .shells(prototools_complete::shells())
         .complete();
 
-    let cli = Cli::parse();
+    let cli = prototext::parse();
 
     if let Err(e) = prototext::run::run(cli) {
         eprintln!("error: {}", e);

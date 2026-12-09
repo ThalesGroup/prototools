@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # 0553 — one convention for the command lines and the server
 
-Status: draft (approved by the user 2026-12-09; step 3 implements it)
+Status: implemented
+Implemented in: 2026-12-09
 App: prototext, protoscan, protoback, protolens, git-seriate,
         git-seriate-fdp, prototools-mcp, prototools-complete
 Refs: docs/specs/0552-inventory-of-the-command-lines-and-the-server.md
@@ -121,11 +122,15 @@ the manual.
   | | `--include NAME`, `--exclude NAME` | protoback's graph roots kept and cut | `-s, --seed`, `-p, --prune` |
   | | `--rng-seed N` | `instantiate`'s random seed | `--seed` |
   | | `--descriptor-proto NAME` | the `descriptor.proto` the input was compiled against | protoback `--descriptor` |
-  | | `--db-out DIR` | a database written inside one directory (decision 4) | `--schema-db-out FILE` (old layout) |
+  | | `--db-out DIR` | a database written inside one directory (decision 4): `DIR/db.desc`, `DIR/hopcroft.rkyv`, `DIR/index.rkyv`, `DIR/proto/` | `--schema-db-out FILE` (old layout) |
   | | `--from FILE` | a list read from a file, `-` for stdin | `extract --files-from` |
   | | `--field PATH` | a field path (`3[2]/1`) | placeholder `FIELD` |
   | | `--lineage NAME` | a lineage | placeholder `LINEAGE` (`score`) |
 
+  - **`--db` takes a file or a directory** (the user, 2026-12-09). A
+    directory is read as `--db-out` writes it: `DIR/db.desc`, with its
+    sidecars beside it in `DIR`. A file keeps the old layout, its
+    sidecars in `<stem>/`.
   - **The environment variable:** `PROTOTOOLS_DB`, with
     `PROTOTEXT_DESCRIPTOR_SET` read as a fallback until 1.0 (the user,
     2026-12-09). Every
@@ -140,8 +145,18 @@ the manual.
   - **`add --builds FILE`** stays as it is. It reads build information,
     not a list of inputs, so it is not `--from`.
   - **`-q` and `-v`.** `-q` is given to every command that writes
-    progress or notes to stderr in a normal run. It hides those, but
-    never warnings, errors or deprecation lines. `-v` is given only
+    progress or notes to stderr in a normal run. It hides progress,
+    notes and warnings, but never errors or deprecation lines (the
+    user, 2026-12-09).
+    - This is what `-q` already does in prototext, protoback and
+      `protoback instantiate` (checked by running, 2026-12-09), so it
+      changes no behavior.
+    - A warning that matters to a script reaches it through the exit
+      code under a policy (`--strict`, `--fail-on`). protoback also
+      keeps every warning in `--report-out`.
+    - **A warning that a policy turns into the failure** (exit 3) is an
+      error, and is printed under `-q`. Only the warnings that caused
+      the failure are printed, not every warning of the run. `-v` is given only
     where a tool has more to say (git-seriate, git-seriate-fdp). It is
     not added where it would mean nothing.
   - **`-V`, `--version`:** every tool answers both today (checked
@@ -256,6 +271,16 @@ the manual.
     `TOOL: deprecated: OLD: use NEW`. `-q` does not hide it.
   - **Old and new together** (`--db X --descriptor-set Y`) are a usage
     error, 2.
+  - **protoback** reports a deprecated option as its warning W18 today.
+    It now prints C7's line instead, not hidden by `-q`, and records W18
+    in `--report-out` (the user, 2026-12-09).
+    - A spelling this spec deprecates does not count toward `--fail-on
+      W18` before 1.0. So a caller failing on W18 keeps its exit status
+      with an unchanged command line, as C7 promises (the user's rule
+      (a), 2026-12-09).
+    - The options deprecated before this spec count, as they did.
+    - `--fail-on` takes exact codes only, and no default names W18.
+    - The consumer's count found no use of W18 or W5 with `--fail-on`.
   - **The environment variable:** `PROTOTEXT_DESCRIPTOR_SET` is read
     silently when `PROTOTOOLS_DB` is unset, and `--help` says so.
     - A variable is set once and read by every call, so a line on each
@@ -372,7 +397,7 @@ Each B is named in the release notes.
 | F12 | protoback's `-s, --seed` and `-p, --prune` | B | `--include`, `--exclude` |
 | F13 | `instantiate --seed`, a random seed | B | `--rng-seed` |
 | F14 | protoback's `--descriptor`, a `descriptor.proto` name, not a database | B | `--descriptor-proto` |
-| F15 | `--schema-db-out X.desc` writes `X.desc` beside `X/` | A | `--db-out DIR`, everything inside; the old option and layout unchanged (decision 4) |
+| F15 | `--schema-db-out X.desc` writes `X.desc` beside `X/` | A | `--db-out DIR`, everything inside; the old option and layout unchanged (decision 4); `--db DIR` reads it (C2) |
 | F16 | a list from a file: `--from`, `--files-from` | B | `extract --from`; `--files-from` hidden |
 | F17 | about 95 placeholders derived from field names (`INTO`, `SETTLING_DAYS`, ...) | H | chosen placeholders |
 | F18 | `--field` shows `FIELD` twice and `PATH` once; `--lineage` shows `LINEAGE` once and `NAME` twice | H | `PATH`, `NAME` |
@@ -401,6 +426,8 @@ Each B is named in the release notes.
 | F49 | `advise --report FILE` departs from the `--X-out` family | B | `--report-out`; `--report` hidden |
 | F50 | no `-q` in protoscan (members skipped, the members line), protolens (startup progress) or git-seriate (notes) | A | `-q` (C2) |
 | F51 | `-q` would hide deprecation lines if nothing said otherwise | H | C7: it doesn't |
+| F53 | `protoback --fail-on W5` never fails: a missing dependency is counted as W1 and only shown as W5, so only `--fail-on W1` fails on it, against the option's help ("the warnings of CODE, shown as Warning [CODE]"). Found in step 3 | B | a code shown as another counts under both: `--fail-on W5` fails on a missing dependency, exit 3. The "--detailed-warnings" hint is a note, hidden by `-q` (C2) |
+| F52 | `instantiate`'s `-q` says it hides "per-file progress messages", while it hides its warnings too, as protoback's does | H | the help says so. Under `-q`, protoback's warnings are in `--report-out` only, except those `--fail-on` turns into the failure (C2) |
 
 **Help (C6)**
 
@@ -426,7 +453,7 @@ Each B is named in the release notes.
 | F45 | a call past `--deadline` is an error while the engine finishes it | H | said in the description; stopping it is not in scope |
 | F46 | `show_type` with no match is an error where `decode` with no type is a result; one `address_range` range failing is an error where a batched one is a result | H | kept, and documented: a question the tool can't answer (no such type, a bad range asked alone) is an error, and a batch reports per entry |
 
-**Count:** 52 findings: 21 B, 9 A, 22 H.
+**Count:** 54 findings: 22 B, 9 A, 23 H.
 
 **Measured against the consumers** (2026-12-09, their own counts of
 their scripts):
@@ -444,17 +471,20 @@ mostly in agent instructions, updated at the bump.
 second.
 - **They add a deprecation line, and the old usage does the same
   thing** (12): F1, F3 to F7, F9, F12 to F14, F16, F49.
-- **They change what happens** (9):
+- **They change what happens** (10):
   - F21: `-o -` becomes stdout;
   - F23, F24, F25: exit codes;
   - F26: a missing named input fails (a missing import doesn't);
   - F27: `advise` errors become 2;
   - F29: settle's lines move to stderr when an `*-out` is `-`;
   - F31: a stdout error exits 1 where it panicked;
-  - F48: the listing ends at 1.0.
+  - F48: the listing ends at 1.0;
+  - F53: `protoback --fail-on W5` fails on a missing dependency, as its
+    help says (found in step 3; the consumers' counts didn't cover it).
 
 F26b and F28 were B in the first draft, and are now H after review.
-F47 to F51 were added after the first draft, so they are numbered last.
+F47 to F53 were added after the first draft, so they are numbered last.
+F53 was found while implementing, after the user's approval.
 
 ## Open questions
 
@@ -505,3 +535,63 @@ None. The two questions of the first draft were answered by the user on
    3 under `--fail-on W5`. One named file missing among several: the
    others written, exit 1. A file both named and missing: exit 1.
 9. protoscan's `skipped` and members lines keep their form (C5).
+10. `-q` with a policy: `protoback -q --fail-on W5`, on an input with a
+    missing import, exits 3 with the W5 line on stderr; `prototext -q
+    decode --strict`, on an input whose type can't be inferred, exits 3
+    with the inference report on stderr.
+
+## Measured outcome
+
+All 54 findings are applied, in one change. The tests of the eight
+crates touched pass (2,238 before the last fixes, protoback's 423
+after them), and clippy is clean.
+
+**How the test plan is held:**
+- **Test 1:** the nine inventories were regenerated, and their diff is
+  the change to the command lines.
+- **Tests 2 and 4:** `prototools_complete::inventory::lint` runs over
+  every parser, the subcommands included, in each tool's `help_lint`
+  test. It checks:
+  - every visible positional is described;
+  - no help cites a spec or names a former tool;
+  - every placeholder is chosen;
+  - `-h` is at most 40 lines;
+  - every example of a help parses and uses no hidden spelling. This
+    found protoback's examples still on `--seed` and `--prune`.
+- **Test 3:** each tool's own tests hold it, not one smoke test across
+  all commands:
+  - closed stdout (0540);
+  - `-o -` and `-` (prototext, protolens, protoscan);
+  - the changed exit codes (prototext, protoscan, protoback,
+    git-seriate, git-seriate-fdp).
+
+  A single test over every command, checking the table above, is left
+  for the manual's step.
+- **Tests 5 to 10:** one test each, or several (and
+  `new_deprecations_do_not_fail_the_run_before_1_0`, for rule (a)):
+  - `former_spellings_warn` (prototext);
+  - `the_former_spellings_still_work_and_warn` (protoscan);
+  - `former_spellings_keep_their_meaning_on_each_side` and
+    `test_conventions` (protoback);
+  - `the_former_out_still_works` (git-seriate);
+  - `former_parameter_names` (the server);
+  - `out_dir_writes_the_index` and three more (protoscan);
+  - `instantiate_is_a_subcommand_and_dot_slash_a_file`;
+  - `a_missing_import_is_not_a_missing_input`;
+  - `quiet_prints_the_warning_that_failed_the_run`;
+  - `strict_is_three_and_says_why_under_quiet`.
+
+**What -h shows:** `-h` keeps each tool's main options. The others are
+in `--help` only (protoback, protolens). clap prints each option on two
+lines once its help is long, so 40 lines hold about 15 options.
+
+**F19, environment variables:** those that set an option are declared
+to it (`PROTOTOOLS_DB`, `PROTOTEXT_MIN_SCORE`, `PROTOTEXT_PROTO_ROOT`).
+`PROTOBACK_PROFILE_PATH` and `PROTOBACK_PYTHON` set no option, so the
+man page's ENVIRONMENT section names them.
+
+**F53 was found in step 3:** `--fail-on W5` was a dead letter.
+
+**Infrastructure:** `prototools_complete::db` resolves the database
+and its layout, and `prototools_complete::deprecated` prints C7's line.
+No dependency was added, and the lock is unchanged.

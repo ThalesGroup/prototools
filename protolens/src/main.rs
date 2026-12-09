@@ -44,57 +44,66 @@ use crate::blob::Blob;
 #[command(name = "protolens", version, about)]
 struct Cli {
     /// Batch action to perform and exit. If omitted, protolens launches
-    /// the interactive TUI (spec 0123).
+    /// the interactive TUI.
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// FileDescriptorSet for root-type determination and type resolution.
-    /// May be a raw binary FileDescriptorSet or a `#@ prototext`-format
-    /// FileDescriptorSet. Shares its env var with `prototext`/`reproto`
-    /// (spec 0090), so a single `PROTOTEXT_DESCRIPTOR_SET` covers the
-    /// whole toolset.
+    /// The database, for root-type determination and type resolution: a
+    /// FileDescriptorSet (raw binary or `#@ prototext`), or a directory as
+    /// `protoback --db-out` writes it. Else PROTOTOOLS_DB, then
+    /// PROTOTEXT_DESCRIPTOR_SET, as the other tools read it.
     #[arg(
         global = true,
-        long = "descriptor-set",
-        env = complete::DESCRIPTOR_SET_ENV,
+        short = 'd',
+        long = "db",
+        value_name = "FILE",
+        env = prototools_complete::db::ENV,
         add = ArgValueCompleter::new(complete::complete_any_path),
     )]
     descriptor_set: Option<PathBuf>,
 
-    /// Root directory `.proto` source files are resolved against for `v`'s
-    /// jump-to-definition (spec 0144). Shares its env var naming with
-    /// `PROTOTEXT_DESCRIPTOR_SET` (spec 0090); set externally by the
-    /// internal `prototools` package embedding this repo. When neither
-    /// this nor the env var is set, falls back to `<stub>/proto/` next
-    /// to `--descriptor-set` (`<stub>` = descriptor-set path with its
-    /// extension stripped — the same stub `reproto --schema-db-out`
-    /// uses), if that directory exists (spec 0155 G2). Still fully
-    /// optional — `v` reports a message rather than failing at startup
-    /// when no root is found either way.
+    /// Former spelling of --db.
     #[arg(
         global = true,
-        long = "proto-root",
+        long = "descriptor-set",
+        hide = true,
+        value_name = "FILE"
+    )]
+    descriptor_set_old: Option<PathBuf>,
+
+    /// Root directory `.proto` source files are resolved against for `v`'s
+    /// jump-to-definition. When neither this nor its environment variable
+    /// is set, the database's `proto/` directory, if it exists. Optional:
+    /// `v` reports a message rather than failing at startup when no root
+    /// is found.
+    #[arg(hide_short_help = true, global = true,
+        long = "import-root",
         short = 'I',
+        value_name = "DIR",
         env = "PROTOTEXT_PROTO_ROOT",
         add = ArgValueCompleter::new(complete::complete_dir_path),
     )]
     proto_root: Option<PathBuf>,
 
-    /// Root message type. If omitted, inferred automatically from
-    /// --descriptor-set (requires a hopcroft.rkyv scoring graph next to
-    /// it); if inference is unavailable or inconclusive, the blob is
-    /// rendered with no known type.
+    /// Former spelling of --import-root.
+    #[arg(global = true, long = "proto-root", hide = true, value_name = "DIR")]
+    proto_root_old: Option<PathBuf>,
+
+    /// Root message type. If omitted, inferred automatically from --db
+    /// (requires its scoring graph); if inference is unavailable or
+    /// inconclusive, the blob is rendered with no known type.
     #[arg(
         global = true,
         short = 't',
         long = "type",
+        value_name = "NAME",
         conflicts_with = "raw",
         add = ArgValueCompleter::new(complete::complete_type_names),
     )]
     r#type: Option<String>,
 
     /// Skip root-type inference and open the blob with no type at all,
-    /// as raw wire bytes (spec 0168). Inference is the one startup phase
+    /// as raw wire bytes. Inference is the one startup phase
     /// whose cost scales with the size of the schema *database* rather
     /// than the blob, so on a large descriptor set this is the fast way
     /// in; it is also the way to look at a blob whose inferred type is
@@ -104,30 +113,40 @@ struct Cli {
     raw: bool,
 
     /// Infer the root type only among types whose full name matches GLOB
-    /// (`foo.bar.*`; `*` any run of characters, `?` one), repeatable (spec
-    /// 0548). `findings` judges its nodes against them too. The heat cues
+    /// (`foo.bar.*`; `*` any run of characters, `?` one), repeatable.
+    /// `findings` judges its nodes against them too. The heat cues
     /// keep every type.
     #[arg(global = true, long = "candidates", value_name = "GLOB")]
     candidates: Vec<String>,
 
     /// Likewise, types defined in a file matching GLOB (`foo/*.proto`),
     /// repeatable; with --candidates, a type matching either is one.
-    #[arg(global = true, long = "candidate-files", value_name = "GLOB")]
+    #[arg(
+        hide_short_help = true,
+        global = true,
+        long = "candidate-files",
+        value_name = "GLOB"
+    )]
     candidate_files: Vec<String>,
 
     /// Number of spaces per nesting level in the rendered text.
-    #[arg(global = true, long = "indent", default_value_t = 2)]
+    #[arg(
+        hide_short_help = true,
+        global = true,
+        long = "indent",
+        value_name = "N",
+        default_value_t = 2
+    )]
     indent: usize,
 
     /// The lowest score an inferred root type may have and still be used
-    /// (spec 0389): an integer, negative allowed, or `any` for no floor.
+    ///: an integer, negative allowed, or `any` for no floor.
     /// Below it, the blob opens with no type, as on a tie; the override
     /// pane still lists every candidate. A score is matches minus weighted
     /// penalties, so a negative one means the type contradicts the bytes
     /// more than it explains them. Ignored with --type and --raw. Shares
     /// its env var with `prototext`.
-    #[arg(
-        global = true,
+    #[arg(hide_short_help = true, global = true,
         long = "min-score",
         value_name = "N",
         default_value = "0",
@@ -137,7 +156,7 @@ struct Cli {
     )]
     min_score: MinScore,
 
-    /// CPU budget for root-type inference (spec 0217). Inference is the
+    /// CPU budget for root-type inference. Inference is the
     /// one startup phase whose cost scales with the size of the schema
     /// database rather than the blob, and it divides cleanly: the
     /// candidate types are partitioned and swept in parallel.
@@ -146,60 +165,71 @@ struct Cli {
     /// clamped to the number of CPUs actually available to the process
     /// (which respects a cgroup quota and an affinity mask), and while
     /// the TUI is running one thread of it is left to the main loop.
-    /// Defaults to every available CPU; `1` restores the single-threaded
-    /// sweep.
-    #[arg(
-        global = true,
+    /// Defaults to every available CPU ("auto"); `1` restores the
+    /// single-threaded sweep.
+    #[arg(hide_short_help = true, global = true,
         long = "jobs",
         short = 'j',
-        default_value_t = sweep::available_cpus() as u64,
+        value_name = "N",
         value_parser = clap::value_parser!(u64).range(1..),
     )]
-    jobs: u64,
+    jobs: Option<u64>,
 
-    /// Syntax-highlighting color palette (spec 0116 §9). `system` probes
+    /// Say less on stderr: no startup progress, notes or warnings. Errors
+    /// and deprecation lines are always printed.
+    #[arg(global = true, short = 'q', long = "quiet")]
+    quiet: bool,
+
+    /// Syntax-highlighting color palette. `system` probes
     /// the terminal's actual background once at startup and resolves to
     /// `dark` or `light`.
-    #[arg(global = true, long = "theme", value_enum, default_value = "system")]
+    #[arg(
+        hide_short_help = true,
+        global = true,
+        long = "theme",
+        value_enum,
+        default_value = "system"
+    )]
     theme: theme::ThemeKind,
 
     /// Maximum number of interior bytes of a live-preview override
-    /// candidate handed to the renderer (spec 0174) — guards against a
+    /// candidate handed to the renderer — guards against a
     /// structurally mismatched candidate type making the
     /// recursive-descent decoder mis-parse arbitrary bytes into a
     /// pathologically large synthetic tree while the user is just
     /// browsing candidates. A truncated preview ends with a `...` line.
     /// A *confirmed* override is always rendered completely, regardless
     /// of this value.
-    #[arg(
-        global = true,
+    #[arg(hide_short_help = true, global = true,
         long = "override-preview-byte-budget",
+        value_name = "BYTES",
         default_value_t = tui::App::OVERRIDE_PREVIEW_BYTE_BUDGET_DEFAULT,
     )]
     override_preview_byte_budget: usize,
 
-    /// Previously-saved override collection (spec 0117 §4 YAML, the same
+    /// Previously-saved override collection (YAML, the same
     /// file `:save-overrides` writes) to apply when the TUI opens. A
-    /// target-hash mismatch is a warning (to stderr), not a hard error
-    /// (spec 0354 S3). A missing file or malformed YAML is a hard error.
+    /// target-hash mismatch is a warning (to stderr), not a hard error.
+    /// A missing file or malformed YAML is a hard error.
     ///
     /// Only applicable to the interactive TUI (no subcommand). For batch
     /// override loading, see `export --load-overrides`.
     #[arg(
         long = "load-overrides",
+        value_name = "FILE",
         add = ArgValueCompleter::new(complete::complete_any_path),
     )]
     load_overrides: Option<PathBuf>,
 
-    /// Take the blob for wire bytes without looking (spec 0216 S29).
+    /// Take the blob for wire bytes without looking.
     ///
     /// A file whose first 13 bytes are `#@ prototext:` is normally
     /// decoded from the textual form instead. This says not to, for the
     /// rare binary blob that happens to begin with those bytes.
-    #[arg(global = true, long = "assume-binary")]
+    #[arg(hide_short_help = true, global = true, long = "assume-binary")]
     assume_binary: bool,
 
-    /// Read the blob into memory instead of mapping it (spec 0216 S29).
+    /// Read the blob into memory instead of mapping it.
     ///
     /// A large binary blob is mapped, which keeps its pages evictable
     /// rather than making them the process's own. The cost is that the
@@ -211,53 +241,71 @@ struct Cli {
     /// Mapping is declined by itself for a small blob and for anything
     /// that is not a regular file, so this is only needed for the case
     /// the size test cannot see.
-    #[arg(global = true, long = "eager-read")]
+    #[arg(hide_short_help = true, global = true, long = "eager-read")]
     eager_read: bool,
 
-    /// Guided walk through the blob to load (spec 0271). A missing or
+    /// Guided walk through the blob to load. A missing or
     /// malformed file is a hard error.
     ///
     /// With no `--script`, the blob path with its extension replaced by
     /// `.script` is loaded if it exists.
-    #[arg(
-        global = true,
+    #[arg(hide_short_help = true, global = true,
         long = "script",
+        value_name = "FILE",
         add = ArgValueCompleter::new(complete::complete_any_path),
     )]
     script: Option<PathBuf>,
 
-    /// Do not look for a script beside the blob (spec 0271 S1).
-    #[arg(global = true, long = "no-script", conflicts_with = "script")]
+    /// Do not look for a script beside the blob.
+    #[arg(
+        hide_short_help = true,
+        global = true,
+        long = "no-script",
+        conflicts_with = "script"
+    )]
     no_script: bool,
 
     /// Do not charge records whose packing contradicts the schema's
-    /// declaration (spec 0371). By default such a record scores net zero,
+    /// declaration. By default such a record scores net zero,
     /// which is right when blobs and schemas come from the same build; turn
     /// it off for a corpus whose writers ignore the declaration.
-    #[arg(global = true, long = "no-packing-penalty")]
+    #[arg(hide_short_help = true, global = true, long = "no-packing-penalty")]
     no_packing_penalty: bool,
 
     /// Rows for the script pane, overriding its computed height: the
-    /// script's tallest step, at most a third of the terminal (spec 0400
-    /// S1).
-    #[arg(global = true, long = "script-height", value_parser = clap::value_parser!(u16).range(1..))]
+    /// script's tallest step, at most a third of the terminal.
+    #[arg(hide_short_help = true, global = true, long = "script-height", value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
     script_height: Option<u16>,
 
-    /// Binary protobuf to decode, or a file's byte range,
+    /// Binary protobuf to open in the interface, or a file's byte range,
     /// BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x),
     /// or any origin protoscan --origin prints, inside a member:
-    /// BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class).
-    #[arg(add = ArgValueCompleter::new(complete::complete_any_path))]
+    /// BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class). A
+    /// subcommand takes its BLOB after its name.
+    #[arg(value_name = "BLOB", add = ArgValueCompleter::new(complete::complete_any_path))]
+    blob_arg: Option<PathBuf>,
+
+    /// The blob, the interface's or the subcommand's, once parsed.
+    #[arg(skip)]
     blob: PathBuf,
 }
 
-/// Batch (non-interactive) subcommands (spec 0123).
+/// The subcommands' names, for the shim reading the old order (spec 0553
+/// C1, F1).
+const SUBCOMMANDS: &[&str] = &["export", "script", "findings", "quit"];
+
+/// Batch (non-interactive) subcommands.
 #[derive(clap::Subcommand)]
 enum Command {
     /// Export one node's rendering (or, for the two descriptor formats,
     /// its synthetic schema) and exit, without entering the interactive
     /// TUI.
     Export {
+        /// The blob, as the interface takes it: a file, BLOB@START..END, an
+        /// origin, or `-` for standard input.
+        #[arg(value_name = "BLOB", add = ArgValueCompleter::new(complete::complete_any_path))]
+        blob: PathBuf,
+
         /// Field path of the node to export, in positional-path
         /// notation (`/` = document root; `/1/2` = root's 1st child's
         /// 2nd child — same notation the TUI's status line displays per
@@ -267,30 +315,30 @@ enum Command {
 
         /// The node to export as a path of field numbers instead (`3[2]/1`;
         /// `3` is `3[0]`), as the server's decode and findings take it.
-        #[arg(long = "field", value_name = "FIELD", conflicts_with = "path")]
+        #[arg(long = "field", value_name = "PATH", conflicts_with = "path")]
         field: Option<String>,
 
-        /// Previously-saved override collection (spec 0117 §4 YAML, the
+        /// Previously-saved override collection (YAML, the
         /// same file `:save-overrides` writes) to apply before
         /// exporting. A target-hash mismatch is a warning (to stderr),
-        /// not a hard error — same policy as `:restore-overrides`
-        /// (spec 0354 S3). A missing file or malformed YAML, unlike the
+        /// not a hard error — same policy as `:restore-overrides`.
+        /// A missing file or malformed YAML, unlike the
         /// TUI, is a hard error. Required when `--format` is
-        /// `descriptor-binary`/`descriptor-prototext` (spec 0156 G9).
-        #[arg(long = "load-overrides")]
+        /// `descriptor-binary`/`descriptor-prototext`.
+        #[arg(long = "load-overrides", value_name = "FILE")]
         load_overrides: Option<PathBuf>,
 
         /// Output format. Defaults to `prototext`.
         #[arg(long = "format", value_enum)]
         format: Option<ExtractFormatArg>,
 
-        /// Write to this file instead of stdout.
-        #[arg(short = 'o', long = "output")]
+        /// Write to FILE instead of stdout; `-` is stdout.
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
         output: Option<PathBuf>,
     },
 
     /// Run every startup phase and exit, without entering the
-    /// interactive TUI (spec 0198) — the startup-time benchmark target.
+    /// interactive TUI — the startup-time benchmark target.
     ///
     /// Takes no options of its own: it is the root command's own
     /// arguments, run for their cost. Everything before the subcommand
@@ -298,22 +346,34 @@ enum Command {
     /// `App::new` — already runs for every mode, so this variant stays
     /// a faithful measurement without listing the phases it covers.
     ///
-    /// Named `quit` to match the TUI's own `:quit` (spec 0236 S21).
-    Quit,
+    /// Named `quit` to match the TUI's own `:quit`. A
+    /// benchmark target: hidden from the help (spec 0553 F42).
+    #[command(hide = true)]
+    Quit {
+        /// The blob, as the interface takes it: a file, BLOB@START..END, an
+        /// origin, or `-` for standard input.
+        #[arg(value_name = "BLOB", add = ArgValueCompleter::new(complete::complete_any_path))]
+        blob: PathBuf,
+    },
 
     /// Apply every step of the loaded script and write what each one
-    /// produced, without entering the interactive TUI (spec 0271 S14).
+    /// produced, without entering the interactive TUI.
     ///
     /// Which script is loaded is the root command's `--script` (or the
     /// one found beside the blob), so this subcommand has no script
     /// argument of its own.
     Script {
-        /// Write to this file instead of stdout.
-        #[arg(short = 'o', long = "output")]
+        /// The blob, as the interface takes it: a file, BLOB@START..END, an
+        /// origin, or `-` for standard input.
+        #[arg(value_name = "BLOB", add = ArgValueCompleter::new(complete::complete_any_path))]
+        blob: PathBuf,
+
+        /// Write to FILE instead of stdout; `-` is stdout.
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
         output: Option<PathBuf>,
     },
 
-    /// The TUI's Findings view without a terminal (spec 0543 S16): every
+    /// The TUI's Findings view without a terminal: every
     /// node another type fits better (mismatch) or as well (tie), one JSON
     /// line each, then a summary line.
     ///
@@ -324,6 +384,11 @@ enum Command {
     /// BLOB@START..END, for prototext or protolens to read. The root type
     /// is --type, or the one inferred.
     Findings {
+        /// The blob, as the interface takes it: a file, BLOB@START..END, an
+        /// origin, or `-` for standard input.
+        #[arg(value_name = "BLOB", add = ArgValueCompleter::new(complete::complete_any_path))]
+        blob: PathBuf,
+
         /// Sweep only this field and what is under it, a path of field
         /// numbers (`3[2]/1`; `3` is `3[0]`).
         #[arg(long = "field", value_name = "PATH")]
@@ -353,8 +418,8 @@ enum Command {
         #[arg(long = "expand-unknown")]
         expand_unknown: bool,
 
-        /// Write to this file instead of stdout.
-        #[arg(short = 'o', long = "output")]
+        /// Write to FILE instead of stdout; `-` is stdout.
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
         output: Option<PathBuf>,
     },
 }
@@ -370,10 +435,10 @@ enum ExtractFormatArg {
     DescriptorBinary,
     DescriptorPrototext,
     /// A length-delimited field's value or a group's contents, without
-    /// tag, length or END_GROUP tag (spec 0542 S7).
+    /// tag, length or END_GROUP tag.
     Payload,
     /// That payload's place, `BLOB@START..END`, absolute in BLOB, for
-    /// prototext or protolens to read back (spec 0542 S8).
+    /// prototext or protolens to read back.
     Range,
 }
 
@@ -417,7 +482,9 @@ fn resolve_proto_root(
     descriptor_set: Option<&Path>,
 ) -> Option<PathBuf> {
     cli_proto_root.or_else(|| {
-        let candidate = descriptor_set?.with_extension("").join("proto");
+        let candidate = prototools_complete::db::layout(descriptor_set?)
+            .dir
+            .join("proto");
         candidate.is_dir().then_some(candidate)
     })
 }
@@ -470,7 +537,7 @@ fn startup_row_budget(command: &Option<Command>) -> Option<usize> {
     /// The command/message row and the main pane's statusline.
     const CHROME_ROWS: usize = 2;
     match command {
-        None | Some(Command::Quit) => {
+        None | Some(Command::Quit { .. }) => {
             let rows = crossterm::terminal::size()
                 .map(|(_, rows)| rows as usize)
                 .unwrap_or(FALLBACK_ROWS);
@@ -527,6 +594,99 @@ fn write_stdout(bytes: &[u8]) -> std::io::Result<()> {
     out.flush()
 }
 
+/// The command line, parsed (spec 0553 C1, C7):
+/// - the old order, the blob before the subcommand, still read, with a
+///   deprecation line: when the new grammar refuses the arguments and the
+///   subcommand's name moved first makes them parse;
+/// - the old spellings folded into the new, each warned;
+/// - the blob taken from the subcommand, or the interface's; `-` read from
+///   standard input into a file of its own, for a subcommand only.
+///
+/// `None` after a usage error was printed: exit 2.
+fn parse() -> Option<Cli> {
+    use clap::FromArgMatches;
+    use prototools_complete::deprecated::{either, warn};
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let matches = match Cli::command().try_get_matches_from(&args) {
+        Ok(m) => m,
+        Err(e) => {
+            let moved = args
+                .iter()
+                .skip(2)
+                .position(|a| a.to_str().is_some_and(|a| SUBCOMMANDS.contains(&a)));
+            let retry = moved.and_then(|i| {
+                let mut moved = args.clone();
+                let sub = moved.remove(i + 2);
+                moved.insert(1, sub);
+                Cli::command().try_get_matches_from(&moved).ok()
+            });
+            match retry {
+                Some(m) => {
+                    warn(
+                        "protolens",
+                        "BLOB before the subcommand",
+                        "protolens SUBCOMMAND BLOB",
+                    );
+                    m
+                }
+                None => e.exit(),
+            }
+        }
+    };
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    cli.descriptor_set = prototools_complete::db::resolve(
+        "protolens",
+        &matches,
+        "descriptor_set",
+        &[("descriptor_set_old", "--descriptor-set")],
+    );
+    cli.proto_root = either(
+        "protolens",
+        cli.proto_root.take(),
+        "-I, --import-root",
+        cli.proto_root_old.take(),
+        "--proto-root",
+    );
+    let sub_blob = match &cli.command {
+        Some(
+            Command::Export { blob, .. }
+            | Command::Script { blob, .. }
+            | Command::Findings { blob, .. }
+            | Command::Quit { blob },
+        ) => Some(blob.clone()),
+        None => None,
+    };
+    cli.blob = match (sub_blob, cli.blob_arg.take()) {
+        (Some(_), Some(_)) => {
+            eprintln!("error: BLOB given twice: give it after the subcommand only");
+            return None;
+        }
+        (Some(b), None) | (None, Some(b)) => b,
+        (None, None) => {
+            eprintln!("error: no BLOB: protolens BLOB, or protolens SUBCOMMAND BLOB");
+            return None;
+        }
+    };
+    if prototools_complete::stdout::is_stdout(&cli.blob) {
+        // The interface reads the terminal: no blob on stdin (spec 0553 C3).
+        if cli.command.is_none() {
+            eprintln!("error: `-`: the interface reads the terminal; give a file");
+            return None;
+        }
+        let path = std::env::temp_dir().join(format!("protolens-stdin-{}.bin", std::process::id()));
+        let mut data = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut data)
+            .and_then(|_| std::fs::write(&path, &data))
+        {
+            eprintln!("error: reading standard input: {e}");
+            std::process::exit(1);
+        }
+        cli.blob = path;
+        cli.eager_read = true;
+    }
+    Some(cli)
+}
+
 fn main() -> ExitCode {
     // Dynamic shell completion — same model as Cargo/prototext. When
     // PROTOLENS_COMPLETE=<shell> is set, print the completion script and
@@ -541,7 +701,9 @@ fn main() -> ExitCode {
     // reason: `blob` is a required positional (spec 0228 S10).
     man::generate_and_exit_if_requested(Cli::command());
 
-    let mut cli = Cli::parse();
+    let Some(mut cli) = parse() else {
+        return ExitCode::from(2);
+    };
     // Spec 0371 S10: before anything is scored, so every score agrees.
     override_pane::set_packing_penalty(!cli.no_packing_penalty);
 
@@ -554,7 +716,7 @@ fn main() -> ExitCode {
 
     let descriptor_set = cli.descriptor_set.as_deref();
     if descriptor_set.is_none() && cli.r#type.is_some() {
-        eprintln!("error: --type requires --descriptor-set");
+        eprintln!("error: --type requires --db");
         return ExitCode::FAILURE;
     }
     // Here rather than in the `Export` arm below, which is where this
@@ -641,6 +803,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Standard input's copy, read into memory (`parse`): not kept.
+    if cli.blob.starts_with(std::env::temp_dir())
+        && cli
+            .blob
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("protolens-stdin-"))
+    {
+        let _ = std::fs::remove_file(&cli.blob);
+    }
 
     if cli.command.is_none() {
         match descriptor_set {
@@ -746,12 +917,13 @@ fn main() -> ExitCode {
     // successful `export` writes nothing at all to stderr, and that is
     // the contract every batch subcommand but `exit` should inherit.
     // `exit` opts in because the phase lines *are* its output.
-    let announce = matches!(cli.command, None | Some(Command::Quit));
+    // `-q` hides the startup progress too (spec 0553 C2).
+    let announce = !cli.quiet && matches!(cli.command, None | Some(Command::Quit { .. }));
     let startup_row_budget = startup_row_budget(&cli.command);
     // Spec 0217 S4: the whole session's budget, clamped once here so that
     // `--help`'s promise ("up to N") and what actually runs agree, and so
     // the number stored on `App` is already the honest one.
-    let jobs = sweep::effective_jobs(cli.jobs as usize);
+    let jobs = sweep::effective_jobs(cli.jobs.map_or_else(sweep::available_cpus, |j| j as usize));
     // Spec 0270: the count is the sweep's to report, not this line's to
     // guess. `--jobs` is a ceiling, and since spec 0269 the seating can
     // lower it and the calling thread can join — so `jobs` was the one
@@ -820,6 +992,7 @@ fn main() -> ExitCode {
         kind,
         expand_unknown,
         output,
+        ..
     }) = &cli.command
     {
         return run_findings(
@@ -909,10 +1082,10 @@ fn main() -> ExitCode {
     match cli.command {
         // Spec 0198 S1: every startup phase has already run above; this
         // arm is the whole subcommand.
-        Some(Command::Quit) => ExitCode::SUCCESS,
+        Some(Command::Quit { .. }) => ExitCode::SUCCESS,
         // Run and returned from right after the decode, above.
         Some(Command::Findings { .. }) => unreachable!("findings returns before the App is built"),
-        Some(Command::Script { output }) => {
+        Some(Command::Script { output, .. }) => {
             write_output(app.script_transcript().as_bytes(), output.as_deref())
         }
         Some(Command::Export {
@@ -921,6 +1094,7 @@ fn main() -> ExitCode {
             load_overrides,
             format,
             output,
+            ..
         }) => run_export(
             &mut app,
             &blob_place,
@@ -1289,8 +1463,10 @@ fn run_export(
     write_output(&bytes, output)
 }
 
-/// `--output <path>` if given, stdout otherwise.
+/// `--output <path>` if given, stdout otherwise, `-` included (spec 0553
+/// C3).
 fn write_output(bytes: &[u8], output: Option<&Path>) -> ExitCode {
+    let output = output.filter(|p| !prototools_complete::stdout::is_stdout(p));
     let written = match output {
         Some(out_path) => std::fs::write(out_path, bytes)
             .map_err(|e| format!("cannot write '{}': {e}", out_path.display())),
@@ -1406,6 +1582,14 @@ mod inventory {
         prototools_complete::inventory::check(
             <super::Cli as clap::CommandFactory>::command(),
             &path,
+        );
+    }
+
+    /// The help keeps spec 0553 C6.
+    #[test]
+    fn help_lint() {
+        prototools_complete::inventory::assert_lint_clean(
+            <super::Cli as clap::CommandFactory>::command(),
         );
     }
 }

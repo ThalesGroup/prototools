@@ -480,7 +480,9 @@ fn load_files(ctx: &mut LoadCtx, roots: &[PathBuf], rel_path: &Path) -> Vec<RawF
         if ctx.importing {
             ctx.events.w1_unreported(&missing);
         } else {
-            ctx.events.w1(&missing);
+            // Named on the command line: the run fails at its end, where a
+            // missing import doesn't (spec 0553 C4, F26).
+            ctx.events.w1_input(&missing);
         }
     }
     loaded

@@ -61,7 +61,7 @@ protoscan ./some_binary
 .SS Extract them, then decode one with prototext
 .PP
 .nf
-protoscan --proto-out extracted/ ./some_binary
+protoscan --out-dir extracted/ --origins-out extracted.tsv ./some_binary
 prototext decode -t google.protobuf.FileDescriptorProto extracted/foo/v1/foo.pb
 .fi
 .SS Enable bash completion
@@ -70,5 +70,5 @@ prototext decode -t google.protobuf.FileDescriptorProto extracted/foo/v1/foo.pb
 source <(PROTOSCAN_COMPLETE=bash protoscan)
 .fi
 .SH SEE ALSO
-\fBprototext\fR(1), \fBprotolens\fR(1), \fBreproto\fR(1)
+\fBprototext\fR(1), \fBprotolens\fR(1), \fBprotoback\fR(1)
 "#;

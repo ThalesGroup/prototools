@@ -106,15 +106,17 @@ fn test_a_profile_is_found_as_a_path() {
 }
 
 #[test]
-fn test_a_profile_not_found_is_a_usage_error() {
-    let dir = tmp("test_a_profile_not_found_is_a_usage_error");
+/// A profile that can't be loaded fails the run, exit 1: the run's failure,
+/// not a usage error (spec 0553 F23).
+fn test_a_profile_not_found_fails_the_run() {
+    let dir = tmp("test_a_profile_not_found_fails_the_run");
     let r = run(
         &dir,
         &[("a.textpb", ONE_FIELD)],
         &["--profile", "ghost"],
         None,
     );
-    assert_eq!(r.code, Some(2), "{}", r.stderr);
+    assert_eq!(r.code, Some(1), "{}", r.stderr);
     assert!(
         r.stderr.contains(
             "profile 'ghost' not found (looked in: the current directory, the built-in profiles)"
@@ -125,8 +127,10 @@ fn test_a_profile_not_found_is_a_usage_error() {
 }
 
 #[test]
-fn test_an_unknown_key_is_a_usage_error() {
-    let dir = tmp("test_an_unknown_key_is_a_usage_error");
+/// A profile with an unknown key fails to load: the run fails, exit 1
+/// (spec 0553 F23).
+fn test_an_unknown_key_fails_the_run() {
+    let dir = tmp("test_an_unknown_key_fails_the_run");
     let profs = profs(&dir);
     write(&profs.join("bad.yaml"), "target: keep\nnope: 1\n");
     let r = run(
@@ -135,7 +139,7 @@ fn test_an_unknown_key_is_a_usage_error() {
         &["--profile", "bad"],
         Some(&profs),
     );
-    assert_eq!(r.code, Some(2), "{}", r.stderr);
+    assert_eq!(r.code, Some(1), "{}", r.stderr);
     assert!(
         r.stderr.contains("profile 'bad': unknown key(s): nope"),
         "{}",

@@ -165,7 +165,7 @@ view life/proto/grehack/life/v1/life.proto
 
 
 # We have the descriptors, not the root type — protolens infers it:
-protolens --descriptor-set life.desc capture/000001-request.pb \
+protolens --db life.desc capture/000001-request.pb \
     --script beats/capture
 
 
@@ -227,10 +227,10 @@ protoc --descriptor_set_in=life.desc \
   | view_textproto
 
 # A closer look, with protolens:
-protolens --descriptor-set life.desc capture/000000-response.pb \
+protolens --db life.desc capture/000000-response.pb \
   --script beats/smuggle
 
-protolens --descriptor-set life.desc capture/000000-request.pb \
+protolens --db life.desc capture/000000-request.pb \
   --script beats/smuggle2
 
 # \
@@ -254,7 +254,7 @@ ls -lh eve/server.log
 # client's descriptor set — try it as an ersatz against the blob:              \
 
 
-protolens --descriptor-set life.desc eve/server.log \
+protolens --db life.desc eve/server.log \
   --script beats/logfile
 
 

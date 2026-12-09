@@ -92,7 +92,7 @@ let
             anomalies.pb --script anomalies.script                the anomalies
 
       Schema databases: $PROTOTEXT_DESCRIPTOR_SET (well-known types, the default)
-                        $PROTOTEXT_GOOGLEAPIS_SET (googleapis; pass it with --descriptor-set)
+                        $PROTOTEXT_GOOGLEAPIS_SET (googleapis; pass it with --db)
 
     BANNER
     fi

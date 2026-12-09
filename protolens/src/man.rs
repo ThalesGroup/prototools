@@ -60,7 +60,7 @@ and exit.
 .SS Open a blob, inferring its root type from the descriptor set
 .PP
 .nf
-protolens --descriptor-set schemas.desc message.binpb
+protolens --db schemas.desc message.binpb
 .fi
 .SS Open a blob as raw wire bytes, skipping inference
 .PP
@@ -70,7 +70,7 @@ protolens --raw message.binpb
 .SS Export one node without entering the TUI
 .PP
 .nf
-protolens --descriptor-set schemas.desc message.binpb export /1/2
+protolens --db schemas.desc export message.binpb /1/2
 .fi
 .SS Enable bash completion
 .PP
@@ -79,5 +79,5 @@ source <(PROTOLENS_COMPLETE=bash protolens)
 .fi
 .SH SEE ALSO
 .PP
-\fBprototext\fR(1), \fBreproto\fR(1), \fBprotoscan\fR(1)
+\fBprototext\fR(1), \fBprotoback\fR(1), \fBprotoscan\fR(1)
 "#;

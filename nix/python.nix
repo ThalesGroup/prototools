@@ -313,7 +313,7 @@ let
     protoback \
       --builtin all \
       --force-proto2-for-editions \
-      --proto-out="$out/googleapis/proto" \
+      --out-dir="$out/googleapis/proto" \
       --emit-scoring-yaml \
       --emit-binary \
       --schema-db-out="$out/googleapis.desc" \
@@ -343,7 +343,7 @@ let
     MANDATORY=$(grep '^\s*- ' "$TYPES_YAML" | sed 's/^\s*- //')
     # Full type list from the DB (empty protobuf matches everything).
     # list-schemas now emits YAML with "  - type: <fqdn>" lines.
-    ALL=$(printf "" | prototext --descriptor-set "$out/googleapis.desc" list-schemas --top 999999 | grep '^  - type: ' | sed 's/^  - type: //')
+    ALL=$(printf "" | prototext --db "$out/googleapis.desc" list-schemas --top 999999 | grep '^  - type: ' | sed 's/^  - type: //')
     # Already-instantiated types (phase 1 + mandatory) — don't overwrite.
     ALREADY=$(find "$out/instances" -name "*.pb" | sed "s|$out/instances/||;s|\.pb$||;s|/|.|g")
     N_MANDATORY=$(echo "$MANDATORY" | wc -l)
@@ -368,7 +368,7 @@ print('\n'.join(lines[:$N_EXTRA]))
                      <(echo "$ALREADY"   | sort -u))
     FQDNS=$(printf '%s\n%s' "$MANDATORY_NEW" "$EXTRA")
     protoback instantiate \
-      --descriptor-set "$out/googleapis.desc" \
+      --db "$out/googleapis.desc" \
       -O "$out/instances" \
       $FQDNS
   '';
@@ -448,7 +448,7 @@ print('\n'.join(lines[:$N_EXTRA]))
       --builtin all \
       --force-proto2-for-editions \
       -I"$PB" \
-      --proto-out="$out/custom/proto" \
+      --out-dir="$out/custom/proto" \
       --emit-scoring-yaml \
       --schema-db-out="$out/custom.desc" \
       .

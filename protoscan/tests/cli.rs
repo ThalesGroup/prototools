@@ -97,7 +97,7 @@ fn proto_out_writes_the_descriptor_as_pb() {
     let payload = fdp("pkg/thing.proto");
     std::fs::write(&bin, &payload).unwrap();
     let out_dir = dir.join("out");
-    let out = protoscan(&[&bin, Path::new("--proto-out"), &out_dir]);
+    let out = protoscan(&[&bin, Path::new("--out-dir"), &out_dir]);
     assert!(out.status.success(), "{}", stderr(&out));
     let expected = out_dir.join("pkg/thing.pb");
     assert_eq!(std::fs::read(&expected).unwrap(), payload);
@@ -109,7 +109,7 @@ fn proto_out_creates_parent_directories() {
     let bin = dir.join("deep.bin");
     std::fs::write(&bin, fdp("a/b/c/deep.proto")).unwrap();
     let out_dir = dir.join("out");
-    let out = protoscan(&[&bin, Path::new("--proto-out"), &out_dir]);
+    let out = protoscan(&[&bin, Path::new("--out-dir"), &out_dir]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(out_dir.join("a/b/c/deep.pb").exists());
 }
@@ -151,27 +151,132 @@ fn proto_out_writes_every_descriptor() {
     data.extend(fdp("pkg/beta.proto"));
     std::fs::write(&bin, data).unwrap();
     let out_dir = dir.join("out");
-    let out = protoscan(&[&bin, Path::new("--proto-out"), &out_dir]);
+    let out = protoscan(&[&bin, Path::new("--out-dir"), &out_dir]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(out_dir.join("pkg/alpha.pb").exists());
     assert!(out_dir.join("pkg/beta.pb").exists());
 }
 
-/// Spec 0407 S3: the former spelling still works, and says it is deprecated.
+/// Spec 0553 C7: both former spellings still work, and each says, in the
+/// stable form, what replaces it; with --out-dir, an error.
 #[test]
-fn the_deprecated_proto_out_still_works_and_warns() {
+fn the_former_spellings_still_work_and_warn() {
     let dir = scratch("deprecated");
     let bin = dir.join("one.bin");
     std::fs::write(&bin, fdp("pkg/old.proto")).unwrap();
+    for old in ["--proto_out", "--proto-out"] {
+        let out_dir = dir.join(old);
+        let out = protoscan(&[&bin, Path::new(old), &out_dir]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(out_dir.join("pkg/old.pb").exists());
+        let line = format!("protoscan: deprecated: {old}: use -O, --out-dir\n");
+        assert!(stderr(&out).starts_with(&line), "{}", stderr(&out));
+        let both = protoscan(&[&bin, Path::new(old), &out_dir, Path::new("-O"), &out_dir]);
+        assert_eq!(both.status.code(), Some(2), "{}", stderr(&both));
+    }
+}
+
+/// Spec 0553 C5: --out-dir writes the index beside the files, one line per
+/// descriptor found, the same bytes again naming the file written, and
+/// still lists names until 1.0, saying so.
+#[test]
+fn out_dir_writes_the_index() {
+    let dir = scratch("index");
+    let bin = dir.join("three.bin");
+    let a = fdp("pkg/a.proto");
+    let mut data = a.clone();
+    data.push(0);
+    data.extend(&a);
+    std::fs::write(&bin, &data).unwrap();
     let out_dir = dir.join("out");
-    let out = protoscan(&[&bin, Path::new("--proto_out"), &out_dir]);
+    let out = protoscan(&[&bin, Path::new("-O"), &out_dir]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(out_dir.join("pkg/old.pb").exists());
+    assert_eq!(stdout(&out), "pkg/a.proto\npkg/a.proto\n");
     assert!(
-        stderr(&out).contains("--proto_out is deprecated, use --proto-out"),
+        stderr(&out).starts_with("protoscan: deprecated: the listing on stdout with --out-dir: "),
         "{}",
         stderr(&out)
     );
+    let second = a.len() + 1;
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("origins.tsv")).unwrap(),
+        format!(
+            "pkg/a.proto\t0..{}\tpkg/a.pb\npkg/a.proto\t{second}..{}\tpkg/a.pb\n",
+            a.len(),
+            second + a.len()
+        )
+    );
+}
+
+/// Spec 0553 C5: naming the index opts in to 1.0: nothing on stdout, no
+/// deprecation line.
+#[test]
+fn origins_out_stops_the_listing() {
+    let dir = scratch("origins-out");
+    let bin = dir.join("one.bin");
+    std::fs::write(&bin, fdp("pkg/a.proto")).unwrap();
+    let out_dir = dir.join("out");
+    let index = dir.join("index.tsv");
+    let out = protoscan(&[
+        &bin,
+        Path::new("-O"),
+        &out_dir,
+        Path::new("--origins-out"),
+        &index,
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+    assert_eq!(stderr(&out), "");
+    let len = fdp("pkg/a.proto").len();
+    assert_eq!(
+        std::fs::read_to_string(&index).unwrap(),
+        format!("pkg/a.proto\t0..{len}\tpkg/a.pb\n")
+    );
+}
+
+/// Spec 0553 C5: a descriptor whose file would be the index is not written;
+/// the index is, and the run exits 1.
+#[test]
+fn a_descriptor_never_overwrites_the_index() {
+    let dir = scratch("collision");
+    let bin = dir.join("one.bin");
+    std::fs::write(&bin, fdp("pkg/a.proto")).unwrap();
+    let out_dir = dir.join("out");
+    let index = out_dir.join("pkg/a.pb");
+    let out = protoscan(&[
+        &bin,
+        Path::new("-O"),
+        &out_dir,
+        Path::new("--origins-out"),
+        &index,
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("not written"), "{}", stderr(&out));
+    assert!(std::fs::read_to_string(&index)
+        .unwrap()
+        .starts_with("pkg/a.proto\t"));
+}
+
+/// Spec 0553 C3, C4: `-` reads stdin; a file that can't be read exits 1.
+#[test]
+fn stdin_and_an_unreadable_file() {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_protoscan"))
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&fdp("pkg/in.proto"))
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), "pkg/in.proto\n");
+    let missing = protoscan(&[Path::new("/nonexistent/protoscan-input")]);
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
 }
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
@@ -383,7 +488,7 @@ fn inflate_origin_and_variants() {
         &bin,
         Path::new("--inflate"),
         Path::new("--origin"),
-        Path::new("--proto-out"),
+        Path::new("--out-dir"),
         &out_dir,
     ]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -395,13 +500,17 @@ fn inflate_origin_and_variants() {
             other.len()
         )
     );
+    // The two stable forms (spec 0553 C5), after the listing's deprecation.
     assert_eq!(
-        stderr(&out),
+        stderr(&out).lines().skip(1).collect::<Vec<_>>().join("\n"),
         format!(
             "skipped zip@{zip_at}!e.pb: encrypted\n\
-             protoscan: members read: zip 0, gzip 1, zstd 0, class 0; skipped: 1\n"
+             protoscan: members read: zip 0, gzip 1, zstd 0, class 0; skipped: 1"
         )
     );
+    // -q hides both (spec 0553 C2).
+    let quiet = protoscan(&[&bin, Path::new("--inflate"), Path::new("-q")]);
+    assert_eq!(stderr(&quiet), "");
     assert_eq!(std::fs::read(out_dir.join("pkg/a.pb")).unwrap(), clear);
     assert_eq!(std::fs::read(out_dir.join("pkg/a~2.pb")).unwrap(), other);
 }

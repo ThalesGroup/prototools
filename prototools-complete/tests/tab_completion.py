@@ -33,39 +33,39 @@ PATH_ROWS = [
     ("{sub}a:", "{sub}a:b/"),
     ("{sub}a:b/", "{sub}a:b/z.pb "),
     ("{sub}ka:", "{sub}ka:li.pb "),
-    ("--descriptor-set=da", "--descriptor-set=data/"),
-    (r"--descriptor-set=dir\ w", r"--descriptor-set=dir\ with\ space/"),
-    ('--descriptor-set="dir w', '--descriptor-set="dir with space"/'),
-    ("--descriptor-set da", "--descriptor-set data/"),
+    ("--db=da", "--db=data/"),
+    (r"--db=dir\ w", r"--db=dir\ with\ space/"),
+    ('--db="dir w', '--db="dir with space"/'),
+    ("--db da", "--db data/"),
     ("{sub}ét", "{sub}été/"),
     ("{sub}data/x", "{sub}data/x.pb "),
 ]
 
-# protoscan (spec 0407) takes a positional FILE and --proto-out DIR, so its
-# option rows are --proto-out's. "--proto-o" must complete to --proto-out
-# alone: the deprecated --proto_out is a hidden alias, never offered.
+# protoscan (spec 0407) takes a positional FILE and --out-dir DIR, so its
+# option rows are --out-dir's, and "--out-d" completes to --out-dir. (The
+# former --proto-out, hidden, still completes once its prefix is typed.)
 PROTOSCAN_ROWS = [
-    (typed.replace("--descriptor-set", "--proto-out"),
-     expected.replace("--descriptor-set", "--proto-out"))
+    (typed.replace("--db", "--out-dir"),
+     expected.replace("--db", "--out-dir"))
     for typed, expected in PATH_ROWS
-] + [("--proto-o", "--proto-out ")]
+] + [("--out-d", "--out-dir ")]
 
 # protoback (spec 0433 S7, as reproto, spec 0422): DESCRIPTOR_FILES relative
 # to the -I roots on the line, which the shell cannot see from where it runs
 # ("sub/" with no space), or the members of an -I blob; -O's directories,
-# --proto-variant's .yaml files. Without -I, the current directory.
+# Without -I, the current directory.
 PROTOBACK_ROWS = [
-    (typed.replace("--descriptor-set", "--proto-out"),
-     expected.replace("--descriptor-set", "--proto-out"))
+    (typed.replace("--db", "--out-dir"),
+     expected.replace("--db", "--out-dir"))
     for typed, expected in PATH_ROWS
 ] + [
     ("-I roots/r1 f", "-I roots/r1 f.pb "),
     ("-I roots/r1 su", "-I roots/r1 sub/"),
     ("-I roots/r1 sub/", "-I roots/r1 sub/s.pb "),
+    ("--import-root=roots/r1 f", "--import-root=roots/r1 f.pb "),
     ("--desc-root=roots/r1 f", "--desc-root=roots/r1 f.pb "),
     ("-I roots/r1 no", "-I roots/r1 no"),
     ("-I roots/blob.bin fi", "-I roots/blob.bin first.pb "),
-    ("--proto-variant v", "--proto-variant v.yaml "),
     ("--use-variant=desc", "--use-variant=descriptor "),
 ]
 
@@ -73,7 +73,7 @@ TOOLS = {
     # "decode -I …": bash hands the completer the raw line, whose words
     # args::flag_values reads only once Bash has split them.
     "prototext": PATH_ROWS + [("decode --t", "decode --type "), ("dec", "decode "),
-                              ("decode -I roots/r1 f", "decode -I roots/r1 f.pb ")],
+                              ("decode --in-dir roots/r1 f", "decode --in-dir roots/r1 f.pb ")],
     "protolens": PATH_ROWS + [("--ty", "--type ")],
     "protoscan": PROTOSCAN_ROWS,
     "protoback": PROTOBACK_ROWS,

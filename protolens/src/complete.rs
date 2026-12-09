@@ -10,18 +10,18 @@
 //! type names filtered by the prefix typed so far.
 //!
 //! Two things about that scan are easy to get wrong, and both were. The
-//! words the shell hands a completer are **unexpanded** — the value of
-//! `--descriptor-set $PROTOTEXT_WKT_SET` arrives as those nineteen
-//! literal characters — so a value has to be expanded before it names a
-//! file, which `prototools_complete::args::flag_value` does (the scanner
-//! shared with prototext and protoback). And `--descriptor-set` may not be on the line
-//! at all: it carries `env = DESCRIPTOR_SET_ENV`, which clap applies at
-//! parse time and a completer sees nothing of, so the env var has to be
-//! consulted here too or a session set up entirely through it completes
-//! `--type` to nothing.
+//! words the shell hands a completer are **unexpanded**: the value of
+//! `--db $PROTOTEXT_WKT_SET` arrives as those literal characters, so a
+//! value has to be expanded before it names a file, which
+//! `prototools_complete::args::flag_value` does (the scanner shared with
+//! prototext and protoback). And `--db` may not be on the line at all: it
+//! carries `env = PROTOTOOLS_DB`, which clap applies at parse time and a
+//! completer sees nothing of, so the environment has to be consulted here
+//! too, or a session set up entirely through it completes `--type` to
+//! nothing. `prototools_complete::db::for_completion` does both.
 //!
 //! `complete_path_under` (and its thin wrappers) provide path completion
-//! for `--descriptor-set`, `--proto-root`, and the positional `blob`
+//! for `--db`, `--import-root`, and the positional `blob`
 //! argument, in place of clap_complete's built-in default path completer.
 //! That built-in completer self-appends a trailing `/` to directory
 //! candidates (`clap_complete::engine::custom::complete_path`), which
@@ -36,26 +36,18 @@ use clap_complete::engine::CompletionCandidate;
 use prototext_core::decode_pool;
 use prototext_graph::score::load::load_graph;
 
-use prototools_complete::args::flag_value;
-
 use crate::decode::read_descriptor_file;
 
-/// The env var `--descriptor-set` falls back to, named once so the flag
-/// declaration in `main.rs` and the completer below cannot drift apart.
-/// Shared with `prototext`/`reproto` (spec 0090).
-pub const DESCRIPTOR_SET_ENV: &str = "PROTOTEXT_DESCRIPTOR_SET";
-
-/// The descriptor set a `--type` completion resolves against: whichever
-/// `--descriptor-set` is already on the partial command line, else
-/// [`DESCRIPTOR_SET_ENV`].
+/// The database a `--type` completion resolves against: the one the
+/// command being typed names, in the order a run resolves it
+/// ([`prototools_complete::db::for_completion`]: `-d`, `--db`, the old
+/// spellings, then the environment).
 ///
 /// A typed flag wins even when it turns out to be unreadable — the user
 /// named a file, and quietly completing against a different one would be
 /// worse than completing against nothing.
 fn descriptor_set_for_completion() -> Option<PathBuf> {
-    flag_value(None, "--descriptor-set")
-        .or_else(|| std::env::var_os(DESCRIPTOR_SET_ENV))
-        .map(PathBuf::from)
+    prototools_complete::db::for_completion().map(PathBuf::from)
 }
 
 /// Complete message type names for `--type`, reading whichever
@@ -83,7 +75,9 @@ pub fn complete_type_names(incomplete: &OsStr) -> Vec<CompletionCandidate> {
 /// they can be tested — a completion subprocess's input is `args_os()`,
 /// which a unit test cannot supply.
 fn type_names_from_descriptor(path: &Path, prefix: &str) -> Vec<String> {
-    let rkyv_path = path.with_extension("").join("hopcroft.rkyv");
+    let rkyv_path = prototools_complete::db::layout(path)
+        .dir
+        .join("hopcroft.rkyv");
     if rkyv_path.exists() {
         if let Ok(graph) = load_graph(&rkyv_path) {
             return graph
@@ -247,12 +241,12 @@ mod tests {
         let cmd = crate::Cli::command();
         let arg = cmd
             .get_arguments()
-            .find(|a| a.get_long() == Some("descriptor-set"))
-            .expect("--descriptor-set exists");
+            .find(|a| a.get_long() == Some("db"))
+            .expect("--db exists");
 
         assert_eq!(
             arg.get_env().map(|e| e.to_string_lossy().into_owned()),
-            Some(DESCRIPTOR_SET_ENV.to_string()),
+            Some(prototools_complete::db::ENV.to_string()),
             "the flag's env var must be the one the completer reads"
         );
     }

@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -34,15 +34,16 @@ use crate::engine::{Config, Engine};
 #[derive(Parser)]
 #[command(name = "prototools-mcp", version)]
 struct Cli {
-    /// The schema database: a descriptor set with its scoring graph
-    /// beside it, as reproto builds one. Without it, the built-in
-    /// well-known types.
-    #[arg(
-        long = "descriptor-set",
-        env = "PROTOTEXT_DESCRIPTOR_SET",
-        value_name = "PATH"
-    )]
+    /// The database: a descriptor set with its scoring graph, as protoback
+    /// builds one, or a directory as `protoback --db-out` writes it. Else
+    /// PROTOTOOLS_DB, then PROTOTEXT_DESCRIPTOR_SET; without any, the
+    /// built-in well-known types.
+    #[arg(short = 'd', long = "db", env = prototools_complete::db::ENV, value_name = "FILE")]
     descriptor_set: Option<PathBuf>,
+
+    /// Former spelling of --db.
+    #[arg(long = "descriptor-set", hide = true, value_name = "FILE")]
+    descriptor_set_old: Option<PathBuf>,
 
     /// A directory the server may read files from, repeatable; the
     /// working directory when none is given. Paths outside are refused.
@@ -193,9 +194,12 @@ fn bounded(mut value: Value, max: usize) -> Value {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
-        )
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(INSTRUCTIONS.to_string())
     }
 }
 
@@ -223,8 +227,25 @@ fn serve_calls(mut engine: Engine, jobs: mpsc::Receiver<Job>) {
     }
 }
 
+/// What every tool's result means (spec 0553 F45, F46), said once for all
+/// tools, whose descriptions keep to three sentences (spec 0543 S11).
+const INSTRUCTIONS: &str = "Paths are relative to the server's first root, and \
+    `db` names a database other than the server's. A call fails (isError) when \
+    it can't answer the question asked: a path outside the roots, no such type, \
+    one address that doesn't map. A partial answer is a result that says what \
+    is missing: `omitted`, `cut`, a `cursor` to continue, a verdict `none`, or, \
+    in a batch, an `error` in that entry's place. A call past the server's \
+    deadline fails, but its work still finishes before the next call starts.";
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    cli.descriptor_set = prototools_complete::db::resolve(
+        "prototools-mcp",
+        &matches,
+        "descriptor_set",
+        &[("descriptor_set_old", "--descriptor-set")],
+    );
     let roots = if cli.roots.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -300,6 +321,14 @@ mod inventory {
         prototools_complete::inventory::check(
             <super::Cli as clap::CommandFactory>::command(),
             &path,
+        );
+    }
+
+    /// The help keeps spec 0553 C6.
+    #[test]
+    fn help_lint() {
+        prototools_complete::inventory::assert_lint_clean(
+            <super::Cli as clap::CommandFactory>::command(),
         );
     }
 }

@@ -81,7 +81,7 @@ fn test_use_variant_is_deprecated() {
     );
     assert!(
         r.stderr
-            .contains("Warning [W18]: --use-variant is deprecated; use --builtin"),
+            .contains("protoback: deprecated: --use-variant: use --builtin\n"),
         "{}",
         r.stderr
     );

@@ -33,11 +33,12 @@ fn bin() -> &'static str {
 
 fn run(args: &[&str]) -> Output {
     Command::new(bin())
-        .args(args)
+        .args(subcommand_first(args))
         // Spec 0228 S8: the dev-shell exports PROTOTEXT_DESCRIPTOR_SET
         // (and honors the deprecated alias), while nix-build does not.
         // Without clearing both, the same test would resolve a different
         // descriptor set in the two environments.
+        .env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
         .output()
@@ -223,7 +224,7 @@ fn message_set_fixture() -> (TempFile, TempFile) {
 fn export_root_produces_the_expected_prototext() {
     let (descriptor, blob) = outer_inner_fixture();
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -257,7 +258,7 @@ fn export_root_produces_the_expected_prototext() {
 fn options_after_the_subcommand() {
     let (descriptor, blob) = outer_inner_fixture();
     let before = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -269,7 +270,7 @@ fn options_after_the_subcommand() {
         blob.path(),
         "export",
         "/",
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -324,7 +325,7 @@ overrides:
     let overrides = write_temp("message-set-overrides", yaml.as_bytes());
 
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "ms_test.Container",
@@ -363,7 +364,7 @@ fn export_unresolvable_path_fails_without_entering_the_tui() {
     // completion is itself proof that batch mode returned instead of
     // calling `tui::run`.
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -386,7 +387,7 @@ fn export_load_overrides_missing_file_is_a_hard_error() {
     let (descriptor, blob) = outer_inner_fixture();
     let missing = temp_path("missing-overrides");
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -412,7 +413,7 @@ fn export_load_overrides_malformed_yaml_is_a_hard_error() {
     let (descriptor, blob) = outer_inner_fixture();
     let overrides = write_temp("malformed-overrides", b"{not valid yaml: [1, 2\n");
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -446,7 +447,7 @@ fn export_load_overrides_hash_mismatch_warns_but_still_succeeds() {
     );
     let overrides = write_temp("hash-mismatch-overrides", yaml.as_bytes());
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -481,7 +482,7 @@ fn export_descriptor_binary_with_a_hash_mismatch_warns_but_still_succeeds() {
     );
     let overrides = write_temp("descriptor-hash-mismatch-overrides", yaml.as_bytes());
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -514,7 +515,7 @@ fn export_descriptor_binary_with_a_hash_mismatch_warns_but_still_succeeds() {
 fn descriptor_format_without_load_overrides_fails_before_startup() {
     let (_descriptor, blob) = outer_inner_fixture();
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         "/nonexistent/descriptor.desc",
         blob.path(),
         "export",
@@ -559,7 +560,7 @@ fn export_with_an_unappliable_override_fails_loudly() {
     );
     let out_path = temp_path("unappliable-output");
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -593,7 +594,7 @@ fn a_refusal_line_names_file_node_type_and_reason() {
         "  - path: \"/1\"\n    type: test.NoSuchType\n    active: true\n",
     );
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -638,7 +639,7 @@ fn refusals_are_collected_not_overwritten() {
         ),
     );
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -666,7 +667,7 @@ fn export_with_every_override_applied_still_says_nothing() {
         &std::fs::read(descriptor.path()).unwrap(),
     );
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -697,7 +698,7 @@ fn load_overrides_warns_about_dropped_entries() {
         "  - path: \"/99\"\n    type: test.Inner\n    active: true\n",
     );
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -730,7 +731,7 @@ fn export_root_round_trips_losslessly_through_encode() {
     let (descriptor, blob) = outer_inner_fixture();
     let original = std::fs::read(&blob.0).unwrap();
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -755,7 +756,7 @@ fn export_message_set_round_trips_losslessly_through_encode() {
     let (descriptor, blob) = message_set_fixture();
     let original = std::fs::read(&blob.0).unwrap();
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "ms_test.Container",
@@ -790,7 +791,7 @@ fn hash_matching_overrides_yaml(blob: &[u8], descriptor: &[u8]) -> TempFile {
 fn export_descriptor_binary_without_load_overrides_is_a_hard_error() {
     let (descriptor, blob) = outer_inner_fixture();
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -819,7 +820,7 @@ fn export_descriptor_binary_with_load_overrides_succeeds_and_is_decodable() {
     let overrides = hash_matching_overrides_yaml(&blob_bytes, &descriptor_bytes);
 
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -973,7 +974,7 @@ fn export_descriptor_prototext_with_load_overrides_and_descriptor_proto_present_
     let overrides = hash_matching_overrides_yaml(&blob_bytes, &descriptor_bytes);
 
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -1002,7 +1003,7 @@ fn export_format_binary_and_prototext_still_succeed() {
     let (descriptor, blob) = outer_inner_fixture();
     for format in ["binary", "prototext"] {
         let out = run(&[
-            "--descriptor-set",
+            "--db",
             descriptor.path(),
             "--type",
             "test.Outer",
@@ -1110,7 +1111,7 @@ fn type_with_no_descriptor_set_fails_before_reading_the_blob() {
     assert_refused(&out, "--type without --descriptor-set must fail");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("--type requires --descriptor-set"),
+        stderr.contains("--type requires --db"),
         "expected the --type-requires-descriptor-set diagnostic, got: {stderr}"
     );
 }
@@ -1127,7 +1128,7 @@ fn type_with_no_descriptor_set_fails_before_reading_the_blob() {
 fn quit_runs_the_startup_phases_and_returns() {
     let (descriptor, blob) = outer_inner_fixture();
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -1200,7 +1201,7 @@ fn an_unloadable_schema_file_is_reported_and_the_rest_is_usable() {
     let descriptor = write_temp("refused-desc", &fds.encode_to_vec());
 
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "test.Outer",
@@ -1255,7 +1256,7 @@ fn an_editions_schema_loads_with_its_defaults() {
     let blob = write_temp("editions-blob", &[0x0A, 0x02, 0x01, 0x02]);
 
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         descriptor.path(),
         "--type",
         "ed.M",
@@ -1293,7 +1294,7 @@ fn export_payload() {
     let export = |path: &str| {
         let d = descriptor.path();
         run(&[
-            "--descriptor-set",
+            "--db",
             d,
             "--type",
             "test.Outer",
@@ -1329,7 +1330,7 @@ fn export_range_round_trips() {
     let d = descriptor.path();
     let ranged = format!("{}@4..8", blob.path());
     let out = run(&[
-        "--descriptor-set",
+        "--db",
         d,
         "--type",
         "test.Outer",
@@ -1348,7 +1349,7 @@ fn export_range_round_trips() {
     assert_eq!(range, format!("{}@6..8\n", blob.path()));
 
     let back = run(&[
-        "--descriptor-set",
+        "--db",
         d,
         "--type",
         "test.Inner",
@@ -1365,7 +1366,7 @@ fn export_range_round_trips() {
     );
     assert_eq!(back.stdout, [0x08, 0x01]);
     let text = run(&[
-        "--descriptor-set",
+        "--db",
         d,
         "--type",
         "test.Inner",
@@ -1382,17 +1383,129 @@ fn export_range_round_trips() {
 fn a_range_past_the_end_is_refused() {
     let (descriptor, blob) = embedded_outer_inner();
     let ranged = format!("{}@4..80", blob.path());
-    let out = run(&[
-        "--descriptor-set",
-        descriptor.path(),
-        &ranged,
-        "export",
-        "/",
-    ]);
+    let out = run(&["--db", descriptor.path(), &ranged, "export", "/"]);
     assert_refused(&out, "a range past the end");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("END 80 is past the end of the file (12 bytes)"),
         "{stderr}"
+    );
+}
+
+/// The arguments in protolens' grammar (spec 0553 C1): the subcommand
+/// first, then the rest in their order. The tests below were written in
+/// the old order, the blob first; the shim that still reads it has tests
+/// of its own (`the_old_order_still_works_and_warns`).
+fn subcommand_first(args: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    if let Some(i) = out
+        .iter()
+        .position(|a| ["export", "script", "findings", "quit"].contains(&a.as_str()))
+    {
+        let sub = out.remove(i);
+        out.insert(0, sub);
+    }
+    out
+}
+
+// ── Spec 0553: the grammar, stdin and stdout ────────────────────────────────
+
+/// A blob with fields 1 and 2, written for one test.
+fn small_blob(test: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.bin");
+    std::fs::write(&path, b"\x08\x01\x12\x03abc").unwrap();
+    path
+}
+
+/// The raw command line, not reordered by `subcommand_first`.
+fn run_raw(args: &[&str]) -> Output {
+    Command::new(bin())
+        .args(args)
+        .env_remove("PROTOTOOLS_DB")
+        .env_remove("PROTOTEXT_DESCRIPTOR_SET")
+        .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
+        .output()
+        .expect("failed to spawn protolens")
+}
+
+/// C1: the old order, the blob first, still reads, says it is deprecated
+/// in C7's form, and gives what the new order gives.
+#[test]
+fn the_old_order_still_works_and_warns() {
+    let blob = small_blob("the_old_order_still_works_and_warns");
+    let blob = blob.to_str().unwrap();
+    let new = run_raw(&["export", blob, "/"]);
+    assert!(
+        new.status.success(),
+        "{}",
+        String::from_utf8_lossy(&new.stderr)
+    );
+    assert!(
+        new.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&new.stderr)
+    );
+    let old = run_raw(&[blob, "export", "/"]);
+    assert!(
+        old.status.success(),
+        "{}",
+        String::from_utf8_lossy(&old.stderr)
+    );
+    assert_eq!(old.stdout, new.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&old.stderr),
+        "protolens: deprecated: BLOB before the subcommand: use protolens SUBCOMMAND BLOB\n"
+    );
+    // The blob given twice, before and after the subcommand: a usage error.
+    let twice = run_raw(&[blob, "export", blob, "/"]);
+    assert_eq!(
+        twice.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&twice.stderr)
+    );
+}
+
+/// C3: `-` reads the blob from stdin for a subcommand, and `-o -` is
+/// stdout, never a file named `-`.
+#[test]
+fn stdin_blob_and_stdout_output() {
+    use std::io::Write as _;
+    let blob = small_blob("stdin_blob_and_stdout_output");
+    let dir = blob.parent().unwrap();
+    let file = run_raw(&["export", blob.to_str().unwrap(), "/"]);
+    let mut child = Command::new(bin())
+        .args(["export", "-", "/", "-o", "-"])
+        .current_dir(dir)
+        .env_remove("PROTOTOOLS_DB")
+        .env_remove("PROTOTEXT_DESCRIPTOR_SET")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"\x08\x01\x12\x03abc")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, file.stdout);
+    assert!(!dir.join("-").exists());
+    // The interface reads the terminal: no blob on stdin.
+    let tui = run_raw(&["-"]);
+    assert_eq!(
+        tui.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&tui.stderr)
     );
 }

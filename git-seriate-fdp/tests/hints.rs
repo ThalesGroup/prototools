@@ -36,3 +36,43 @@ fn the_help_of_hints_says_its_format_may_change() {
     assert!(text.starts_with("Experimental:"), "{text}");
     assert!(text.contains("may change without notice"), "{text}");
 }
+
+/// Spec 0553 C4, F27: `advise` is a predicate, so an error, even before it
+/// runs (no repository here), exits 2, never its answer 1.
+#[test]
+fn advise_errors_exit_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_git-seriate-fdp"))
+        .current_dir(dir.path())
+        .env("GIT_CEILING_DIRECTORIES", dir.path())
+        .arg("advise")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Spec 0553 C3: `hints -` reads its file from stdin.
+#[test]
+fn hints_reads_stdin() {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_git-seriate-fdp"))
+        .args(["hints", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"not an executable")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"file\":\"-\""));
+}

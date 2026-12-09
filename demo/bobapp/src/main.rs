@@ -368,7 +368,7 @@ fn write_log(dir: &Path, recorder: &codec::SharedRecorder, api_key: &str) -> Res
     eprintln!("  bobapp --dump-descriptor /tmp/bobapp.desc");
     eprintln!("  protoback --schema-db-out /tmp/bobapp-db /tmp/bobapp.desc");
     eprintln!(
-        "  protolens --descriptor-set /tmp/bobapp-db/bobapp.desc {}",
+        "  protolens --db /tmp/bobapp-db/bobapp.desc {}",
         path.display()
     );
     Ok(())

@@ -12,3 +12,11 @@ fn inventory() {
     let cmd = git_seriate::cli::command::<git_seriate::cli::NoExtra>("git seriate");
     prototools_complete::inventory::check(cmd, &path);
 }
+
+/// The help keeps spec 0553 C6.
+#[test]
+fn help_lint() {
+    prototools_complete::inventory::assert_lint_clean(git_seriate::cli::command::<
+        git_seriate::cli::NoExtra,
+    >("git seriate"));
+}

@@ -50,9 +50,12 @@ pub struct DescriptorContext {
     pub report: LoadReport,
 }
 
-/// The scoring graph beside a descriptor `X.desc`: `X/hopcroft.rkyv`.
+/// The scoring graph of a database: `X/hopcroft.rkyv` beside `X.desc`, or
+/// `DIR/hopcroft.rkyv` in a database directory (spec 0553 C2).
 pub fn graph_path(descriptor: &Path) -> PathBuf {
-    descriptor.with_extension("").join("hopcroft.rkyv")
+    prototools_complete::db::layout(descriptor)
+        .dir
+        .join("hopcroft.rkyv")
 }
 
 /// Why a command needing the scoring graph has none (spec 0540 S3): the
@@ -64,7 +67,7 @@ fn no_graph(command: &str, descriptor: Option<&Path>) -> String {
             graph_path(p).display()
         ),
         None => format!(
-            "{command} requires --descriptor-set with a sibling hopcroft.rkyv, \
+            "{command} requires --db with a scoring graph (hopcroft.rkyv), \
              or a wkt-db-enabled build"
         ),
     }
@@ -130,9 +133,11 @@ impl DescriptorContext {
                     report,
                 })
             }
-            Some(p) => {
-                let rkyv_path = graph_path(p);
-                let index_path = p.with_extension("").join("index.rkyv");
+            Some(given) => {
+                let layout = prototools_complete::db::layout(given);
+                let p = layout.desc.as_path();
+                let rkyv_path = layout.dir.join("hopcroft.rkyv");
+                let index_path = layout.dir.join("index.rkyv");
 
                 let graph =
                     if rkyv_path.exists() {
@@ -453,8 +458,10 @@ pub fn output_path_for(f: &InputFile, in_place: bool, output_root: Option<&PathB
     }
 }
 
-/// Write `data` to `explicit_output` path, or to stdout when `None`.
+/// Write `data` to `explicit_output` path, or to stdout when `None` or `-`
+/// (spec 0553 C3).
 pub fn write_output(data: &[u8], explicit_output: Option<&Path>) -> Result<(), String> {
+    let explicit_output = explicit_output.filter(|p| !prototools_complete::stdout::is_stdout(p));
     if let Some(path) = explicit_output {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -563,14 +570,28 @@ pub fn list_schemas_one(
 
 // ── Top-level run ─────────────────────────────────────────────────────────────
 
-pub fn run(mut cli: Cli) -> Result<(), String> {
+/// Run a command. `is-canonical` is a predicate: 0 canonical, 1 anomalous,
+/// and 2 for any error, however it leaves (spec 0553 C4, F24); the other
+/// commands' errors are the caller's to print, exit 1.
+pub fn run(cli: Cli) -> Result<(), String> {
+    let predicate = matches!(cli.command, Command::IsCanonical { .. });
+    match run_command(cli) {
+        Err(e) if predicate => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+        result => result,
+    }
+}
+
+fn run_command(mut cli: Cli) -> Result<(), String> {
     // Deprecation shim for old env var name.
-    if std::env::var_os("PROTOTEXT_DESCRIPTOR_SET").is_none() {
+    if prototools_complete::db::from_env().is_none() {
         if let Some(val) = std::env::var_os("PROTOTEXT_DEFAULT_DESCRIPTOR") {
             if !cli.quiet {
                 eprintln!(
                     "warning: PROTOTEXT_DEFAULT_DESCRIPTOR is deprecated; \
-                     use PROTOTEXT_DESCRIPTOR_SET"
+                     use PROTOTOOLS_DB"
                 );
             }
             // Fall back to the old var when the new one is absent and the
@@ -792,7 +813,7 @@ fn validate_input_root_absolute(
         for raw in paths {
             if Path::new(raw).is_absolute() {
                 return Err(format!(
-                    "absolute path '{}' is not allowed when --input-root is given",
+                    "absolute path '{}' is not allowed when --in-dir is given",
                     raw
                 ));
             }
@@ -806,7 +827,7 @@ fn validate_not_in_place_and_output_root(
     output_root: &Option<PathBuf>,
 ) -> Result<(), String> {
     if in_place && output_root.is_some() {
-        return Err("--in-place and --output-root are mutually exclusive".into());
+        return Err("--in-place and --out-dir are mutually exclusive".into());
     }
     Ok(())
 }
@@ -816,15 +837,13 @@ fn validate_roots_not_same(
     output_root: &Option<PathBuf>,
 ) -> Result<(), String> {
     if let (Some(ir), Some(or)) = (input_root, output_root) {
-        let ir_canon = std::fs::canonicalize(ir)
-            .map_err(|e| format!("--input-root '{}': {}", ir.display(), e))?;
+        let ir_canon =
+            std::fs::canonicalize(ir).map_err(|e| format!("--in-dir '{}': {}", ir.display(), e))?;
         let or_canon = std::fs::canonicalize(or).unwrap_or_else(|_| or.clone());
         if ir_canon == or_canon {
-            return Err(
-                "--input-root and --output-root resolve to the same directory; \
+            return Err("--in-dir and --out-dir resolve to the same directory; \
                  use --in-place instead"
-                    .into(),
-            );
+                .into());
         }
     }
     Ok(())
@@ -1116,7 +1135,7 @@ fn run_decode(
                 return Err("--in-place cannot be used with stdin input".into());
             }
             if output_root.is_some() {
-                return Err("--output-root cannot be used with stdin input".into());
+                return Err("--out-dir cannot be used with stdin input".into());
             }
             let mut data = Vec::new();
             io::stdin()
@@ -1160,7 +1179,7 @@ fn run_decode(
             } else {
                 if !in_place && output_root.is_none() {
                     return Err(
-                        "multiple input files require --in-place (-i) or --output-root (-O)".into(),
+                        "multiple input files require --in-place (-i) or --out-dir (-O)".into(),
                     );
                 }
                 run_batch(
@@ -1215,7 +1234,7 @@ fn run_decode(
             return Err("--in-place cannot be used with stdin input".into());
         }
         if output_root.is_some() {
-            return Err("--output-root cannot be used with stdin input".into());
+            return Err("--out-dir cannot be used with stdin input".into());
         }
         let mut data = Vec::new();
         io::stdin()
@@ -1228,12 +1247,12 @@ fn run_decode(
                 InferOutcome::Ambiguous(tied) => {
                     let mut rep = InferFailureReporter::new();
                     rep.report_ambiguous("<stdin>", &tied, detailed_score);
-                    std::process::exit(if strict { 1 } else { 0 });
+                    std::process::exit(if strict { 3 } else { 0 });
                 }
                 InferOutcome::BelowThreshold { best, threshold } => {
                     let mut rep = InferFailureReporter::new();
                     rep.report_below_threshold("<stdin>", &best, threshold, detailed_score);
-                    std::process::exit(if strict { 1 } else { 0 });
+                    std::process::exit(if strict { 3 } else { 0 });
                 }
                 InferOutcome::Unique(inferred) => {
                     let lookup = inferred.fqdn.trim_start_matches('.');
@@ -1279,13 +1298,13 @@ fn run_decode(
                 InferOutcome::Ambiguous(tied) => {
                     let mut rep = InferFailureReporter::new();
                     rep.report_ambiguous(&f.label(), &tied, detailed_score);
-                    std::process::exit(if strict { 1 } else { 0 });
+                    std::process::exit(if strict { 3 } else { 0 });
                 }
                 InferOutcome::BelowThreshold { best, threshold } => {
                     let mut rep = InferFailureReporter::new();
                     let path = f.label();
                     rep.report_below_threshold(&path, &best, threshold, detailed_score);
-                    std::process::exit(if strict { 1 } else { 0 });
+                    std::process::exit(if strict { 3 } else { 0 });
                 }
                 InferOutcome::Unique(inferred) => {
                     let lookup = inferred.fqdn.trim_start_matches('.');
@@ -1316,7 +1335,7 @@ fn run_decode(
 
     // Batch mode.
     if !in_place && output_root.is_none() {
-        return Err("multiple input files require --in-place (-i) or --output-root (-O)".into());
+        return Err("multiple input files require --in-place (-i) or --out-dir (-O)".into());
     }
 
     if auto_infer {
@@ -1368,7 +1387,7 @@ fn run_encode(
             return Err("--in-place cannot be used with stdin input".into());
         }
         if output_root.is_some() {
-            return Err("--output-root cannot be used with stdin input".into());
+            return Err("--out-dir cannot be used with stdin input".into());
         }
         let mut data = Vec::new();
         io::stdin()
@@ -1397,7 +1416,7 @@ fn run_encode(
     }
 
     if !in_place && output_root.is_none() {
-        return Err("multiple input files require --in-place (-i) or --output-root (-O)".into());
+        return Err("multiple input files require --in-place (-i) or --out-dir (-O)".into());
     }
 
     run_batch(
@@ -1781,8 +1800,10 @@ impl InferFailureReporter {
     /// - 0: no failures, or warnings without --strict
     /// - 1: hard errors, or warnings with --strict
     fn exit_code(&self, strict: bool) -> i32 {
-        if self.had_hard_error || (self.had_warning && strict) {
+        if self.had_hard_error {
             1
+        } else if self.had_warning && strict {
+            3
         } else {
             0
         }

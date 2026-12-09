@@ -153,25 +153,20 @@ pub fn complete_dir_path(incomplete: &OsStr) -> Vec<CompletionCandidate> {
     complete_path_under(incomplete, &base, None, true)
 }
 
-/// Complete message type names, against the same descriptor set a real
-/// run would resolve (`run.rs`'s order, and the one `Cli::descriptor`
-/// documents):
+/// Complete message type names, against the same database a real run
+/// would resolve ([`prototools_complete::db::for_completion`], the order
+/// `Cli::descriptor` documents), then the deprecated
+/// `PROTOTEXT_DEFAULT_DESCRIPTOR`, then the embedded descriptor: all
+/// `google.protobuf.*` types.
 ///
-/// 1. `--descriptor-set` / `--descriptor` on the partial command line;
-/// 2. `PROTOTEXT_DESCRIPTOR_SET`, which is what the flag declares as its
-///    `env`, then the deprecated `PROTOTEXT_DEFAULT_DESCRIPTOR`;
-/// 3. the embedded descriptor — all `google.protobuf.*` types.
-///
-/// Step 2 named only the *deprecated* variable until 2026-08-10, so a
-/// session pointed at googleapis through `PROTOTEXT_DESCRIPTOR_SET`
-/// completed `--type` against the built-in `google.protobuf.*` list
-/// instead. The fallback made that look like a working completion rather
-/// than a missing one, which is why it went unnoticed.
+/// The completer once named only the deprecated variable, so a session
+/// pointed at googleapis through the current one completed `--type`
+/// against the built-in list instead. The fallback made that look like a
+/// working completion rather than a missing one.
 pub fn complete_type_names(incomplete: &OsStr) -> Vec<CompletionCandidate> {
-    let bytes: std::borrow::Cow<[u8]> = if let Some(path) = flag_value(None, "--descriptor-set")
-        .or_else(|| flag_value(None, "--descriptor"))
-        .or_else(|| std::env::var_os("PROTOTEXT_DESCRIPTOR_SET"))
-        .or_else(|| std::env::var_os("PROTOTEXT_DEFAULT_DESCRIPTOR"))
+    let bytes: std::borrow::Cow<[u8]> = if let Some(path) =
+        prototools_complete::db::for_completion()
+            .or_else(|| std::env::var_os("PROTOTEXT_DEFAULT_DESCRIPTOR"))
     {
         match std::fs::read(&path) {
             Ok(b) => std::borrow::Cow::Owned(b),
@@ -191,10 +186,12 @@ pub fn complete_type_names(incomplete: &OsStr) -> Vec<CompletionCandidate> {
 
 /// Complete positional PATH arguments.
 ///
-/// If `--input-root`/`-I` is already present in the partial command line,
-/// complete relative to that directory.  Otherwise complete relative to cwd.
+/// If `--in-dir` (or its former `-I`, `--input-root`) is already present in
+/// the partial command line, complete relative to that directory.
+/// Otherwise complete relative to cwd.
 pub fn complete_input_paths(incomplete: &OsStr) -> Vec<CompletionCandidate> {
-    let base = flag_value(Some("-I"), "--input-root")
+    let base = flag_value(None, "--in-dir")
+        .or_else(|| flag_value(Some("-I"), "--input-root"))
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .or_else(|| std::env::current_dir().ok())
@@ -204,11 +201,10 @@ pub fn complete_input_paths(incomplete: &OsStr) -> Vec<CompletionCandidate> {
 
 #[cfg(test)]
 mod tests {
-    /// `--descriptor-set` declares `env = "PROTOTEXT_DESCRIPTOR_SET"`
-    /// (`lib.rs`), and `run` falls back to the deprecated
-    /// `PROTOTEXT_DEFAULT_DESCRIPTOR` only when the new one is absent.
-    /// The completer named the deprecated one alone, so it resolved a
-    /// different descriptor set than the launch it was completing for.
+    /// `--db` declares `env = PROTOTOOLS_DB` (`lib.rs`), and the
+    /// completer reads the database through `db::for_completion`, which
+    /// consults that variable: the completion and the run read the same
+    /// database.
     #[test]
     fn the_completer_reads_the_env_var_the_flag_declares() {
         use clap::CommandFactory;
@@ -216,13 +212,13 @@ mod tests {
         let cmd = crate::Cli::command();
         let arg = cmd
             .get_arguments()
-            .find(|a| a.get_long() == Some("descriptor-set"))
-            .expect("--descriptor-set exists");
+            .find(|a| a.get_long() == Some("db"))
+            .expect("--db exists");
 
         assert_eq!(
             arg.get_env().map(|e| e.to_string_lossy().into_owned()),
-            Some("PROTOTEXT_DESCRIPTOR_SET".to_string()),
-            "the name complete_type_names must consult first"
+            Some(prototools_complete::db::ENV.to_string()),
+            "the name db::for_completion consults first"
         );
     }
 }

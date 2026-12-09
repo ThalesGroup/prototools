@@ -211,6 +211,9 @@ pub struct Output {
     pub quiet: bool,
     /// `--schema-db-out`: the database's path.
     pub schema_db: Option<PathBuf>,
+    /// The directory its graph and index go in: `--db-out`'s directory, or
+    /// `--schema-db-out`'s stub (spec 0553 F15).
+    pub schema_db_dir: Option<PathBuf>,
     /// Phase 6's `schema_db_extra_nodes`: the WKT dependencies the
     /// database adds.
     pub extra_nodes: Vec<usize>,
@@ -459,8 +462,8 @@ pub fn run(shared: &Shared<'_>, output: &Output, events: &mut Events) -> Result<
             // Every summoned file loaded, rendered or not (spec 0430 S1).
             write_scoring_yaml(shared, out_repo, events)?;
         }
-        if let Some(db) = &output.schema_db {
-            crate::schema_db::build(shared, output, collected, db, events, speculation, protos)?;
+        if output.schema_db.is_some() {
+            crate::schema_db::build(shared, output, collected, events, speculation, protos)?;
         }
         Ok(())
     })

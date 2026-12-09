@@ -400,7 +400,10 @@ fn prune_is_what_drop_was_and_drop_says_so() {
     let (ok, out, err) = git_seriate(&repo, &["drop", "--glob", "s3"]);
     assert!(ok, "{err}");
     assert!(out.contains("deleted s3"), "{out}");
-    assert!(err.contains("drop is now prune"), "{err}");
+    assert!(
+        err.contains("git seriate: deprecated: drop: use prune\n"),
+        "{err}"
+    );
     // Pruned, not forgotten: the history still holds them.
     assert_eq!(
         subjects(&repo, "main/default"),

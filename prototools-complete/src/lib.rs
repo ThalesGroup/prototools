@@ -18,6 +18,8 @@
 //! unchanged.
 
 pub mod args;
+pub mod db;
+pub mod deprecated;
 pub mod inventory;
 pub mod range;
 pub mod stdout;

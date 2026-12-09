@@ -5,7 +5,7 @@
 # Beat: guided walk through bob/logfile against alice/app.desc.
 #
 # Invocation:
-#   protolens --descriptor-set alice/app.desc bob/logfile \
+#   protolens --db alice/app.desc bob/logfile \
 #       --script beats/app.desc
 #
 # The root type is not in alice/app.desc — it is Bob's own log envelope,
@@ -14,7 +14,7 @@
 # the cues as far as alice/app.desc can take them.
 #
 # Re-pin (must print nothing):
-#   protolens --descriptor-set alice/app.desc bob/logfile \
+#   protolens --db alice/app.desc bob/logfile \
 #       --script beats/app.desc script \
 #     | grep 'error:'
 

@@ -4,18 +4,21 @@ Generated from the parser by its inventory test (spec 0552 S1); do not edit. `PR
 
 ## `protoback instantiate`
 
-Generate pseudo-random binary protobuf instances from a .desc FileDescriptorSet.
+Generate pseudo-random binary protobuf instances of message types
 
-Help: `-h` 24 lines, `--help` 41 lines; spec numbers in `--help`: 0.
+Help: `-h` 16 lines, `--help` 42 lines; spec numbers in `--help`: 0.
 
 | argument | spellings | hidden spellings | value | default | possible values | env | traits | help |
 |---|---|---|---|---|---|---|---|---|
-| `descriptor_set` | `--descriptor-set` |  | `DESCRIPTOR_SET` |  |  |  |  | Path to the .desc FileDescriptorSet to load. [env: PROTOTEXT_DESCRIPTOR_SET] |
-| `descriptor_deprecated` | `--descriptor` |  | `DESCRIPTOR_DEPRECATED` |  |  |  | hidden | Deprecated alias for --descriptor-set. |
-| `output_root` | `-O`, `--output-root` |  | `OUTPUT_ROOT` |  |  |  |  | Root directory for output files (default: current directory). |
-| `seed` | `--seed` |  | `SEED` | `0` |  |  |  | PRNG seed (default: 0). |
-| `max_depth` | `--max-depth` |  | `MAX_DEPTH` | `4` |  |  |  | Maximum recursion depth for nested messages (default: 4). |
-| `max_repeated` | `--max-repeated` |  | `MAX_REPEATED` | `3` |  |  |  | Maximum number of elements for repeated fields (default: 3). |
-| `quiet` | `-q`, `--quiet` |  |  | `false` |  |  |  | Suppress per-file progress messages. |
-| `fqdns` | `position 1` |  | `FQDNS` |  |  |  | required, repeatable, several |  |
+| `db` | `-d`, `--db` |  | `FILE` |  |  | `PROTOTOOLS_DB` |  | The database to draw from: a FileDescriptorSet, or a directory as `protoback --db-out` writes it. Else PROTOTOOLS_DB, then PROTOTEXT_DESCRIPTOR_SET |
+| `descriptor_set_old` | `--descriptor-set` |  | `FILE` |  |  |  | hidden | Former spelling of --db |
+| `descriptor_old` | `--descriptor` |  | `FILE` |  |  |  | hidden | Former spelling of --db |
+| `output_root` | `-O`, `--out-dir` |  | `DIR` |  |  |  |  | Directory the instances are written under (default: the current directory) |
+| `output_root_old` | `--output-root` |  | `DIR` |  |  |  | hidden | Former spelling of --out-dir |
+| `rng_seed` | `--rng-seed` |  | `N` |  |  |  |  | The pseudo-random generator's seed |
+| `seed_old` | `--seed` |  | `N` |  |  |  | hidden | Former spelling of --rng-seed |
+| `max_depth` | `--max-depth` |  | `N` | `4` |  |  |  | Maximum recursion depth for nested messages |
+| `max_repeated` | `--max-repeated` |  | `N` | `3` |  |  |  | Maximum number of elements for repeated fields |
+| `quiet` | `-q`, `--quiet` |  |  | `false` |  |  |  | Say less on stderr: no progress, notes or warnings, and no paths on stdout. Errors and deprecation lines are always printed |
+| `fqdns` | `position 1` |  | `TYPE` |  |  |  | required, repeatable, several | The message types to instantiate, fully qualified (leading dot optional) |
 

@@ -26,7 +26,8 @@ pub struct BlobArg {
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct GuessType {
     pub blob: BlobArg,
-    /// How many candidates to list, best first (default 5).
+    /// How many candidates to list, best first.
+    #[schemars(extend("default" = 5))]
     pub top: Option<usize>,
     /// Rank only types whose full name matches one of these globs
     /// (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then
@@ -36,9 +37,11 @@ pub struct GuessType {
     /// (`foo/bar/*.proto`); with `candidates`, a type matching either is
     /// one.
     pub candidate_files: Option<Vec<String>>,
-    /// A descriptor set to use instead of the server's (a relative path
-    /// is relative to the server's first root).
-    pub descriptor_set: Option<String>,
+    /// The database to use instead of the server's: a descriptor set, or a
+    /// directory as `protoback --db-out` writes it (a relative path is
+    /// relative to the server's first root).
+    #[serde(alias = "descriptor_set")]
+    pub db: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -57,28 +60,36 @@ pub struct Decode {
     /// Decode only this field: field numbers, `3[2]/1` for the third
     /// occurrence of field 3, then its field 1 (`3` is `3[0]`).
     pub field: Option<String>,
-    /// Levels decoded below the root (default 4); deeper messages are
-    /// listed with `cut`.
+    /// Levels decoded below the root; deeper messages are listed with
+    /// `cut`.
+    #[schemars(extend("default" = 4))]
     pub max_depth: Option<usize>,
-    /// Fields per result (default 200); `cursor` continues.
+    /// Fields per result; `cursor` continues.
+    #[schemars(extend("default" = 200))]
     pub max_fields: Option<usize>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
-    /// A descriptor set to use instead of the server's (a relative path
-    /// is relative to the server's first root).
-    pub descriptor_set: Option<String>,
+    /// The database to use instead of the server's: a descriptor set, or a
+    /// directory as `protoback --db-out` writes it (a relative path is
+    /// relative to the server's first root).
+    #[serde(alias = "descriptor_set")]
+    pub db: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct ShowType {
     /// A type's full name, or a short name.
-    pub name: String,
-    /// Levels of referenced types to describe too (default 1): the first
-    /// in full, the others by name and field count.
+    #[serde(alias = "name")]
+    pub r#type: String,
+    /// Levels of referenced types to describe too: the first in full, the
+    /// others by name and field count.
+    #[schemars(extend("default" = 1))]
     pub depth: Option<usize>,
-    /// A descriptor set to use instead of the server's (a relative path
-    /// is relative to the server's first root).
-    pub descriptor_set: Option<String>,
+    /// The database to use instead of the server's: a descriptor set, or a
+    /// directory as `protoback --db-out` writes it (a relative path is
+    /// relative to the server's first root).
+    #[serde(alias = "descriptor_set")]
+    pub db: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -120,8 +131,8 @@ pub struct Findings {
     /// Sweep only this field and what is under it (field numbers, as in
     /// decode).
     pub field: Option<String>,
-    /// Nodes swept per result (default 200), outermost first; `cursor`
-    /// continues.
+    /// Nodes swept per result, outermost first; `cursor` continues.
+    #[schemars(extend("default" = 200))]
     pub max_nodes: Option<usize>,
     /// Sweep only nodes of at least this many bytes (their payload): how
     /// to spend `max_nodes` on the large nodes rather than on small ones.
@@ -134,12 +145,15 @@ pub struct Findings {
     /// Sweep the nodes under a node with no type too; by default they are
     /// left out and its finding counts them as `collapsed` (`field` on it
     /// expands it one level).
+    #[schemars(extend("default" = false))]
     pub expand_unknown: Option<bool>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
-    /// A descriptor set to use instead of the server's (a relative path
-    /// is relative to the server's first root).
-    pub descriptor_set: Option<String>,
+    /// The database to use instead of the server's: a descriptor set, or a
+    /// directory as `protoback --db-out` writes it (a relative path is
+    /// relative to the server's first root).
+    #[serde(alias = "descriptor_set")]
+    pub db: Option<String>,
 }
 
 /// An integer given as a number or as a string, decimal or `0x`

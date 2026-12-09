@@ -92,7 +92,21 @@ fn test_fail_on_completes_the_run_then_exits_3() {
         );
         assert!(inp.parent().unwrap().join("out/a.proto").exists());
         if !quiet.is_empty() {
-            assert!(!r.stderr.contains("Warning ["), "{}", r.stderr);
+            // Under -q, only the warnings --fail-on turned into the failure
+            // are printed, with the deprecation line (spec 0553 C2, C7).
+            let warnings: Vec<&str> = r
+                .stderr
+                .lines()
+                .filter(|l| l.starts_with("Warning ["))
+                .collect();
+            assert!(
+                !warnings.is_empty()
+                    && warnings
+                        .iter()
+                        .all(|w| w.starts_with("Warning [T4]") || w.starts_with("Warning [W22]")),
+                "{}",
+                r.stderr
+            );
         }
     }
 }

@@ -16,7 +16,7 @@ use walkdir::WalkDir;
 pub struct InputFile {
     /// Absolute path to the input file.
     pub abs: PathBuf,
-    /// Path relative to `--input-root` (or cwd), used to build the output path.
+    /// Path relative to `--in-dir` (or cwd), used to build the output path.
     /// With a range, it ends in `@ORIGIN` (spec 0542 S4, 0548 S8).
     pub rel: PathBuf,
     /// What to read of it, from `FILE@ORIGIN`: a range, members, or both
@@ -54,7 +54,7 @@ pub fn refuse_ranges(files: &[InputFile], why: &str) -> Result<(), String> {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Expand a single positional PATH (file, glob, or directory) into one or more
-/// [`InputFile`]s.  `base` is the `--input-root` directory (or cwd when absent).
+/// [`InputFile`]s.  `base` is the `--in-dir` directory (or cwd when absent).
 ///
 /// `FILE@START..END` names a range of one file (spec 0542 S2, S4).
 pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
@@ -98,7 +98,7 @@ pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
     let raw_path = Path::new(raw);
 
     if raw_path.is_absolute() {
-        // Absolute paths are accepted only when --input-root is absent (the
+        // Absolute paths are accepted only when --in-dir is absent (the
         // caller enforces the restriction before calling this function).
         if raw_path.is_dir() {
             return expand_dir(raw_path, raw_path.parent().unwrap_or(raw_path));
@@ -139,7 +139,7 @@ pub fn expand_path(raw: &str, base: &Path) -> Result<Vec<InputFile>, String> {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /// Walk `root`, yielding one [`InputFile`] per regular file.  `base` is the
-/// anchor used to compute relative paths (typically `--input-root` or cwd).
+/// anchor used to compute relative paths (typically `--in-dir` or cwd).
 fn walk_files<'a>(root: &'a Path, base: &'a Path) -> impl Iterator<Item = InputFile> + use<'a> {
     WalkDir::new(root)
         .follow_links(false)

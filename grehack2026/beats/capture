@@ -15,7 +15,7 @@
 # Step text is written for a 120-column line (spec 0400).
 #
 # Invocation (from grehack2026.sh):
-#   protolens --descriptor-set life.desc capture/000001-request.pb \
+#   protolens --db life.desc capture/000001-request.pb \
 #       --script beats/capture
 
 title: Reading one message with protolens

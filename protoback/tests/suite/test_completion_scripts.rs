@@ -82,8 +82,12 @@ fn test_s3_s4_responses_carry_protobacks_types() {
             &["--", "protoback", "-I", "descs", ""],
             Some(&dir),
         );
+        // The subcommands may be offered too (spec 0553 C1).
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[..2], ["a.pb", "sub/"], "{shell}:\n{out}");
+        assert!(
+            lines.contains(&"a.pb") && lines.contains(&"sub/"),
+            "{shell}:\n{out}"
+        );
         assert!(!out.contains("notes.txt"), "{shell}:\n{out}");
     }
 }

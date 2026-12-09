@@ -46,26 +46,39 @@ fn closed(e: io::Error) -> io::Error {
     e
 }
 
-/// `print!` over [`Stdout`]: panics on an error other than a closed
-/// reader, as `print!` does.
+/// Ends the process after a write to stdout failed for a reason other
+/// than a closed reader (a full disk, say): the error on stderr, exit 1
+/// (spec 0553 C4, F31). A panic, exit 101, would read as a bug.
+pub fn failed(e: &io::Error) -> ! {
+    eprintln!("error: writing to standard output: {e}");
+    std::process::exit(1);
+}
+
+/// Whether an output path names stdout: `-` (spec 0553 C3).
+pub fn is_stdout(path: &std::path::Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+/// `print!` over [`Stdout`]. On an error other than a closed reader, the
+/// error on stderr and exit 1 ([`failed`]).
 #[macro_export]
 macro_rules! out {
     ($($arg:tt)*) => {{
         use ::std::io::Write as _;
         if let Err(e) = write!($crate::stdout::Stdout::lock(), $($arg)*) {
-            panic!("failed printing to stdout: {e}");
+            $crate::stdout::failed(&e);
         }
     }};
 }
 
-/// `println!` over [`Stdout`]: panics on an error other than a closed
-/// reader, as `println!` does.
+/// `println!` over [`Stdout`]. On an error other than a closed reader,
+/// the error on stderr and exit 1 ([`failed`]).
 #[macro_export]
 macro_rules! outln {
     ($($arg:tt)*) => {{
         use ::std::io::Write as _;
         if let Err(e) = writeln!($crate::stdout::Stdout::lock(), $($arg)*) {
-            panic!("failed printing to stdout: {e}");
+            $crate::stdout::failed(&e);
         }
     }};
 }

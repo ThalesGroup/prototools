@@ -84,6 +84,17 @@ pub fn warning(message: &str) {
     }
 }
 
+/// Whether `--quiet` was given.
+pub fn is_quiet() -> bool {
+    quiet()
+}
+
+/// A warning `--fail-on` turned into the failure: printed under `--quiet`
+/// too, as an error is (spec 0553 C2).
+pub fn promoted(message: &str) {
+    print(message, Style::Warning);
+}
+
 /// `cli_info`.
 pub fn info(message: &str) {
     print(message, Style::Plain);

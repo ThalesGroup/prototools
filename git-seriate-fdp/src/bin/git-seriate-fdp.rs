@@ -6,6 +6,7 @@
 //! executables (spec 0453 S5). Every `git seriate` command, with the
 //! descriptor plugins, plus `extract`.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -25,25 +26,26 @@ enum Fdp {
         #[arg(long)]
         id: Option<String>,
         /// Seconds since the epoch; the file's modification time by default.
-        #[arg(long)]
+        #[arg(long, value_name = "SECONDS")]
         build_time: Option<i64>,
         /// A revision number that grows with time, when the source has
         /// one: recorded and shown, not used to sort.
-        #[arg(long)]
+        #[arg(long, value_name = "N")]
         order_hint: Option<u64>,
         /// What to extract again to refresh this snapshot.
-        #[arg(long)]
+        #[arg(long, value_name = "NAME")]
         group: Option<String>,
         /// KEY=VALUE, shown, never interpreted; repeatable.
         #[arg(long = "meta", value_name = "KEY=VALUE")]
         metadata: Vec<String>,
-        /// Require fields in number order, as protoc writes them (spec
-        /// 0449): for inputs known to come from protoc.
+        /// Require fields in number order, as protoc writes them: for
+        /// inputs known to come from protoc.
         #[arg(long)]
         increasing_field_numbers: bool,
-        /// Look into zip and gzip members too, nested up to 3 deep (spec
-        /// 0480). Each descriptor found in one records its origin; changes
-        /// what a snapshot holds, so a choice to make once for a history.
+        /// Look into zip, gzip and zstd members and Java class files too,
+        /// nested up to 3 deep. Each descriptor found in one records its
+        /// origin; changes what a snapshot holds, so a choice to make once
+        /// for a history.
         #[arg(long)]
         inflate: bool,
         /// Write the snapshots as an archive of a bare repository to FILE,
@@ -53,36 +55,39 @@ enum Fdp {
         tar_out: Option<PathBuf>,
         /// `sets`: each framed set an input embeds is a snapshot of its own,
         /// `<input>!set@<start>`, the rest keeping the input's identity;
-        /// `none`: each input whole (spec 0495 S2).
+        /// `none`: each input whole.
         #[arg(long, value_name = "HOW", default_value = "sets",
               value_parser = ["sets", "none"])]
         split: String,
         /// One snapshot of every file, named ID: the files are one build,
-        /// such as a runfiles tree's modules (spec 0495 S3).
+        /// such as a runfiles tree's modules.
         #[arg(long, value_name = "ID", conflicts_with = "id")]
         as_one: Option<String>,
         /// The files to scan, one per line, from FILE, or standard input for
         /// -: for more than a command line holds.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long = "from", value_name = "FILE")]
         files_from: Option<PathBuf>,
+        /// Former spelling of --from.
+        #[arg(long = "files-from", value_name = "FILE", hide = true)]
+        files_from_old: Option<PathBuf>,
         /// The executables, libraries or other files to scan.
-        #[arg(required_unless_present = "files_from")]
+        #[arg(value_name = "FILE", required_unless_present_any = ["files_from", "files_from_old"])]
         files: Vec<PathBuf>,
     },
     /// Experimental: what each FILE tells about where its descriptors come from.
     ///
-    /// One JSON line per file, beyond what the descriptors say (spec 0492).
+    /// One JSON line per file, beyond what the descriptors say.
     /// Experimental: the format may change without notice in any release.
     ///
-    /// Go's `descriptor_vars` (spec 0508), `[package, suffix]` for each
+    /// Go's `descriptor_vars`, `[package, suffix]` for each
     /// `<package>.fileDescriptor<suffix>` the file's symbol strings hold:
     /// `_` and 16 hex digits names the copy whose file name's SHA-256 begins
     /// with those 8 bytes, registered by that package; `_<name>_` and 16, a
     /// package and a stem, whose hash pairs nothing known; digits alone, a
     /// package only. Stripped builds have none.
     Hints {
-        /// The executables to read.
-        #[arg(required = true)]
+        /// The executables to read; `-` reads one from standard input.
+        #[arg(value_name = "FILE", required = true)]
         files: Vec<PathBuf>,
     },
     /// Which snapshots keep source-only options, and which strip them.
@@ -93,7 +98,7 @@ enum Fdp {
     /// empty `features {}` protoc leaves) or `unknown`. Only `keeps` is
     /// stable: the others move as the store grows. Which options are
     /// source-only is read from every descriptor.proto the store holds, and
-    /// ours (spec 0531). A summary of counts goes to standard error.
+    /// ours. A summary of counts goes to standard error.
     Retention {
         /// The `keeps` snapshots as `<identity> <LINEAGE>` lines, for `git
         /// seriate lineage set --from -`; only those in no lineage yet.
@@ -115,7 +120,7 @@ enum Fdp {
     Advise {
         /// The history, or one of its lineages, H/L; the current one by
         /// default.
-        #[arg(long)]
+        #[arg(long, value_name = "HISTORY")]
         into: Option<String>,
         /// Over a history, a lineage to combine, repeatable, in order, the
         /// first holding a path winning it; `default` alone if none is
@@ -123,27 +128,69 @@ enum Fdp {
         #[arg(long = "lineage", value_name = "NAME")]
         lineages: Vec<String>,
         /// Write fixups.yaml and STATUS.md into DIR.
-        #[arg(long, value_name = "DIR")]
+        #[arg(short = 'O', long = "out-dir", value_name = "DIR")]
         out: Option<PathBuf>,
+        /// Former spelling of --out-dir.
+        #[arg(long = "out", value_name = "DIR", hide = true)]
+        out_old: Option<PathBuf>,
         /// The actions as JSON.
         #[arg(long)]
         json: bool,
-        /// Only check whether the generated files in --out (or .) are
-        /// current.
+        /// Only check whether the generated files in --out-dir (or .) are
+        /// current: exit 0 if they are, 1 if not, 2 for an error.
         #[arg(long)]
         check: bool,
-        /// A protoback report of a build with the current fixups.yaml.
-        #[arg(long, value_name = "FILE")]
+        /// A protoback report (--report-out) of a build with the current
+        /// fixups.yaml.
+        #[arg(long = "report-out", value_name = "FILE")]
         report: Option<PathBuf>,
-        /// With --report: exit 1 if the build found what advise didn't
-        /// foresee (a finding attached to no problem, an idle directive),
-        /// listed under "Not foreseen:".
-        #[arg(long, requires = "report")]
+        /// Former spelling of --report-out.
+        #[arg(long = "report", value_name = "FILE", hide = true)]
+        report_old: Option<PathBuf>,
+        /// With --report-out: count as a problem what the build found and
+        /// advise didn't foresee (a finding attached to no problem, an idle
+        /// directive), listed under "Not foreseen:".
+        #[arg(long)]
         strict: bool,
     },
 }
 
+/// An old spelling folded into its new one (spec 0553 C7): C7's line; both
+/// given, a usage error.
+fn old_spelling<T>(new: Option<T>, new_name: &str, old: Option<T>, old_name: &str) -> Option<T> {
+    match (new, old) {
+        (Some(_), Some(_)) => {
+            eprintln!("error: {old_name} and {new_name} both given: give {new_name} only");
+            std::process::exit(2);
+        }
+        (None, Some(v)) => {
+            git_seriate::cli::deprecated_line(old_name, new_name);
+            Some(v)
+        }
+        (new, None) => new,
+    }
+}
+
+/// The subcommand named on the command line, past the global options and
+/// `-C`'s value, before clap parses it.
+fn subcommand_named() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "-C" || a == "--chdir" {
+            args.next();
+        } else if !a.starts_with('-') {
+            return Some(a);
+        }
+    }
+    None
+}
+
 fn main() -> ExitCode {
+    // `advise` is a predicate: its 1 is an answer, and any error exits 2
+    // (spec 0553 C4, F27).
+    if subcommand_named().as_deref() == Some("advise") {
+        git_seriate::cli::set_error_status(2);
+    }
     git_seriate::cli::run::<Fdp>(
         "git seriate-fdp",
         git_seriate_fdp::kit,
@@ -164,7 +211,15 @@ fn main() -> ExitCode {
             ) = match command {
                 Fdp::Hints { files } => {
                     for file in files {
-                        let bytes = std::fs::read(&file).map_err(|e| {
+                        // `-` reads standard input (spec 0553 C3).
+                        let read = if file.as_os_str() == "-" {
+                            let mut data = Vec::new();
+                            std::io::Read::read_to_end(&mut std::io::stdin(), &mut data)
+                                .map(|_| data)
+                        } else {
+                            std::fs::read(&file)
+                        };
+                        let bytes = read.map_err(|e| {
                             Error::Io(std::io::Error::new(
                                 e.kind(),
                                 format!("{}: {e}", file.display()),
@@ -189,18 +244,27 @@ fn main() -> ExitCode {
                     };
                     let (out, summary) = git_seriate_fdp::retention::run(repo, &options)?;
                     out!("{out}");
-                    eprint!("{summary}");
+                    // A diagnostic: `-q` hides it (spec 0553 C2, F30).
+                    write!(git_seriate::cli::notes(), "{summary}")?;
                     return Ok(());
                 }
                 Fdp::Advise {
                     into,
                     lineages,
                     out,
+                    out_old,
                     json,
                     check,
                     report,
+                    report_old,
                     strict,
                 } => {
+                    let out = old_spelling(out, "-O, --out-dir", out_old, "--out");
+                    let report = old_spelling(report, "--report-out", report_old, "--report");
+                    if strict && report.is_none() {
+                        eprintln!("error: --strict needs --report-out");
+                        std::process::exit(2);
+                    }
                     let options = advise::Options {
                         into,
                         lineages,
@@ -231,6 +295,7 @@ fn main() -> ExitCode {
                     split,
                     as_one,
                     files_from,
+                    files_from_old,
                     files,
                 } => (
                     id,
@@ -243,7 +308,7 @@ fn main() -> ExitCode {
                     tar_out,
                     split,
                     as_one,
-                    files_from,
+                    old_spelling(files_from, "--from", files_from_old, "--files-from"),
                     files,
                 ),
             };
@@ -296,8 +361,9 @@ fn main() -> ExitCode {
             if let Some(out) = &tar_out {
                 archive.write_to_path(out)?;
             }
+            let mut notes = git_seriate::cli::notes();
             for w in &warnings {
-                eprintln!("warning: {w}");
+                writeln!(notes, "warning: {w}")?;
             }
             // Standard output holds the archive with `--tar-out -`.
             let say = |line: String| {
@@ -319,7 +385,7 @@ fn main() -> ExitCode {
                 match o.added {
                     Added::Written { identity, rejected } => {
                         for r in &rejected {
-                            eprintln!("{}: refused {} ({})", o.input, r.name, r.reason);
+                            writeln!(notes, "{}: refused {} ({})", o.input, r.name, r.reason)?;
                         }
                         say(format!("added {identity}"));
                     }
@@ -350,5 +416,13 @@ mod inventory {
             git_seriate::cli::command::<super::Fdp>("git seriate-fdp"),
             &path,
         );
+    }
+
+    /// The help keeps spec 0553 C6.
+    #[test]
+    fn help_lint() {
+        prototools_complete::inventory::assert_lint_clean(git_seriate::cli::command::<super::Fdp>(
+            "git seriate-fdp",
+        ));
     }
 }

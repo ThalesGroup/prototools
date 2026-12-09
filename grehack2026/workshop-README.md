@@ -21,7 +21,7 @@ guide, including how to start the container, is `SETUP.md`:
 
 `$PROTOTEXT_DESCRIPTOR_SET` (the well-known types) is the default schema
 database; `$PROTOTEXT_GOOGLEAPIS_SET` holds all of googleapis, for
-`--descriptor-set`.
+`--db`.
 
 ## Where things are
 

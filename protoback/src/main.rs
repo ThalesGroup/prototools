@@ -246,19 +246,18 @@ fn main() -> ExitCode {
         .complete();
     // PROTOBACK_GEN_MAN=<dir>: the man pages (spec 0433 S7).
     man::generate_and_exit_if_requested();
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("instantiate") {
-        let mut sub = vec!["protoback instantiate".to_string()];
-        sub.extend(args.into_iter().skip(2));
-        return instantiate::main(sub);
-    }
     // Matches kept: a profile fills in only what the command line left at
     // its default (spec 0447 S6).
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
-    let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
+    let mut cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
+    // `protoback instantiate`, a subcommand of its own options (spec 0432
+    // S1, 0553 C1).
+    if let Some(cli::Sub::Instantiate(sub)) = cli.command.take() {
+        return instantiate::run(sub, &matches);
+    }
     let explicit = |id: &str| {
         matches!(
             matches.value_source(id),
@@ -275,10 +274,118 @@ fn main() -> ExitCode {
     ]
     .into_iter()
     .filter(|id| explicit(id))
+    // `--descriptor`, the former spelling of `--descriptor-proto`, is as
+    // explicit (spec 0553 C7).
+    .chain(explicit("descriptor_old").then_some("descriptor"))
     .collect();
     let code = protoback(cli, &explicit);
     report::finish(code);
     ExitCode::from(code)
+}
+
+/// The old spellings (spec 0553 C7): each folded into its new one, with
+/// C7's line, counted as W18; an old one with its new one, an error.
+fn old_spellings(cli: &mut Cli, events: &mut Events) -> Result<(), String> {
+    // `counted`: deprecated before spec 0553, so counted for `--fail-on`
+    // as before; the spellings 0553 deprecates are not, until 1.0.
+    fn one<T>(
+        events: &mut Events,
+        new: &mut Option<T>,
+        new_name: &str,
+        (old, old_name, counted): (Option<T>, &str, bool),
+    ) -> Result<(), String> {
+        if let Some(v) = old {
+            if new.is_some() {
+                return Err(format!(
+                    "{old_name} and {new_name} both given: give {new_name} only"
+                ));
+            }
+            events.deprecated(old_name, new_name, counted);
+            *new = Some(v);
+        }
+        Ok(())
+    }
+    fn many<T>(
+        events: &mut Events,
+        new: &mut Vec<T>,
+        new_name: &str,
+        old: Vec<T>,
+        old_name: &str,
+    ) -> Result<(), String> {
+        if !old.is_empty() {
+            if !new.is_empty() {
+                return Err(format!(
+                    "{old_name} and {new_name} both given: give {new_name} only"
+                ));
+            }
+            events.deprecated(old_name, new_name, false);
+            *new = old;
+        }
+        Ok(())
+    }
+    let proto_out_old = cli.proto_out_old.take();
+    one(
+        events,
+        &mut cli.proto_out,
+        "-O, --out-dir",
+        (proto_out_old, "--proto-out", false),
+    )?;
+    let output_root = cli.output_root_deprecated.take();
+    one(
+        events,
+        &mut cli.proto_out,
+        "-O, --out-dir",
+        (output_root, "--output-root", true),
+    )?;
+    let desc_root = std::mem::take(&mut cli.desc_root_old);
+    many(
+        events,
+        &mut cli.pb_path,
+        "-I, --import-root",
+        desc_root,
+        "--desc-root",
+    )?;
+    let pb_path = std::mem::take(&mut cli.pb_path_deprecated);
+    many(
+        events,
+        &mut cli.pb_path,
+        "-I, --import-root",
+        pb_path,
+        "--pb-path",
+    )?;
+    let filter = cli.filter_config_old.take();
+    one(
+        events,
+        &mut cli.filter_config,
+        "-f, --filter-config",
+        (filter, "-C", false),
+    )?;
+    let seeds = std::mem::take(&mut cli.seeds_old);
+    many(events, &mut cli.seeds, "--include", seeds, "-s, --seed")?;
+    let stumps = std::mem::take(&mut cli.stumps_old);
+    many(events, &mut cli.stumps, "--exclude", stumps, "-p, --prune")?;
+    let descriptor = cli.descriptor_old.take();
+    one(
+        events,
+        &mut cli.descriptor,
+        "--descriptor-proto",
+        (descriptor, "--descriptor", false),
+    )?;
+    let build = cli.build_schema_db_deprecated.take();
+    one(
+        events,
+        &mut cli.build_schema_db,
+        "--schema-db-out",
+        (build, "--build-schema-db", true),
+    )?;
+    let html = cli.emit_scoring_html_deprecated.take();
+    one(
+        events,
+        &mut cli.emit_scoring_html,
+        "--scoring-html-out",
+        (html, "--emit-scoring-html", true),
+    )?;
+    Ok(())
 }
 
 /// The run: its exit status, or, at its end, the process ended without
@@ -290,7 +397,8 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
     // this run, whatever ends it (spec 0446 S1).
     if let Some(path) = &cli.report_out {
         if let Err(e) = report::start(path) {
-            return usage(&e);
+            // The run's failure, not a usage error (spec 0553 F23).
+            return failed(&format!("Error: {e}"), |m| eprintln!("{m}"));
         }
     }
     // --fail-on's codes, each one of spec 0438's (S4: else a usage error).
@@ -310,7 +418,9 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
     if !cli.profile.is_empty() {
         let prof = match profile::load(&cli.profile) {
             Ok(p) => p,
-            Err(e) => return usage(&e),
+            // A profile that can't be loaded fails the run, exit 1 (spec
+            // 0553 F23).
+            Err(e) => return failed(&format!("Error: {e}"), |m| eprintln!("{m}")),
         };
         let unset = |id: &str| !explicit.contains(id);
         if let (Some(v), true) = (prof.strings.get("descriptor"), unset("descriptor")) {
@@ -367,22 +477,8 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
     // First: every warning from here on is counted (spec 0438 S4); the
     // deprecated options, in reproto's order.
     let mut events = Events::new(cli.detailed_warnings);
-    let deprecated: [(bool, &str); 3] = [
-        (
-            cli.output_root_deprecated.is_some(),
-            "--output-root is deprecated; use --proto-out",
-        ),
-        (
-            cli.build_schema_db_deprecated.is_some(),
-            "--build-schema-db is deprecated; use --schema-db-out",
-        ),
-        (
-            cli.emit_scoring_html_deprecated.is_some(),
-            "--emit-scoring-html is deprecated; use --scoring-html-out",
-        ),
-    ];
-    for (_, message) in deprecated.iter().filter(|(set, _)| *set) {
-        events.warn("W18", message);
+    if let Err(e) = old_spellings(&mut cli, &mut events) {
+        return usage(&e);
     }
     let dump_path = cli.dump_graph.clone();
     let out_repo = match proto_out(&cli) {
@@ -446,30 +542,24 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         return usage("--fdp-plugin-cmd and --fdp-plugin are mutually exclusive");
     }
     if cli.phase2_plugin_deprecated.is_some() {
-        events.warn(
-            "W18",
-            "--phase2-plugin is deprecated; use --fdp-plugin \
-             (protoback calls phase2_plugin(ctx, fdp) with ctx None)",
+        events.deprecated(
+            "--phase2-plugin",
+            "--fdp-plugin (protoback calls phase2_plugin(ctx, fdp) with ctx None)",
+            true,
         );
     }
     if cli.emit_scoring_graphs {
-        events.warn(
-            "W18",
-            "--emit-scoring-graphs is deprecated; use --emit-scoring-yaml",
-        );
+        events.deprecated("--emit-scoring-graphs", "--emit-scoring-yaml", true);
     }
     if cli.emit_pyvis.is_some() {
-        events.warn("W18", "--emit-pyvis is deprecated; use --scoring-html-out");
+        events.deprecated("--emit-pyvis", "--scoring-html-out", true);
     }
     if !cli.use_variant.is_empty() {
-        events.warn("W18", "--use-variant is deprecated; use --builtin");
+        events.deprecated("--use-variant", "--builtin", true);
     }
     // Spec 0447 S8: variants are gone.
     if cli.keep_descriptor_path {
-        events.warn(
-            "W18",
-            "--keep-descriptor-path is deprecated; use --target keep",
-        );
+        events.deprecated("--keep-descriptor-path", "--target keep", true);
     }
     if cli.proto_variant.is_some() {
         return usage(VARIANTS_GONE);
@@ -616,7 +706,7 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         descriptor_error: None,
         variant,
         keep_duplicates: cli.keep_duplicates,
-        build_schema_db: cli.build_schema_db.is_some() || cli.build_schema_db_deprecated.is_some(),
+        build_schema_db: db_layout(&cli).is_some(),
         go_root: cli.go_root.clone(),
         quiet: cli.quiet,
         debug: cli.debug,
@@ -734,10 +824,8 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         }
     }
 
-    let schema_db = cli
-        .build_schema_db
-        .clone()
-        .or(cli.build_schema_db_deprecated.clone());
+    let layout = db_layout(&cli);
+    let schema_db = layout.as_ref().map(|(desc, _)| desc.clone());
     // reproto's pool loads the summoned files as phase 7 renders them,
     // then the database's WKT dependencies as it renders those (spec 0430
     // S1, S4).
@@ -881,6 +969,7 @@ fn protoback(mut cli: Cli, explicit: &std::collections::HashSet<&'static str>) -
         write_variant_descriptor: !cli.no_emit_descriptor,
         jobs,
         schema_db,
+        schema_db_dir: layout.map(|(_, dir)| dir),
         quiet: cli.quiet,
         extra_nodes: run.schema_db_extra_nodes.clone(),
         scoring_html: cli
@@ -930,11 +1019,27 @@ fn exit_without_freeing(code: u8) -> ! {
     std::process::exit(i32::from(code))
 }
 
-/// A run done, its output written: exit status 3 when a `--fail-on` code
-/// occurred, after saying which (spec 0438 S4), `-q` or not.
+/// A run done, its output written: exit status 1 when an input named on
+/// the command line was not found (spec 0553 F26); else 3 when a
+/// `--fail-on` code occurred, after saying which (spec 0438 S4), `-q` or
+/// not, and under `-q` the warnings that caused it (spec 0553 C2).
 fn finish(events: &Events, fail_on: &[String]) -> u8 {
+    if !events.missing_inputs().is_empty() {
+        for name in events.missing_inputs() {
+            report::error(&format!("input not found on the -I path: {name}"));
+            console::error(&format!("Error: input not found on the -I path: {name}"));
+        }
+        return 1;
+    }
     match events.failed_on(fail_on) {
         Some(failed) => {
+            if console::is_quiet() {
+                for code in fail_on {
+                    for message in events.messages_of(code) {
+                        console::promoted(&format!("Warning [{code}]: {message}"));
+                    }
+                }
+            }
             eprintln!("Error: --fail-on: {failed}");
             3
         }
@@ -951,13 +1056,9 @@ fn proto_out(cli: &Cli) -> Result<Option<PathBuf>, String> {
     if cli.no_proto_out && proto_out.is_some() {
         return Err("--no-proto-out contradicts '-O' / '--proto-out'; drop one.".into());
     }
-    let schema_db = cli
-        .build_schema_db
-        .clone()
-        .or(cli.build_schema_db_deprecated.clone());
     if proto_out.is_none() && !cli.no_proto_out {
-        if let Some(db) = &schema_db {
-            proto_out = Some(db.with_extension("").join("proto"));
+        if let Some((_, dir)) = db_layout(cli) {
+            proto_out = Some(dir.join("proto"));
         }
     }
     let output_only = cli.no_proto_out
@@ -988,12 +1089,8 @@ fn proto_out(cli: &Cli) -> Result<Option<PathBuf>, String> {
 /// 'proto' child. Checked where reproto checks it: after the deprecation
 /// warnings, `-O` already created.
 fn stub_check(cli: &Cli, proto_out: Option<&Path>) -> Result<(), String> {
-    let schema_db = cli
-        .build_schema_db
-        .clone()
-        .or(cli.build_schema_db_deprecated.clone());
-    if let (Some(db), Some(out)) = (&schema_db, proto_out) {
-        let stub_dir = resolve(&db.with_extension(""));
+    if let (Some((_, dir)), Some(out)) = (db_layout(cli), proto_out) {
+        let stub_dir = resolve(&dir);
         if let Ok(rel) = resolve(out).strip_prefix(&stub_dir) {
             if rel != Path::new("proto") {
                 return Err(format!(
@@ -1013,14 +1110,9 @@ fn stub_check(cli: &Cli, proto_out: Option<&Path>) -> Result<(), String> {
 /// before any work, so that a stub that cannot be made fails the run
 /// before anything is written, naming its path.
 fn make_stub_dir(cli: &Cli) -> Result<(), String> {
-    let Some(db) = cli
-        .build_schema_db
-        .as_ref()
-        .or(cli.build_schema_db_deprecated.as_ref())
-    else {
+    let Some((_, stub)) = db_layout(cli) else {
         return Ok(());
     };
-    let stub = db.with_extension("");
     if stub.exists() && !stub.is_dir() {
         return Err(format!(
             "{}/: exists and is not a directory",
@@ -1028,6 +1120,22 @@ fn make_stub_dir(cli: &Cli) -> Result<(), String> {
         ));
     }
     std::fs::create_dir_all(&stub).map_err(|e| format!("{}/: {e}", stub.display()))
+}
+
+/// Where the database goes, its descriptor and the directory of its graph
+/// and index: `--db-out DIR` puts all in `DIR`, as `DIR/db.desc`;
+/// `--schema-db-out X.desc` puts the graph and index in the stub `X/`
+/// (spec 0553 F15).
+fn db_layout(cli: &Cli) -> Option<(PathBuf, PathBuf)> {
+    if let Some(dir) = &cli.db_out {
+        return Some((dir.join("db.desc"), dir.clone()));
+    }
+    let db = cli
+        .build_schema_db
+        .clone()
+        .or(cli.build_schema_db_deprecated.clone())?;
+    let stub = db.with_extension("");
+    Some((db, stub))
 }
 
 /// Python's `Path.resolve()` (non-strict): absolute, the longest existing
@@ -1160,5 +1268,12 @@ mod inventory {
         prototools_complete::inventory::check(main, &dir.join("protoback.md"));
         let instantiate = crate::instantiate::command().name("protoback instantiate");
         prototools_complete::inventory::check(instantiate, &dir.join("protoback-instantiate.md"));
+    }
+
+    /// The help keeps spec 0553 C6.
+    #[test]
+    fn help_lint() {
+        let main = <crate::cli::Cli as clap::CommandFactory>::command().name("protoback");
+        prototools_complete::inventory::assert_lint_clean(main);
     }
 }

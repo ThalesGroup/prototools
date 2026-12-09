@@ -71,15 +71,56 @@ pub fn command<E: Subcommand>(name: &'static str) -> clap::Command {
 #[derive(Subcommand, Debug, Clone, Copy)]
 pub enum NoExtra {}
 
+/// `-q`: notes and warnings hidden (spec 0553 C2). A flag of the process,
+/// not of `Kit`, whose fields are the library's.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where a command's notes and warnings go: stderr, or nowhere under `-q`.
+/// Errors don't go here: they are always printed.
+pub fn notes() -> Box<dyn Write> {
+    if quiet() {
+        Box::new(std::io::sink())
+    } else {
+        Box::new(std::io::stderr())
+    }
+}
+
+/// The exit status of an error: 1, or 2 for a predicate, whose 1 is an
+/// answer (spec 0553 C4). A front end sets it before `run` parses.
+static ERROR_STATUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Errors exit `status` from here on: 2 for a predicate (spec 0553 C4).
+pub fn set_error_status(status: u8) {
+    ERROR_STATUS.store(status, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The binary's name, for C7's deprecation line.
+static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// An old spelling used: C7's line, `NAME: deprecated: OLD: use NEW`,
+/// which `-q` doesn't hide (spec 0553 C7).
+pub fn deprecated_line(old: &str, new: &str) {
+    prototools_complete::deprecated::warn(NAME.get().copied().unwrap_or("git seriate"), old, new);
+}
+
+/// Whether `-q` was given.
+pub fn quiet() -> bool {
+    QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli<E: Subcommand> {
-    /// Run as if started in this directory.
-    #[arg(short = 'C', global = true, value_name = "DIR")]
+    /// Run as if started in this directory, as `git -C` does.
+    #[arg(short = 'C', long = "chdir", global = true, value_name = "DIR")]
     directory: Option<PathBuf>,
-    /// Say more: each snapshot whose labels differ, not only each key.
-    #[arg(long, global = true)]
+    /// Say more on stderr; each command's help says what more.
+    #[arg(short = 'v', long, global = true)]
     verbose: bool,
+    /// Say less on stderr: no notes or warnings. Errors and deprecation
+    /// lines are always printed.
+    #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
     #[command(subcommand)]
     command: Command<E>,
 }
@@ -96,21 +137,21 @@ enum Command<E: Subcommand> {
         id: Option<String>,
         /// Seconds since the epoch; the newest file's modification time by
         /// default.
-        #[arg(long)]
+        #[arg(long, value_name = "SECONDS")]
         build_time: Option<i64>,
         /// A revision number that grows with time, when the source has
         /// one: recorded and shown, not used to sort.
-        #[arg(long)]
+        #[arg(long, value_name = "N")]
         order_hint: Option<u64>,
         /// What to extract again to refresh this snapshot.
-        #[arg(long)]
+        #[arg(long, value_name = "NAME")]
         group: Option<String>,
         /// KEY=VALUE, shown, never interpreted; repeatable.
         #[arg(long = "meta", value_name = "KEY=VALUE")]
         metadata: Vec<String>,
         /// The snapshot's build info: a YAML file holding a builds map, as
         /// a snapshot's block records it (origin: record), copied from the
-        /// extraction (spec 0516 S11). None by default.
+        /// extraction. None by default.
         #[arg(long, value_name = "FILE")]
         builds: Option<PathBuf>,
         /// Write the snapshot as an archive of a bare repository to FILE,
@@ -124,16 +165,18 @@ enum Command<E: Subcommand> {
     /// Rebuild the recent history in sorted order.
     Settle {
         /// The history branch; the current one by default.
-        #[arg(long)]
+        #[arg(long, value_name = "HISTORY")]
         into: Option<String>,
         /// Re-sort from this date (YYYY-MM-DD, or seconds since the epoch);
         /// by default, the oldest new snapshot's less the settling window.
-        #[arg(long, conflicts_with = "no_cutoff")]
+        #[arg(long, value_name = "DATE", conflicts_with = "no_cutoff")]
         cutoff: Option<String>,
         /// Re-sort the whole history.
         #[arg(long)]
         no_cutoff: bool,
-        #[arg(long, default_value_t = 60)]
+        /// The settling window, in days: by default, the cutoff is the
+        /// oldest new snapshot's build time less this.
+        #[arg(long, value_name = "DAYS", default_value_t = 60)]
         settling_days: u32,
         /// Show what would be done, and write nothing.
         #[arg(long)]
@@ -152,7 +195,7 @@ enum Command<E: Subcommand> {
         /// the order they run, each as often as listed: build-time, hints,
         /// containment, interleaving, highs, or none alone for none. The
         /// legacy order (build-time, containment, interleaving) by default;
-        /// highs (spec 0516) only when listed. highs is experimental: its
+        /// highs only when listed. highs is experimental: its
         /// name and its options may change.
         #[arg(
             long = "phase",
@@ -163,11 +206,21 @@ enum Command<E: Subcommand> {
         /// The highs phase: the exact search's time per component with a
         /// cycle, in seconds, after which the greedy rule decides it. 120.
         /// Experimental, as the phase.
-        #[arg(long, value_name = "SECONDS")]
+        #[arg(
+            hide_short_help = true,
+            help_heading = "Experimental: the highs phase",
+            long,
+            value_name = "SECONDS"
+        )]
         highs_limit: Option<f64>,
         /// The highs phase: the minimum sets enumerated per component, past
         /// which the greedy rule decides it. 64. Experimental, as the phase.
-        #[arg(long, value_name = "N")]
+        #[arg(
+            hide_short_help = true,
+            help_heading = "Experimental: the highs phase",
+            long,
+            value_name = "N"
+        )]
         highs_cap: Option<usize>,
         /// The highs phase: no arrow between snapshots of different
         /// producers, the producer of a Go input read from its build info.
@@ -176,24 +229,34 @@ enum Command<E: Subcommand> {
         /// recorded, which splits a project at each major version; path,
         /// the path line, which splits it at each command too. Off by
         /// default. Experimental, as the phase.
-        #[arg(long, value_name = "DEFINITION", value_parser = ["main", "main-major", "path"])]
+        #[arg(hide_short_help = true, help_heading = "Experimental: the highs phase", long, value_name = "DEFINITION", value_parser = ["main", "main-major", "path"])]
         separate_producers: Option<String>,
-        /// The highs phase's sources of arrows, a comma list (spec 0517):
+        /// The highs phase's sources of arrows, a comma list:
         /// containment (the files), deps (dominance over the dep lines of
         /// the build info), pins (dominance over the copies' pins). deps and
         /// pins need a front end that reads them (git seriate-fdp).
         /// containment by default. Experimental, as the phase.
-        #[arg(long, value_name = "LIST")]
+        #[arg(
+            hide_short_help = true,
+            help_heading = "Experimental: the highs phase",
+            long,
+            value_name = "LIST"
+        )]
         highs_sources: Option<String>,
         /// The highs phase: write every arrow it built, each lineage's under
         /// a line "# lineage NAME", one per line, tab-separated: from, to
         /// (identities, a block's joined by +), source (containment,
         /// dominance, hint), support, status (kept, redundant, dropped at
-        /// stage 1 or 2), and contradicted or not; - for standard output
-        /// (spec 0517 S14). A contradiction marks two lines, one per source,
-        /// where --stats counts it once per unit pair (S17). Experimental,
+        /// stage 1 or 2), and contradicted or not; - for standard output.
+        /// A contradiction marks two lines, one per source,
+        /// where --stats counts it once per unit pair. Experimental,
         /// as the phase: the columns may change.
-        #[arg(long, value_name = "FILE")]
+        #[arg(
+            hide_short_help = true,
+            help_heading = "Experimental: the highs phase",
+            long,
+            value_name = "FILE"
+        )]
         highs_arrows_out: Option<PathBuf>,
         /// The highs phase: write the comparator's verdict on each file of
         /// each snapshot pair with files both ways, each lineage's under a
@@ -201,20 +264,31 @@ enum Command<E: Subcommand> {
         /// identities in identity order (a, b), the file's path, and
         /// a-first, b-first or incomparable; - for standard output. Holds
         /// every comparison in memory until the phase ends, about 16 bytes
-        /// each (spec 0518). Experimental, as the phase: the columns may
+        /// each. Experimental, as the phase: the columns may
         /// change.
-        #[arg(long, value_name = "FILE")]
+        #[arg(
+            hide_short_help = true,
+            help_heading = "Experimental: the highs phase",
+            long,
+            value_name = "FILE"
+        )]
         highs_verdicts_out: Option<PathBuf>,
         /// With --highs-verdicts-out: list the pairs a --highs-arrows-out
         /// file names instead, both ways or not, a block's members taken
-        /// one by one; only theirs are held in memory (spec 0518 S4).
+        /// one by one; only theirs are held in memory.
         /// Experimental, as the phase.
-        #[arg(long, value_name = "FILE", requires = "highs_verdicts_out")]
+        #[arg(
+            hide_short_help = true,
+            help_heading = "Experimental: the highs phase",
+            long,
+            value_name = "FILE",
+            requires = "highs_verdicts_out"
+        )]
         highs_verdicts_pairs: Option<PathBuf>,
         /// Start the sort from this order instead of the identities' byte
         /// order: the identities, oldest first, one per line; blank lines
-        /// and lines beginning with # ignored. It must name every snapshot
-        /// being sorted.
+        /// and lines beginning with # ignored; - for standard input. It
+        /// must name every snapshot being sorted.
         #[arg(long, value_name = "FILE")]
         start: Option<PathBuf>,
         /// Write the order the sort returned, in --start's format, each
@@ -224,7 +298,7 @@ enum Command<E: Subcommand> {
         order_out: Option<PathBuf>,
         /// The comparator phase 3 directs pairs with, by name: the front
         /// end's default (text for git seriate; elements for git
-        /// seriate-fdp, spec 0513), or another it offers (text).
+        /// seriate-fdp), or another it offers (text).
         #[arg(long, value_name = "NAME")]
         comparator: Option<String>,
         /// Phase 3 compares two instances of a file only within this many
@@ -233,29 +307,32 @@ enum Command<E: Subcommand> {
         #[arg(long, value_name = "DAYS|none")]
         window: Option<String>,
         /// The snapshots to settle; every new one by default.
+        #[arg(value_name = "ID")]
         branches: Vec<String>,
     },
-    /// Score an order with the sort's own code, with no search, and write
-    /// nothing: the snapshots named, in the order named, or each lineage's
-    /// branch of a history (the current one by default) as it stands. One
-    /// line per order: snapshots, edge_score, interleaving_score, tau,
-    /// comparisons and signals, as key=value.
+    /// Score an order with the sort's own code, writing nothing.
+    ///
+    /// With no search: the snapshots named, in the order named, or each
+    /// lineage's branch of a history (the current one by default) as it
+    /// stands. One line per order: snapshots, edge_score,
+    /// interleaving_score, tau, comparisons and signals, as key=value.
     Score {
         /// Each lineage's branch of this history.
-        #[arg(long, conflicts_with_all = ["from", "identities"])]
+        #[arg(long, conflicts_with_all = ["from", "identities"], value_name = "HISTORY")]
         into: Option<String>,
         /// This lineage's branch alone.
-        #[arg(long, conflicts_with_all = ["from", "identities"])]
+        #[arg(long, conflicts_with_all = ["from", "identities"], value_name = "NAME")]
         lineage: Option<String>,
         /// The snapshots' identities, oldest first, one per line; blank
-        /// lines and lines beginning with # ignored.
+        /// lines and lines beginning with # ignored; - for standard input.
         #[arg(long, value_name = "FILE", conflicts_with = "identities")]
         from: Option<PathBuf>,
         /// The snapshots' identities, oldest first.
+        #[arg(value_name = "ID")]
         identities: Vec<String>,
         /// The comparator phase 3 directs pairs with, by name: the front
         /// end's default (text for git seriate; elements for git
-        /// seriate-fdp, spec 0513), or another it offers (text).
+        /// seriate-fdp), or another it offers (text).
         #[arg(long, value_name = "NAME")]
         comparator: Option<String>,
         /// Phase 3 compares two instances of a file only within this many
@@ -267,18 +344,18 @@ enum Command<E: Subcommand> {
     /// Garbage-collect the history before a cutoff.
     Compact {
         /// The history branch; the current one by default.
-        #[arg(long)]
+        #[arg(long, value_name = "HISTORY")]
         into: Option<String>,
         /// Compact what was built before this date (YYYY-MM-DD, or seconds
         /// since the epoch).
-        #[arg(long)]
+        #[arg(long, value_name = "DATE")]
         cutoff: String,
         /// 1 (lossless): drop manual commits that change nothing, and second
         /// copies of a snapshot. 2: also drop snapshot commits that change
         /// nothing, their sources' records with them, and the commits whose
         /// every change is made again later. 3: also remove from snapshot
         /// commits the items changed again later.
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, value_name = "N", default_value_t = 1)]
         level: u8,
         /// List what would be dropped, and write nothing.
         #[arg(long)]
@@ -290,29 +367,31 @@ enum Command<E: Subcommand> {
         #[arg(long)]
         record_only: bool,
     },
-    /// Forget snapshots: out of the history, which is rewritten from the
-    /// oldest of them (every lineage's previous tip saved under
-    /// refs/seriate/backups/), and out of the store; each kept, with the
-    /// reason, under refs/seriate/forgotten/.
+    /// Forget snapshots, out of the history and out of the store.
+    ///
+    /// The history is rewritten from the oldest of them (every lineage's
+    /// previous tip saved under refs/seriate/backups/); each snapshot is
+    /// kept, with the reason, under refs/seriate/forgotten/.
     Forget {
         /// The history branch; the current one by default.
-        #[arg(long)]
+        #[arg(long, value_name = "HISTORY")]
         into: Option<String>,
         /// Why: kept with each forgotten snapshot.
-        #[arg(long, required = true)]
+        #[arg(long, required = true, value_name = "TEXT")]
         reason: String,
         /// Show what would be done, and write nothing.
         #[arg(long)]
         dry_run: bool,
         /// The snapshots' identities, or globs of them.
-        #[arg(required = true)]
+        #[arg(required = true, value_name = "ID")]
         identities: Vec<String>,
     },
-    /// Delete snapshots from the store: those matching --glob, or every
-    /// one with --all, held by a history or not. A history rebuilds the
-    /// snapshots it holds, without the raw forms it doesn't hold (spec
-    /// 0500 S5); those held by none are lost. --dry-run lists them first.
-    /// (Formerly `drop`.)
+    /// Delete snapshots from the store.
+    ///
+    /// Those matching --glob, or every one with --all, held by a history or
+    /// not. A history rebuilds the snapshots it holds, without the raw
+    /// forms it doesn't hold; those held by none are lost. --dry-run lists
+    /// them first. (Formerly `drop`.)
     Prune(PruneArgs),
     /// `prune`, under its former name: warns, then prunes.
     #[command(hide = true)]
@@ -320,15 +399,15 @@ enum Command<E: Subcommand> {
     /// Copy the snapshots of other repositories, of either layout.
     Import {
         /// The repositories to copy them from.
-        #[arg(required = true)]
+        #[arg(required = true, value_name = "DIR")]
         repos: Vec<PathBuf>,
     },
-    /// Take snapshots whose meeting with their history was undecided as
-    /// the history's own (spec 0500 S3): recorded, with the reason, under
-    /// refs/seriate/accepted.
+    /// Take snapshots whose meeting was undecided as the history's own.
+    ///
+    /// Recorded, with the reason, under refs/seriate/accepted.
     Accept {
         /// Why: kept with each decision.
-        #[arg(long, required = true)]
+        #[arg(long, required = true, value_name = "TEXT")]
         reason: String,
         /// The decisions, as a refusal lists them, `<identity> <commit>`
         /// per line (- for standard input).
@@ -338,32 +417,44 @@ enum Command<E: Subcommand> {
         #[arg(long)]
         dry_run: bool,
         /// Identities of the store's undecided snapshots, or globs of them.
+        #[arg(value_name = "ID")]
         identities: Vec<String>,
     },
-    /// State which producer's lineage snapshots belong to, after extracting
-    /// them; `settle` sorts each lineage on its own.
+    /// State which producer's lineage snapshots belong to.
+    ///
+    /// After extracting them; `settle` sorts each lineage on its own.
     Lineage {
         #[command(subcommand)]
         action: LineageAction,
     },
-    /// Lay out the tips of a history's lineages for a builder, one root
-    /// each, in the order given, and print the `-I` options in that order
-    /// (spec 0504): a path several lineages hold comes from the first.
+    /// Lay out the tips of a history's lineages for a builder, one root each.
+    ///
+    /// In the order given, printing the `-I` options in that order: a path
+    /// several lineages hold comes from the first.
     Roots {
         /// The history; the current branch's by default.
-        #[arg(long)]
+        #[arg(long, value_name = "HISTORY")]
         into: Option<String>,
         /// A lineage to combine, repeatable, in order; `default` alone if
         /// none is given. Each lineage left out is said.
         #[arg(long = "lineage", value_name = "NAME")]
         lineages: Vec<String>,
         /// A new or empty directory: DIR/<lineage>/ for each lineage named.
-        #[arg(long, value_name = "DIR")]
-        out: PathBuf,
+        #[arg(
+            short = 'O',
+            long = "out-dir",
+            value_name = "DIR",
+            required_unless_present = "out_old"
+        )]
+        out: Option<PathBuf>,
+        /// Former spelling of --out-dir.
+        #[arg(long = "out", value_name = "DIR", hide = true)]
+        out_old: Option<PathBuf>,
     },
-    /// Move a repository of before spec 0499 to its layout: its snapshot
-    /// branches under refs/seriate/snapshots/, then HISTORY, if given, to a
-    /// history of lineages, HISTORY/default.
+    /// Move a repository of the former layout to the current one.
+    ///
+    /// Its snapshot branches go under refs/seriate/snapshots/, then
+    /// HISTORY, if given, to a history of lineages, HISTORY/default.
     Migrate {
         /// Write the history as NEW/default instead, leaving HISTORY as it
         /// is: for a branch that can't be deleted (protected on a server).
@@ -372,12 +463,12 @@ enum Command<E: Subcommand> {
         /// Show what would be moved, and write nothing.
         #[arg(long)]
         dry_run: bool,
-        /// A history of before spec 0499, a branch.
+        /// A history in the former layout, a branch.
         history: Option<String>,
     },
 }
 
-/// `prune`'s and `drop`'s arguments (spec 0538): a selection required.
+/// `prune`'s and `drop`'s arguments: a selection required.
 #[derive(Args)]
 struct PruneArgs {
     /// The snapshots matching this glob.
@@ -409,6 +500,7 @@ enum LineageAction {
         /// The lineage.
         name: Option<String>,
         /// The snapshots' identities.
+        #[arg(value_name = "ID")]
         identities: Vec<String>,
     },
     /// Put snapshots back in the default lineage.
@@ -417,7 +509,7 @@ enum LineageAction {
         #[arg(long)]
         dry_run: bool,
         /// The snapshots' identities.
-        #[arg(required = true)]
+        #[arg(required = true, value_name = "ID")]
         identities: Vec<String>,
     },
     /// The statements in force, `<identity> <lineage>`, those of lineage
@@ -438,6 +530,7 @@ pub fn run<E: Subcommand>(
     extra: impl FnOnce(E, &gix::Repository, &Kit) -> Result<(), Error>,
 ) -> ExitCode {
     let command = || command::<E>(name);
+    let _ = NAME.set(name);
     // `<NAME>_COMPLETE=<shell>` prints a completion script and exits;
     // `<NAME>_GEN_MAN=<dir>` writes the man pages and exits, before any
     // argument is parsed (as protoscan does, spec 0407 S4).
@@ -473,7 +566,7 @@ pub fn run<E: Subcommand>(
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{name}: {e}");
-            ExitCode::FAILURE
+            ExitCode::from(ERROR_STATUS.load(std::sync::atomic::Ordering::Relaxed))
         }
     }
 }
@@ -553,8 +646,14 @@ pub fn read_builds(
 /// with `#` ignored; and the file's SHA-256, for the record (spec 0510 S7).
 fn read_order(file: &Path) -> Result<(Vec<String>, String), Error> {
     use sha2::{Digest, Sha256};
-    let bytes =
-        std::fs::read(file).map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
+    // `-` reads standard input (spec 0553 C3).
+    let read = if file == Path::new("-") {
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut data).map(|_| data)
+    } else {
+        std::fs::read(file)
+    };
+    let bytes = read.map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
     let text = String::from_utf8(bytes.clone())
         .map_err(|e| Error::Refused(format!("{}: {e}", file.display())))?;
     let identities = text
@@ -703,6 +802,7 @@ fn dispatch<E: Subcommand>(
     };
     let mut kit = kit(&repo)?;
     kit.verbose = cli.verbose;
+    QUIET.store(cli.quiet, std::sync::atomic::Ordering::Relaxed);
     let kit = &kit;
     // Every command but `migrate` and `import` reads or writes the store as
     // laid out since spec 0499: a repository of before it is refused.
@@ -750,14 +850,9 @@ fn dispatch<E: Subcommand>(
                     archive.write_to_path(path)?;
                     // Standard output holds the archive with `--tar-out -`.
                     if path.as_path() == Path::new("-") {
-                        render::added(
-                            &added,
-                            &shown,
-                            &mut std::io::stderr(),
-                            &mut std::io::stderr(),
-                        )?;
+                        render::added(&added, &shown, &mut std::io::stderr(), &mut notes())?;
                     } else {
-                        render::added(&added, &shown, &mut Stdout::lock(), &mut std::io::stderr())?;
+                        render::added(&added, &shown, &mut Stdout::lock(), &mut notes())?;
                     }
                 }
                 None => {
@@ -771,7 +866,7 @@ fn dispatch<E: Subcommand>(
                         },
                         Err(_) => return result.map(drop),
                     };
-                    render::add(outcome, &shown, &mut Stdout::lock(), &mut std::io::stderr())?;
+                    render::add(outcome, &shown, &mut Stdout::lock(), &mut notes())?;
                     result?;
                 }
             }
@@ -798,7 +893,7 @@ fn dispatch<E: Subcommand>(
                     .transpose()?,
             };
             let outcome = commands::score(&repo, kit, &options)?;
-            render::score(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
+            render::score(&outcome, &mut Stdout::lock(), &mut notes())?;
         }
         Command::Settle {
             into,
@@ -881,6 +976,19 @@ fn dispatch<E: Subcommand>(
                         .transpose()?,
                 },
             };
+            // At most one of the files written beside settle's lines is
+            // stdout; settle's lines then go to stderr (spec 0553 F29).
+            let to_stdout = [&order_out, &highs_arrows_out, &highs_verdicts_out]
+                .iter()
+                .filter(|f| f.as_deref() == Some(Path::new("-")))
+                .count();
+            if to_stdout > 1 {
+                eprintln!(
+                    "error: --order-out, --highs-arrows-out and --highs-verdicts-out: \
+                     one at most may be -"
+                );
+                std::process::exit(2);
+            }
             let result = commands::settle(&repo, kit, &options);
             let outcome = match &result {
                 Ok(o) => o,
@@ -897,7 +1005,11 @@ fn dispatch<E: Subcommand>(
                     write_text(file, &text(settled))?;
                 }
             }
-            render::settle(outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
+            if to_stdout == 1 {
+                render::settle(outcome, &mut std::io::stderr(), &mut notes())?;
+            } else {
+                render::settle(outcome, &mut Stdout::lock(), &mut notes())?;
+            }
             result?;
         }
         Command::Forget {
@@ -908,7 +1020,7 @@ fn dispatch<E: Subcommand>(
         } => {
             let options = commands::ForgetOptions { into, dry_run };
             let outcome = commands::forget(&repo, kit, &identities, &reason, &options)?;
-            render::forget(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
+            render::forget(&outcome, &mut Stdout::lock(), &mut notes())?;
         }
         Command::Compact {
             into,
@@ -922,14 +1034,14 @@ fn dispatch<E: Subcommand>(
                 dry_run,
             };
             let outcome = commands::compact(&repo, kit, parse_date(&cutoff)?, &options)?;
-            render::compact(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
+            render::compact(&outcome, &mut Stdout::lock(), &mut notes())?;
         }
         Command::List { record_only } => {
             let rows = commands::list(&repo, kit, &commands::ListStoreOptions { record_only })?;
             render::list(&rows, &mut Stdout::lock())?;
         }
         Command::Drop(args) => {
-            eprintln!("warning: drop is now prune, which says what it does: use prune");
+            crate::cli::deprecated_line("drop", "prune");
             prune(&repo, args, kit)?;
         }
         Command::Prune(args) => prune(&repo, args, kit)?,
@@ -950,12 +1062,12 @@ fn dispatch<E: Subcommand>(
             match commands::import(&repo, kit, &absolute, &commands::ImportOptions::default()) {
                 Ok(mut outcome) => {
                     shown(&mut outcome);
-                    render::import(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
+                    render::import(&outcome, &mut Stdout::lock(), &mut notes())?;
                 }
                 Err(Error::MeetingRefused(mut r)) => {
                     if let commands::Refused::Import(o) = r.as_mut() {
                         shown(o);
-                        render::import(o, &mut Stdout::lock(), &mut std::io::stderr())?;
+                        render::import(o, &mut Stdout::lock(), &mut notes())?;
                     }
                     return Err(Error::MeetingRefused(r));
                 }
@@ -967,7 +1079,20 @@ fn dispatch<E: Subcommand>(
             into,
             lineages,
             out,
+            out_old,
         } => {
+            let out = match (out, out_old) {
+                (Some(_), Some(_)) => {
+                    eprintln!("error: --out and -O, --out-dir both given: give -O, --out-dir only");
+                    std::process::exit(2);
+                }
+                (Some(dir), None) => dir,
+                (None, Some(dir)) => {
+                    deprecated_line("--out", "-O, --out-dir");
+                    dir
+                }
+                (None, None) => unreachable!("clap requires one"),
+            };
             // The function takes an absolute path (spec 0536 S1); the
             // roots are printed under the path as given, as always.
             let absolute = std::path::absolute(&out)?;
@@ -982,7 +1107,7 @@ fn dispatch<E: Subcommand>(
                     *dir = out.join(rest);
                 }
             }
-            render::roots(&outcome, &mut Stdout::lock(), &mut std::io::stderr())?;
+            render::roots(&outcome, &mut Stdout::lock(), &mut notes())?;
         }
         Command::Accept {
             reason,
@@ -1139,15 +1264,16 @@ pub fn item_paths(repo: &gix::Repository, kit: &Kit) -> Pattern {
 }
 
 pub fn met(meeter: &crate::meet::Meeter, kit: &Kit) -> Result<(), Error> {
+    let mut notes = notes();
     for line in meeter.labels_report(kit.verbose) {
-        eprintln!("{line}");
+        writeln!(notes, "{line}")?;
     }
     for line in meeter
         .pins_report(kit.verbose)
         .into_iter()
         .chain(meeter.builds_report(kit.verbose))
     {
-        eprintln!("{line}");
+        writeln!(notes, "{line}")?;
     }
     match meeter.refusal() {
         Some(refusal) => Err(refusal),

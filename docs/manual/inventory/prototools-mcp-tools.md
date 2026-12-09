@@ -27,10 +27,10 @@ Decode a protobuf blob as a type (guessed when not given), as a flat list of fie
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
 | `field` | string or null |  |  |  | Decode only this field: field numbers, `3[2]/1` for the third occurrence of field 3, then its field 1 (`3` is `3[0]`). |
-| `max_depth` | integer or null |  |  | minimum 0 | Levels decoded below the root (default 4); deeper messages are listed with `cut`. |
-| `max_fields` | integer or null |  |  | minimum 0 | Fields per result (default 200); `cursor` continues. |
+| `max_depth` | integer or null |  | `4` | minimum 0 | Levels decoded below the root; deeper messages are listed with `cut`. |
+| `max_fields` | integer or null |  | `200` | minimum 0 | Fields per result; `cursor` continues. |
 | `cursor` | string or null |  |  |  | The `cursor` of a previous result, with the same arguments. |
-| `descriptor_set` | string or null |  |  |  | A descriptor set to use instead of the server's (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
@@ -45,13 +45,13 @@ List the nodes of a decoded message that another type fits better (mismatch: an 
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
 | `field` | string or null |  |  |  | Sweep only this field and what is under it (field numbers, as in decode). |
-| `max_nodes` | integer or null |  |  | minimum 0 | Nodes swept per result (default 200), outermost first; `cursor` continues. |
+| `max_nodes` | integer or null |  | `200` | minimum 0 | Nodes swept per result, outermost first; `cursor` continues. |
 | `min_len` | integer or null |  |  | minimum 0 | Sweep only nodes of at least this many bytes (their payload): how to spend `max_nodes` on the large nodes rather than on small ones. |
 | `max_len` | integer or null |  |  | minimum 0 | Sweep only nodes of at most this many bytes. |
 | `kind` | string or null |  |  |  | List only this kind of finding, `mismatch` or `tie`. Every node is still scored: this shortens the answer, not the work. |
-| `expand_unknown` | boolean or null |  |  |  | Sweep the nodes under a node with no type too; by default they are left out and its finding counts them as `collapsed` (`field` on it expands it one level). |
+| `expand_unknown` | boolean or null |  | `false` |  | Sweep the nodes under a node with no type too; by default they are left out and its finding counts them as `collapsed` (`field` on it expands it one level). |
 | `cursor` | string or null |  |  |  | The `cursor` of a previous result, with the same arguments. |
-| `descriptor_set` | string or null |  |  |  | A descriptor set to use instead of the server's (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
@@ -62,10 +62,10 @@ Guess a protobuf blob's message type: candidates with their scores and counters,
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
 | `blob` | `BlobArg` | yes |  |  |  |
-| `top` | integer or null |  |  | minimum 0 | How many candidates to list, best first (default 5). |
+| `top` | integer or null |  | `5` | minimum 0 | How many candidates to list, best first. |
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
-| `descriptor_set` | string or null |  |  |  | A descriptor set to use instead of the server's (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
@@ -75,7 +75,7 @@ Describe a message or enum type of the database: its fields or values, nested ty
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `name` | string | yes |  |  | A type's full name, or a short name. |
-| `depth` | integer or null |  |  | minimum 0 | Levels of referenced types to describe too (default 1): the first in full, the others by name and field count. |
-| `descriptor_set` | string or null |  |  |  | A descriptor set to use instead of the server's (a relative path is relative to the server's first root). |
+| `type` | string | yes |  |  | A type's full name, or a short name. |
+| `depth` | integer or null |  | `1` | minimum 0 | Levels of referenced types to describe too: the first in full, the others by name and field count. |
+| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 

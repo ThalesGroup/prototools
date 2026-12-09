@@ -264,8 +264,12 @@ impl DescriptorContext {
     /// Load a `DescriptorContext` from a `--descriptor-set` path. v1 has no
     /// schemaless/embedded-WKT fallback (spec 0111 Goal 2): the caller must
     /// always supply a path.
-    pub fn load(path: &Path) -> Result<Self, DecodeError> {
-        let stem = path.with_extension("");
+    pub fn load(given: &Path) -> Result<Self, DecodeError> {
+        // A database directory, or `X.desc` with its parts in `X/` (spec
+        // 0553 C2).
+        let layout = prototools_complete::db::layout(given);
+        let path = layout.desc.as_path();
+        let stem = layout.dir;
         let rkyv_path = stem.join("hopcroft.rkyv");
         let graph = if rkyv_path.exists() {
             Some(Arc::new(load_graph(&rkyv_path).map_err(|e| {

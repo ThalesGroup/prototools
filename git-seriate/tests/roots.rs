@@ -83,7 +83,15 @@ fn the_order_is_checked() {
     let out = out.to_str().unwrap();
     let (ok, _, err) = git_seriate(
         &repo,
-        &["roots", "--into", "main", "--lineage", "nope", "--out", out],
+        &[
+            "roots",
+            "--into",
+            "main",
+            "--lineage",
+            "nope",
+            "--out-dir",
+            out,
+        ],
     );
     assert!(!ok);
     assert!(
@@ -100,7 +108,7 @@ fn the_order_is_checked() {
             "default",
             "--lineage",
             "default",
-            "--out",
+            "--out-dir",
             out,
         ],
     );
@@ -117,7 +125,13 @@ fn default_alone_without_an_order() {
     let out = tmp.path().join("roots");
     let (ok, stdout, stderr) = git_seriate(
         &repo,
-        &["roots", "--into", "main", "--out", out.to_str().unwrap()],
+        &[
+            "roots",
+            "--into",
+            "main",
+            "--out-dir",
+            out.to_str().unwrap(),
+        ],
     );
     assert!(ok, "{stderr}");
     assert_eq!(stdout, format!("-I {}\n", out.join("default").display()));
@@ -147,7 +161,7 @@ fn roots_in_order() {
             "bundler",
             "--lineage",
             "default",
-            "--out",
+            "--out-dir",
             out.to_str().unwrap(),
         ],
     );
@@ -195,7 +209,13 @@ fn roots_refuses_a_used_directory() {
     std::fs::write(out.join("left.txt"), "from before\n").unwrap();
     let (ok, _, err) = git_seriate(
         &repo,
-        &["roots", "--into", "main", "--out", out.to_str().unwrap()],
+        &[
+            "roots",
+            "--into",
+            "main",
+            "--out-dir",
+            out.to_str().unwrap(),
+        ],
     );
     assert!(!ok);
     assert!(
@@ -203,4 +223,91 @@ fn roots_refuses_a_used_directory() {
         "{err}"
     );
     assert!(!out.join("default").exists());
+}
+
+/// Spec 0553 C7: `--out`, the former spelling of `-O, --out-dir`, still
+/// works and says so in C7's form; with the new one, a usage error.
+#[test]
+fn the_former_out_still_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = history(tmp.path());
+    let out = tmp.path().join("roots");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &["roots", "--into", "main", "--out", out.to_str().unwrap()],
+    );
+    assert!(ok, "{err}");
+    assert!(
+        err.starts_with("git seriate: deprecated: --out: use -O, --out-dir\n"),
+        "{err}"
+    );
+    let again = tmp.path().join("again");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "roots",
+            "--into",
+            "main",
+            "--out",
+            again.to_str().unwrap(),
+            "-O",
+            again.to_str().unwrap(),
+        ],
+    );
+    assert!(!ok, "{err}");
+}
+
+/// Spec 0553 F29: one `*-out -` at most; with one, stdout holds that file
+/// alone, settle's own lines going to stderr. C2: `-q` hides the notes.
+#[test]
+fn settle_outputs_on_stdout_and_quiet() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = history(tmp.path());
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--dry-run",
+            "--order-out",
+            "-",
+            "--highs-arrows-out",
+            "-",
+        ],
+    );
+    assert!(!ok, "{err}");
+    assert!(err.contains("one at most may be -"), "{err}");
+    let (ok, out, err) = git_seriate(
+        &repo,
+        &[
+            "settle",
+            "--into",
+            "main",
+            "--no-cutoff",
+            "--dry-run",
+            "--order-out",
+            "-",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert!(
+        out.lines()
+            .all(|l| l.starts_with('#') || ["s0", "s1", "s2"].contains(&l.trim())),
+        "only the order on stdout:\n{out}"
+    );
+    let roots = tmp.path().join("quiet");
+    let (ok, _, err) = git_seriate(
+        &repo,
+        &[
+            "-q",
+            "roots",
+            "--into",
+            "main",
+            "-O",
+            roots.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(err, "", "the note on the lineage left out is hidden");
 }

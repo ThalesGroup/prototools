@@ -147,7 +147,13 @@ fn renderers_give_the_binary_s_text() {
     let theirs = tmp.path().join("theirs");
     let (ok, out, err) = git_seriate(
         &path,
-        &["roots", "--into", "main", "--out", theirs.to_str().unwrap()],
+        &[
+            "roots",
+            "--into",
+            "main",
+            "--out-dir",
+            theirs.to_str().unwrap(),
+        ],
     );
     assert!(ok, "{err}");
     assert!(ours.1.contains("lineage other left out"), "{ours:?}");

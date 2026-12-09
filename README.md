@@ -38,8 +38,8 @@ from a `.desc` FileDescriptorSet: test corpora, and a quick sanity-check
 that a descriptor is well-formed.
 
 ```
-protoback --schema-db-out my-db.desc my.desc
-protoback instantiate --descriptor-set my-db.desc --seed 42 -O out/ \
+protoback --db-out my-db/ my.desc
+protoback instantiate --db my-db/ --rng-seed 42 -O out/ \
     google.type.PostalAddress google.protobuf.Timestamp
 ```
 
@@ -51,7 +51,7 @@ files, one per proto file descriptor found.  The extracted blobs can be
 fed directly to `protoback` to recover `.proto` source.
 
 ```
-protoscan --proto-out extracted/ some_binary
+protoscan --out-dir extracted/ --origins-out extracted.tsv some_binary
 protoback --builtin descriptor -O src/ -I extracted/ extracted/*.pb
 ```
 

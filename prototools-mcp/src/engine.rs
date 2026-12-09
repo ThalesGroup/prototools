@@ -218,7 +218,7 @@ impl Engine {
         Ok(self.databases.last_mut().expect("just pushed"))
     }
 
-    /// A call's `descriptor_set`, under the roots like any file it names
+    /// A call's `db`, under the roots like any file it names
     /// (S2), or the default one.
     fn call_database(&mut self, given: Option<&str>) -> Result<&mut Database, String> {
         match given {
@@ -348,7 +348,7 @@ impl Engine {
 
     pub fn guess_type(&mut self, a: GuessType) -> Result<Value, String> {
         let blob = self.blob(&a.blob)?;
-        let db = self.call_database(a.descriptor_set.as_deref())?;
+        let db = self.call_database(a.db.as_deref())?;
         let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
         let (guess, _) = guess(db, &blob, a.top.unwrap_or(5), only.as_ref())?;
         let mut out = guess;
@@ -370,13 +370,13 @@ impl Engine {
             &a.r#type,
             &a.field,
             max_depth,
-            &a.descriptor_set,
+            &a.db,
         ));
         let start = match &a.cursor {
             Some(c) => read_cursor(c, key)?,
             None => 0,
         };
-        let db = self.call_database(a.descriptor_set.as_deref())?;
+        let db = self.call_database(a.db.as_deref())?;
         let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
         let (root, verdict) = match &a.r#type {
             Some(t) => (Some(named_message(db, t)?), None),
@@ -445,8 +445,8 @@ impl Engine {
 
     pub fn show_type(&mut self, a: ShowType) -> Result<Value, String> {
         let depth = a.depth.unwrap_or(1);
-        let db = self.call_database(a.descriptor_set.as_deref())?;
-        let wanted = a.name.trim_start_matches('.');
+        let db = self.call_database(a.db.as_deref())?;
+        let wanted = a.r#type.trim_start_matches('.');
         let names = db.type_names();
         let full = if names.binary_search_by(|n| n.as_str().cmp(wanted)).is_ok() {
             wanted.to_string()
@@ -547,7 +547,7 @@ impl Engine {
             &blob.source,
             &a.r#type,
             &a.field,
-            &a.descriptor_set,
+            &a.db,
             (a.min_len, a.max_len),
             (&a.candidates, &a.candidate_files),
             a.expand_unknown,
@@ -566,7 +566,7 @@ impl Engine {
             Some(c) => read_cursor(c, key)?,
             None => 0,
         };
-        let db = self.call_database(a.descriptor_set.as_deref())?;
+        let db = self.call_database(a.db.as_deref())?;
         let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
         let (root, verdict) = match &a.r#type {
             Some(t) => (Some(named_message(db, t)?), None),

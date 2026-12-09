@@ -105,19 +105,19 @@ then pass all \fI.pb\fR files to protoback:
 .nf
 protoc \-\-descriptor_set_out=phone_number.pb \-\-proto_path=. phone_number.proto
 protoc \-\-descriptor_set_out=address_book.pb \-\-proto_path=. address_book.proto
-protoback \-\-use\-variant descriptor \-I . \-O out/ phone_number.pb address_book.pb
+protoback \-\-builtin descriptor \-I . \-O out/ phone_number.pb address_book.pb
 .fi
 .SS Selective output (one message and its dependencies)
 .nf
-protoback \-\-use\-variant descriptor \-I . \-O out/ \-\-seed desc:.tutorial.Person \\
+protoback \-\-builtin descriptor \-I . \-O out/ \-\-include desc:.tutorial.Person \\
   phone_number.pb address_book.pb
 .fi
-.SS Using the embedded descriptor variant
-The \fB\-\-use\-variant descriptor\fR flag supplies \fIdescriptor.proto\fR from the
-built\-in variant bundle, so no separate descriptor \fI.pb\fR is needed:
+.SS Using the built-in descriptor.proto
+The \fB\-\-builtin descriptor\fR flag supplies \fIdescriptor.proto\fR from the
+built\-in copies, so no separate descriptor \fI.pb\fR is needed:
 .PP
 .nf
-protoback \-\-use\-variant descriptor \-I . \-O out/ phone_number.pb address_book.pb
+protoback \-\-builtin descriptor \-I . \-O out/ phone_number.pb address_book.pb
 .fi
 .SS Enable shell completion
 Packages usually install the scripts. Otherwise, in bash, zsh or fish:
@@ -128,23 +128,22 @@ source <(PROTOBACK_COMPLETE=zsh protoback)
 PROTOBACK_COMPLETE=fish protoback | source
 .fi
 .SH SEE ALSO
-\fBprotoback\-instantiate\fR(1), \fBreproto\fR(1), \fBprotoc\fR(1), \fBprototext\fR(1)
+\fBprotoback\-instantiate\fR(1), \fBprotoc\fR(1), \fBprototext\fR(1), \fBprotoscan\fR(1)
 "#;
 
 /// `protoback-instantiate.1`'s sections clap cannot derive.
 const INSTANTIATE_EXTRA: &str = r#".SH ENVIRONMENT
 .TP
-\fBPROTOTEXT_DESCRIPTOR_SET\fR
-Path to a \fI.desc\fR FileDescriptorSet used as the default when
-\fB\-\-descriptor\-set\fR is not provided.
-\fBPROTOTEXT_DEFAULT_DESCRIPTOR\fR is accepted as a deprecated fallback.
+\fBPROTOTOOLS_DB\fR
+The database used when \fB\-\-db\fR is not given. \fBPROTOTEXT_DESCRIPTOR_SET\fR,
+its former name, is read when it is unset.
 .SH EXAMPLES
 Generate two instances using the googleapis DB:
 .PP
 .nf
-protoback instantiate \-\-descriptor\-set googleapis.desc \-\-seed 42 \\
+protoback instantiate \-\-db googleapis.desc \-\-rng\-seed 42 \\
   \-O out/ google.type.PostalAddress google.protobuf.Timestamp
 .fi
 .SH SEE ALSO
-\fBprotoback\fR(1), \fBreproto\-instantiate\-schema\fR(1), \fBprototext\fR(1)
+\fBprotoback\fR(1), \fBprototext\fR(1)
 "#;

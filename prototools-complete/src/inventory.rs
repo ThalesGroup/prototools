@@ -207,6 +207,143 @@ fn command(out: &mut String, cmd: &Command, path: &str, top: bool) {
     }
 }
 
+/// The most lines `-h` may print (spec 0553 C6).
+pub const SHORT_HELP_LINES: usize = 40;
+
+/// The placeholders spec 0553 C2 chooses: one that is also a field's name
+/// was chosen all the same.
+const PLACEHOLDERS: &[&str] = &[
+    "FILE", "DIR", "PATH", "N", "NAME", "GLOB", "SECONDS", "DAYS", "TYPE", "BLOB", "BYTES",
+    "PATTERN", "HISTORY", "DATE", "KIND", "CODE", "TEXT", "CMD", "ID",
+];
+
+/// Former tool names a help must not use (spec 0553 C6).
+const FORMER_NAMES: &[&str] = &["reproto"];
+
+/// What a command line breaks of spec 0553 C6, one line each, empty when
+/// nothing: every visible positional described; no spec number and no
+/// former tool name in any help; every value's placeholder chosen, not
+/// derived from its field's name; `-h` within [`SHORT_HELP_LINES`].
+pub fn lint(mut cmd: Command) -> Vec<String> {
+    cmd.build();
+    let mut found = Vec::new();
+    let name = cmd.get_name().to_string();
+    lint_command(&cmd, &name, &mut found);
+    examples(&cmd, &mut found);
+    found
+}
+
+/// Prints what [`lint`] found and panics, or does nothing: for each tool's
+/// lint test.
+pub fn assert_lint_clean(cmd: Command) {
+    let found = lint(cmd);
+    assert!(found.is_empty(), "spec 0553 C6:\n{}", found.join("\n"));
+}
+
+/// Every example in a help (`after_help`, `after_long_help`), a line
+/// beginning with the tool's name, `\` continuing it: it parses, and names
+/// no hidden option, a former spelling (spec 0553 C6, test plan 4).
+fn examples(cmd: &Command, found: &mut Vec<String>) {
+    let name = cmd.get_bin_name().unwrap_or(cmd.get_name()).to_string();
+    let mut texts = Vec::new();
+    let mut stack = vec![cmd];
+    while let Some(c) = stack.pop() {
+        texts.extend(c.get_after_help().map(|h| h.to_string()));
+        texts.extend(c.get_after_long_help().map(|h| h.to_string()));
+        stack.extend(c.get_subcommands());
+    }
+    for text in texts {
+        let joined = text.replace("\\\n", " ");
+        for line in joined.lines().map(str::trim) {
+            let Some(rest) = line.strip_prefix(&format!("{name} ")) else {
+                continue;
+            };
+            let words: Vec<String> = std::iter::once(name.clone())
+                .chain(rest.split_whitespace().map(String::from))
+                .collect();
+            match cmd.clone().try_get_matches_from(&words) {
+                Err(e) => found.push(format!("example `{line}`: {}", e.kind())),
+                Ok(m) => {
+                    for hidden in hidden_given(cmd, &m) {
+                        found.push(format!("example `{line}`: uses {hidden}, a hidden option"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The hidden options a parse was given, the subcommands' included.
+fn hidden_given(cmd: &Command, m: &clap::ArgMatches) -> Vec<String> {
+    let mut given = Vec::new();
+    for a in cmd.get_arguments().filter(|a| a.is_hide_set()) {
+        if m.value_source(a.get_id().as_str()) == Some(clap::parser::ValueSource::CommandLine) {
+            given.push(a.get_id().to_string());
+        }
+    }
+    if let Some((sub, sm)) = m.subcommand() {
+        if let Some(sc) = cmd.find_subcommand(sub) {
+            given.extend(hidden_given(sc, sm));
+        }
+    }
+    given
+}
+
+fn lint_command(cmd: &Command, path: &str, found: &mut Vec<String>) {
+    if cmd.is_hide_set() {
+        return;
+    }
+    let short = cmd.clone().render_help().to_string();
+    let long = cmd.clone().render_long_help().to_string();
+    let lines = short.lines().count();
+    if lines > SHORT_HELP_LINES {
+        found.push(format!(
+            "{path}: -h prints {lines} lines, more than {SHORT_HELP_LINES}"
+        ));
+    }
+    if spec_numbers(&long) > 0 {
+        found.push(format!(
+            "{path}: --help cites {} spec numbers",
+            spec_numbers(&long)
+        ));
+    }
+    for former in FORMER_NAMES {
+        if long.contains(former) {
+            found.push(format!("{path}: --help names {former}"));
+        }
+    }
+    for a in cmd.get_arguments() {
+        if a.is_hide_set() || matches!(a.get_id().as_str(), "help" | "version") {
+            continue;
+        }
+        if a.is_positional() && a.get_help().is_none() && a.get_long_help().is_none() {
+            found.push(format!("{path}: {} has no help", a.get_id()));
+        }
+        // clap's derive names a value after its field unless told; a name
+        // that is the field's, and not one of the chosen words, was never
+        // chosen.
+        if a.get_action().takes_values() && a.get_possible_values().is_empty() {
+            let derived = a.get_id().as_str().to_ascii_uppercase();
+            let names: Vec<&str> = a
+                .get_value_names()
+                .map(|v| v.iter().map(|n| n.as_str()).collect())
+                .unwrap_or_default();
+            if names.is_empty()
+                || names
+                    .iter()
+                    .any(|n| *n == derived && !PLACEHOLDERS.contains(n))
+            {
+                found.push(format!("{path}: {} has no chosen placeholder", a.get_id()));
+            }
+        }
+    }
+    for sub in cmd.get_subcommands() {
+        if sub.get_name() != "help" {
+            lint_command(sub, &format!("{path} {}", sub.get_name()), found);
+        }
+    }
+}
+
 /// How many four-digit numbers starting with 0 (our specs' numbers) the
 /// text cites.
 fn spec_numbers(text: &str) -> usize {

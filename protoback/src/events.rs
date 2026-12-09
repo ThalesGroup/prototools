@@ -19,6 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::console;
 
+/// The codes counted under one code and shown under another: W1, a file
+/// not found, summarized as W5 unless `--detailed-warnings`.
+const SHOWN_AS: &[(&str, &str)] = &[("W1", "W5")];
+
 /// Spec 0438 S1, in its order: what each code means.
 pub const CODES: &[(&str, &str)] = &[
     (
@@ -265,6 +269,12 @@ pub struct Events {
     report_as: Option<(&'static str, String)>,
     /// The next warning stays out of the report (`w1_unreported`).
     unreported: bool,
+    /// Each code's messages, as the report gives them: what `-q` prints of
+    /// a code `--fail-on` turned into the failure (spec 0553 C2).
+    messages: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Inputs named on the command line and not found: the run fails, exit
+    /// 1 (spec 0553 C4, F26). A missing import is not one.
+    missing_inputs: Vec<String>,
 }
 
 fn occurrences(count: usize) -> String {
@@ -321,6 +331,11 @@ impl Events {
 
     /// One occurrence, into the report: every one, whatever is printed.
     fn occur(&mut self, code: &str, message: &str) {
+        let (shown_code, shown) = match &self.report_as {
+            Some((c, m)) => (c.to_string(), m.clone()),
+            None => (code.to_string(), message.to_string()),
+        };
+        self.messages.entry(shown_code).or_default().insert(shown);
         if std::mem::take(&mut self.unreported) {
             self.pending = None;
             self.report_as = None;
@@ -345,6 +360,21 @@ impl Events {
         self.count(code);
         self.occur(code, message);
         self.line(code, message);
+    }
+
+    /// A deprecated option or variable (spec 0553 C7): C7's line, which
+    /// `-q` doesn't hide, and a W18 recorded for `--report-out`, but not
+    /// printed as one. `counted`: whether `--fail-on W18` fails on it. A
+    /// spelling deprecated by spec 0553 is not counted before 1.0, so that
+    /// an unchanged command line keeps working; those deprecated before
+    /// are, as they were.
+    pub fn deprecated(&mut self, old: &str, new: &str, counted: bool) {
+        prototools_complete::deprecated::warn("protoback", old, new);
+        let message = format!("{old} is deprecated; use {new}");
+        if counted {
+            self.count("W18");
+        }
+        self.occur("W18", &message);
     }
 
     /// A warning of a squashed code (`squash`): counted under `code`;
@@ -373,6 +403,27 @@ impl Events {
             .or_default()
             .entry(message.to_string())
             .or_default() += 1;
+    }
+
+    /// An input named on the command line and not found on the `-I` path:
+    /// `w1`'s W5, and the run fails at its end, exit 1 (spec 0553 C4, F26),
+    /// unless the file is pruned or a fallback's, as for `w1`.
+    pub fn w1_input(&mut self, missing_file: &str) {
+        if !self.pruned_files.contains(missing_file) && !self.fallback_files.contains(missing_file)
+        {
+            self.missing_inputs.push(missing_file.to_string());
+        }
+        self.w1(missing_file);
+    }
+
+    /// The inputs named and not found, in order.
+    pub fn missing_inputs(&self) -> &[String] {
+        &self.missing_inputs
+    }
+
+    /// The messages of `code`'s warnings, each once.
+    pub fn messages_of(&self, code: &str) -> impl Iterator<Item = &String> {
+        self.messages.get(code).into_iter().flatten()
     }
 
     /// A file not found on the `-I` path: summarized with W5, unless pruned
@@ -555,7 +606,10 @@ impl Events {
             );
         }
         if repeated {
-            console::info("Run with --detailed-warnings to see all warning occurrences.");
+            // A note: `-q` hides it (spec 0553 C2).
+            if !console::is_quiet() {
+                console::info("Run with --detailed-warnings to see all warning occurrences.");
+            }
         }
     }
 
@@ -572,11 +626,23 @@ impl Events {
             .iter()
             .map(|(c, _)| *c)
             .chain(ANOMALIES.iter().copied());
+        // A code shown as another counts under the one shown too: a missing
+        // dependency is W1, shown as W5, so `--fail-on W5` fails on it, as
+        // the option's help says (spec 0553 test 8).
+        let count = |c: &str| -> usize {
+            let own = self.counts.get(c).copied().unwrap_or(0);
+            let shown_as = SHOWN_AS
+                .iter()
+                .filter(|(_, shown)| *shown == c)
+                .map(|(code, _)| self.counts.get(*code).copied().unwrap_or(0))
+                .sum::<usize>();
+            own + shown_as
+        };
         let hit: Vec<String> = order
             .filter(|c| codes.iter().any(|x| x == c))
             .filter_map(|c| {
-                let n = *self.counts.get(c)?;
-                Some(format!("{c} {}", occurrences(n)))
+                let n = count(c);
+                (n > 0).then(|| format!("{c} {}", occurrences(n)))
             })
             .collect();
         (!hit.is_empty()).then(|| hit.join(", "))

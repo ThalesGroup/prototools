@@ -146,7 +146,7 @@ compiled into the embedded set alongside the 39 googleapis files, so it
 is **40 files, 51 091 bytes**. `log.rs` no longer hand-rolls a varint:
 it builds a `DynamicMessage` against the pool, by field name, the same
 way `request.rs` builds the request. A live Grenoble→Lyon call writes a
-10 045-byte `log.pb` that `prototext --descriptor-set <the embedded set>
+10 045-byte `log.pb` that `prototext --db <the embedded set>
 decode --type bobapp.v1.Log` reads back with `at`, `method`, `request`
 and `response` all named. Four unit tests run against the *real*
 embedded descriptor set, not a stand-in, and one of them pins the
@@ -434,7 +434,7 @@ is describable by both, identically.
 
 ### The three measurements
 
-| bobshark's waypoints | `--descriptor-set` | outcome |
+| bobshark's waypoints | `--db` | outcome |
 |---|---|---|
 | `address` | googleapis | `routing.v2` alone, −22 |
 | `location.lat_lng` | googleapis | **tie: `routes.v1` and `routing.v2`, both −16**; next candidate −37 |
@@ -486,7 +486,7 @@ rather than a wart on it. The synopsis's old open question 1 is closed.
 
 An earlier draft had this step build a `merged.desc` holding googleapis
 *plus* bobapp's recovered files. It is deleted. protolens takes a single
-`--descriptor-set`, so "both at once" was never a mode it had, and the
+`--db`, so "both at once" was never a mode it had, and the
 merged set would have been one more artifact the audience had to take on
 trust. The two databases stay disjoint, neither one reads the whole
 file, and the gap between them is closed on stage by a `path:field`

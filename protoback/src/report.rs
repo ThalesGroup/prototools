@@ -114,7 +114,13 @@ pub fn active() -> bool {
 /// `--report-out` read: a previous report removed at once, so that none
 /// outlives this run (spec 0446 S1), and the recording started.
 pub fn start(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
+    // `-` is stdout (spec 0553 C3): nothing to remove.
+    let file = !prototools_complete::stdout::is_stdout(path);
+    match if file {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    } {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("--report-out {}: {e}", path.display())),
@@ -245,6 +251,15 @@ pub fn finish(status: u8) {
         return;
     };
     text.push('\n');
+    // `--report-out -`: the report on stdout, where protoback writes
+    // nothing else (spec 0553 C3, F21).
+    if prototools_complete::stdout::is_stdout(&rec.path) {
+        use std::io::Write as _;
+        if let Err(e) = prototools_complete::stdout::Stdout::lock().write_all(text.as_bytes()) {
+            prototools_complete::stdout::failed(&e);
+        }
+        return;
+    }
     let name = rec
         .path
         .file_name()

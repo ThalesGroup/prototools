@@ -68,6 +68,67 @@ user of `main`:
 
 ### Changed, needing action
 
+- One convention for the command lines and the server (spec 0553).
+  These change what happens:
+  - `-o -` writes to stdout, never a file named `-`: prototext
+    `decode` and `encode`; protolens `export`, `script` and `findings`;
+    `protoback --report-out -` (F21).
+  - Exit codes. 0 success, a closed stdout included; 1 a failure; 2 a
+    usage error; 3 a warning a policy turned into the failure.
+    Predicates (`prototext is-canonical`, `git seriate-fdp advise`,
+    `advise --check`) answer 0 or 1, and 2 for any error.
+    - Errors that were not usage errors now exit 1, not 2: protoscan
+      on a file it can't read; protoback on a profile that fails to
+      load or a report it can't remove; `protoback instantiate` on a
+      missing database (F23).
+    - `prototext is-canonical`: a bad `--type`, a database or stdin
+      error exits 2, not 1 (F24).
+    - `prototext decode --strict`: 3, not 1 (F25).
+    - `git seriate-fdp advise`: an error exits 2; its 1 is now only its
+      answer (F27).
+  - protoback: an input named on the command line and not found fails
+    the run, exit 1, the others still written (F26). A missing import
+    is unchanged: warning W5, exit 0.
+  - `protoback --fail-on W5` fails on a missing dependency, exit 3, as
+    its help says. Before, only `--fail-on W1` did (F53).
+  - `git seriate settle`: with one of `--order-out`,
+    `--highs-arrows-out`, `--highs-verdicts-out` as `-`, settle's own
+    lines go to stderr; two of them as `-` are refused (F29).
+  - A write to stdout failing for a reason other than a closed reader
+    (a full disk) exits 1 with the error, not a panic, 101 (F31).
+  - protoscan `--out-dir` (formerly `--proto-out`) still lists names on
+    stdout, with a deprecation line: the listing stops in files mode at
+    1.0. `--origins-out FILE` opts in now (F48).
+  - Under `-q`, protoback's warnings are in `--report-out` only, except
+    those `--fail-on` turns into the failure, which are printed (C2).
+- New spellings (spec 0553 C2). Each old one is still accepted until
+  1.0 and prints one line, `TOOL: deprecated: OLD: use NEW`, which `-q`
+  doesn't hide. Old and new together are a usage error, 2. In protoback,
+  they are recorded as W18 in `--report-out` but don't count toward
+  `--fail-on W18` before 1.0: an unchanged command line keeps its exit
+  status.
+  - The database: `-d, --db` (was `--descriptor-set`, `--descriptor`)
+    in prototext, protolens, `protoback instantiate` and the server;
+    the server's tools take `db` (was `descriptor_set`). The
+    environment variable is `PROTOTOOLS_DB`; `PROTOTEXT_DESCRIPTOR_SET`
+    is still read, silently, when it is unset.
+  - An output directory: `-O, --out-dir` (was `--output-root` in
+    prototext and `instantiate`, `--proto-out` in protoback and
+    protoscan, `--out` in `git seriate roots` and `seriate-fdp advise`).
+  - prototext `--in-dir` (was `-I, --input-root`); protoback
+    `-I, --import-root` (was `--desc-root`); protolens
+    `-I, --import-root` (was `--proto-root`).
+  - protoback: `-f, --filter-config` (was `-C`); `--include`,
+    `--exclude` (were `-s, --seed`, `-p, --prune`);
+    `--descriptor-proto` (was `--descriptor`). `instantiate`:
+    `--rng-seed` (was `--seed`).
+  - `git seriate-fdp extract --from` (was `--files-from`); `advise
+    --report-out` (was `--report`). The server's `show_type` takes
+    `type` (was `name`).
+  - protolens takes its subcommand first: `protolens export BLOB PATH`.
+    The old order, `protolens BLOB export PATH`, still works, with a
+    deprecation line.
+
 - Findings (protolens `findings`, the server's `findings`): the nodes
   under a node with no type, such as an extension the database doesn't
   know, are no longer swept (spec 0551 S1-S4). The untyped node's
@@ -124,6 +185,28 @@ user of `main`:
   running a bare `prune` must add `--all`.
 
 ### Added
+
+- Command lines (spec 0553):
+  - `-` reads stdin wherever a file is read: protoscan, prototext,
+    protolens' subcommands, `seriate-fdp hints`, `score --from`, `settle
+    --start` (F22).
+  - `protoback --db-out DIR` writes the database inside DIR: `db.desc`,
+    `hopcroft.rkyv`, `index.rkyv`, `proto/`. `--db DIR` reads it in
+    every tool (F15).
+  - protoscan `--out-dir` writes an index, `origins.tsv` (or
+    `--origins-out FILE`): name, origin and file written, per
+    descriptor found (F47).
+  - `-q` in protoscan, protolens and git-seriate; `-v` and `--chdir`
+    in git-seriate; `-j` in protoback (F8, F10, F11, F50).
+  - `protoback instantiate` is a subcommand of protoback's parser:
+    listed in the help, `protoback help instantiate`, completion (F2).
+  - Help: `-h` fits 40 lines, `--help` says the rest, no spec numbers,
+    no former tool name, every positional described, every example
+    tested (F17 to F19, F33 to F43).
+  - The server states its defaults in its schemas and its error rules
+    in its instructions (F44 to F46).
+  - Every command line and the server's tools are inventoried under
+    `docs/manual/inventory/`, held to the parsers by tests (spec 0552).
 
 - `prototext decode --field PATH` and `protolens export --field PATH`
   (spec 0551 S6): one field by its path of field numbers (`3[2]/1`), as

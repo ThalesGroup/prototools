@@ -27,10 +27,11 @@ fn repo() -> PathBuf {
 
 fn run(args: &[&str]) -> Output {
     Command::new(bin())
-        .args(args)
+        .args(subcommand_first(args))
         // Spec 0228 S8, as in `batch_export.rs`: the dev shell exports a
         // descriptor set and nix-build does not, so both are cleared to
         // make the two environments resolve the same one.
+        .env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
         .output()
@@ -43,7 +44,7 @@ fn anomalies(extra: &[&str]) -> Output {
     let descriptor = root.join("prototext-core/fixtures/descriptor.pb");
     let blob = root.join("tests/fixtures/anomalies.pb");
     let mut args = vec![
-        "--descriptor-set",
+        "--db",
         descriptor.to_str().unwrap(),
         "--type",
         "google.protobuf.FileDescriptorProto",
@@ -252,4 +253,20 @@ fn every_step_lands_under_its_heading() {
         checked += 1;
     }
     assert!(checked > 20, "only {checked} steps were checked");
+}
+
+/// The arguments in protolens' grammar (spec 0553 C1): the subcommand
+/// first, then the rest in their order. The tests below were written in
+/// the old order, the blob first; the shim that still reads it has tests
+/// of its own (`the_old_order_still_works_and_warns`).
+fn subcommand_first(args: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    if let Some(i) = out
+        .iter()
+        .position(|a| ["export", "script", "findings", "quit"].contains(&a.as_str()))
+    {
+        let sub = out.remove(i);
+        out.insert(0, sub);
+    }
+    out
 }

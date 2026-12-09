@@ -163,17 +163,21 @@ fn compile(graphs: &[ScoringFile], html: bool, progress: impl FnMut(u64, u64)) -
 
 /// The database, from the descriptors phase 7 collected; `extras`,
 /// phase 6's `schema_db_extra_nodes`; `speculation`, steps 2 and 3 run
-/// beside rendering.
+/// beside rendering. Written where `output` says: its descriptor
+/// `schema_db`, its graph and index in `schema_db_dir`.
 pub fn build(
     shared: &Shared<'_>,
     output: &Output,
     mut collected: Collected,
-    db_path: &Path,
     events: &mut Events,
     speculation: Option<Speculation>,
     protos: Option<(&Path, usize)>,
 ) -> Result<(), Failure> {
     let extras = &output.extra_nodes;
+    let (Some(db_path), Some(dir)) = (output.schema_db.as_deref(), output.schema_db_dir.as_deref())
+    else {
+        unreachable!("build is called with a database to write");
+    };
 
     // 1. The WKT dependencies, rendered after phase 7, one by one: each
     // sees the promotions before it (spec 0430 S4). A failed render is
@@ -354,7 +358,6 @@ pub fn build(
     // The descriptor last (spec 0540 S2): a run failing while writing
     // leaves no descriptor that prototext would take for a database. The
     // stub directory was made before any work (`make_stub_dir`).
-    let dir = db_path.with_extension("");
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes)
             .map_err(|e| Failure::Fatal(format!("Error: {}: {e}", path.display())))

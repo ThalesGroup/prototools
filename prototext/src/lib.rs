@@ -41,30 +41,12 @@ pub static WKT_INDEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wkt_inde
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
-/// Convert between binary protobuf and protoc-style text (enhanced textproto).
-///
-/// Three guarantees:
-///
-///   Schema-aware: supply a compiled descriptor and a root message type
-///   to get field names, proto types, and enum values.  A schema is never
-///   required; without one every field is decoded by wire type and field number.
-///
-///   Lossless round-trip: binary → text → binary is byte-for-byte identical for
-///   any input — well-formed, non-canonical, or malformed.
-///
-///   protoc-compatible: for canonical protobuf messages the text output is
-///   identical to protoc --decode.
-///
-/// Enable shell completion:
-///   bash:  source <(PROTOTEXT_COMPLETE=bash prototext)
-///   zsh:   source <(PROTOTEXT_COMPLETE=zsh prototext)
-///   fish:  PROTOTEXT_COMPLETE=fish prototext | source
 /// `--min-score`'s value: an integer, negative allowed, or `any` (spec 0389).
 fn parse_min_score(s: &str) -> Result<MinScore, String> {
     s.parse()
 }
 
-/// The candidate types of inference and list-schemas (spec 0548 S1).
+/// The candidate types of inference and list-schemas.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct CandidateArgs {
     /// Rank only types whose full name matches GLOB (`foo.bar.*`,
@@ -89,59 +71,89 @@ impl CandidateArgs {
     }
 }
 
+/// Convert between binary protobuf and protoc-style text (enhanced textproto).
+///
+/// Three guarantees:
+///
+///   Schema-aware: supply a compiled descriptor and a root message type
+///   to get field names, proto types, and enum values.  A schema is never
+///   required; without one every field is decoded by wire type and field number.
+///
+///   Lossless round-trip: binary → text → binary is byte-for-byte identical for
+///   any input — well-formed, non-canonical, or malformed.
+///
+///   protoc-compatible: for canonical protobuf messages the text output is
+///   identical to protoc --decode.
+///
+/// Enable shell completion:
+///   bash:  source <(PROTOTEXT_COMPLETE=bash prototext)
+///   zsh:   source <(PROTOTEXT_COMPLETE=zsh prototext)
+///   fish:  PROTOTEXT_COMPLETE=fish prototext | source
 #[derive(Debug, Parser)]
 #[command(
     name = "prototext",
     version,
     about,
-    long_about = None,
     after_help = "\
 Examples:
   # Decode to stdout (schemaless)
   prototext decode foo.pb
 
   # Decode with schema; annotations included by default
-  prototext --descriptor-set my.desc decode --type com.example.Foo foo.pb
+  prototext --db my.desc decode --type com.example.Foo foo.pb
 
   # Suppress annotations (protoc-compatible output)
-  prototext --descriptor-set my.desc decode --type com.example.Foo \\
+  prototext --db my.desc decode --type com.example.Foo \\
       --no-annotations foo.pb
 
   # Identify the schema of an unknown binary
-  prototext --descriptor-set my.desc list-schemas foo.pb
+  prototext --db my.desc list-schemas foo.pb
 
   # Encode prototext back to binary
-  prototext encode foo.txtpb -o foo.pb",
+  prototext encode foo.txtpb -o foo.pb"
 )]
 pub struct Cli {
     // ── Descriptor ────────────────────────────────────────────────────────────
-    /// FileDescriptorSet for type lookup and scoring.
+    /// The database: a FileDescriptorSet for type lookup and scoring.
     ///
     /// The file may be a raw binary FileDescriptorSet, a #@ prototext-format
     /// FileDescriptorSet, or a single FileDescriptorProto.  If a sibling
     /// <stem>/hopcroft.rkyv file exists it is loaded automatically and enables
     /// scoring and auto-inference.
     ///
-    /// Resolution order: (1) this flag, (2) PROTOTEXT_DESCRIPTOR_SET env var
-    /// (PROTOTEXT_DEFAULT_DESCRIPTOR accepted with a deprecation warning),
-    /// (3) built-in google.protobuf.* fallback.
+    /// Resolution order: (1) this option, (2) PROTOTOOLS_DB, then
+    /// PROTOTEXT_DESCRIPTOR_SET, (3) the built-in google.protobuf.* types.
     #[arg(
-        long = "descriptor-set",
-        alias = "descriptor",
+        short = 'd',
+        long = "db",
         global = true,
-        value_name = "DESCRIPTOR_SET_FILE",
-        env = "PROTOTEXT_DESCRIPTOR_SET",
+        value_name = "FILE",
+        env = prototools_complete::db::ENV,
         add = ArgValueCompleter::new(complete_descriptor_path),
     )]
     pub descriptor: Option<PathBuf>,
 
+    /// Former spelling of --db (spec 0553 C7).
+    #[arg(
+        long = "descriptor-set",
+        global = true,
+        hide = true,
+        value_name = "FILE"
+    )]
+    pub descriptor_set_old: Option<PathBuf>,
+
+    /// Former spelling of --db (spec 0553 C7).
+    #[arg(long = "descriptor", global = true, hide = true, value_name = "FILE")]
+    pub descriptor_old: Option<PathBuf>,
+
     // ── Output routing ────────────────────────────────────────────────────────
-    /// Write output to PATH (single input only; exclusive with --output-root).
+    /// Write output to FILE, `-` for stdout (single input only; exclusive
+    /// with --out-dir).
     #[arg(
         short = 'o',
         long = "output",
         global = true,
-        value_name = "PATH",
+        value_name = "FILE",
         conflicts_with = "output_root",
         add = ArgValueCompleter::new(complete_any_path),
     )]
@@ -151,7 +163,7 @@ pub struct Cli {
     /// --output and --in-place).
     #[arg(
         short = 'O',
-        long = "output-root",
+        long = "out-dir",
         global = true,
         value_name = "DIR",
         conflicts_with_all = ["output"],
@@ -159,20 +171,35 @@ pub struct Cli {
     )]
     pub output_root: Option<PathBuf>,
 
+    /// Former spelling of --out-dir (spec 0553 C7).
+    #[arg(long = "output-root", global = true, hide = true, value_name = "DIR")]
+    pub output_root_old: Option<PathBuf>,
+
     // ── Input ─────────────────────────────────────────────────────────────────
     /// Resolve positional paths and globs relative to DIR.
     /// Absolute positional paths are an error when set.
     #[arg(
-        short = 'I',
-        long = "input-root",
+        long = "in-dir",
         global = true,
         value_name = "DIR",
         add = ArgValueCompleter::new(complete_dir_path),
     )]
     pub input_root: Option<PathBuf>,
 
+    /// Former spelling of --in-dir (spec 0553 C7).
+    #[arg(
+        short = 'I',
+        long = "input-root",
+        global = true,
+        hide = true,
+        value_name = "DIR"
+    )]
+    pub input_root_old: Option<PathBuf>,
+
     // ── Other ─────────────────────────────────────────────────────────────────
-    /// Suppress warnings on stderr (errors are always printed).
+    /// Say less on stderr: no progress, notes or warnings. Errors, a
+    /// warning --strict turns into the failure, and deprecation lines are
+    /// always printed.
     #[arg(short = 'q', long = "quiet", global = true)]
     pub quiet: bool,
 
@@ -205,7 +232,7 @@ pub enum Command {
         #[arg(long, conflicts_with = "type")]
         raw: bool,
 
-        /// Rewrite each input file in place (exclusive with --output-root).
+        /// Rewrite each input file in place (exclusive with --out-dir).
         /// Files are read fully before writing.
         #[arg(short = 'i', long = "in-place")]
         in_place: bool,
@@ -232,7 +259,7 @@ pub enum Command {
         no_expand_any: bool,
 
         /// Do not charge records whose packing contradicts the schema's
-        /// declaration (spec 0371). By default such a record scores net zero,
+        /// declaration. By default such a record scores net zero,
         /// which is right when blobs and schemas come from the same build;
         /// turn it off for a corpus whose writers ignore the declaration.
         #[arg(long = "no-packing-penalty", help_heading = "Advanced options")]
@@ -250,7 +277,7 @@ pub enum Command {
         hide_unknown_fields: bool,
 
         /// The lowest score an inferred type may have and still be used
-        /// (spec 0389): an integer, negative allowed, or `any` for no floor.
+        ///: an integer, negative allowed, or `any` for no floor.
         /// Below it, the file is reported like an ambiguous one rather than
         /// decoded. Only applicable when auto-inferring the type.
         #[arg(
@@ -264,9 +291,12 @@ pub enum Command {
         )]
         min_score: MinScore,
 
-        /// Treat type-inference warnings (ambiguous type) as errors:
-        /// exit 1 instead of exit 2.  Only applicable when auto-inferring type
-        /// (no --type given and DB-backed descriptor present).
+        /// Fail when the type can't be inferred (ambiguous, or below
+        /// --min-score): exit 3 instead of 0. Without it, such an input is a
+        /// warning: its report on stderr, nothing on stdout, exit 0. A
+        /// script tests the exit code under --strict, not an empty stdout.
+        /// Only when the type is inferred (no --type, a database with a
+        /// scoring graph).
         #[arg(long = "strict", help_heading = "Advanced options")]
         strict: bool,
 
@@ -276,7 +306,7 @@ pub enum Command {
         /// Decode only this field, a path of field numbers (`3[2]/1`; `3` is
         /// `3[0]`), as its own type: what FILE@START..END --type T prints
         /// for its payload. One binary input file.
-        #[arg(long = "field", value_name = "FIELD", conflicts_with = "in_place")]
+        #[arg(long = "field", value_name = "PATH", conflicts_with = "in_place")]
         field: Option<String>,
 
         /// Input files, glob patterns, or directories (recursive), or a
@@ -294,7 +324,7 @@ pub enum Command {
 
     /// Encode prototext to binary protobuf.
     Encode {
-        /// Rewrite each input file in place (exclusive with --output-root).
+        /// Rewrite each input file in place (exclusive with --out-dir).
         /// Files are read fully before writing.
         #[arg(short = 'i', long = "in-place")]
         in_place: bool,
@@ -335,7 +365,7 @@ pub enum Command {
         no_expand_any: bool,
 
         /// Do not charge records whose packing contradicts the schema's
-        /// declaration (spec 0371). By default such a record scores net zero,
+        /// declaration. By default such a record scores net zero,
         /// which is right when blobs and schemas come from the same build;
         /// turn it off for a corpus whose writers ignore the declaration.
         #[arg(long = "no-packing-penalty", help_heading = "Advanced options")]
@@ -381,7 +411,7 @@ pub enum Command {
         no_expand_any: bool,
 
         /// Do not charge records whose packing contradicts the schema's
-        /// declaration (spec 0371). By default such a record scores net zero,
+        /// declaration. By default such a record scores net zero,
         /// which is right when blobs and schemas come from the same build;
         /// turn it off for a corpus whose writers ignore the declaration.
         #[arg(long = "no-packing-penalty", help_heading = "Advanced options")]
@@ -399,7 +429,7 @@ pub enum Command {
         )]
         paths: Vec<String>,
     },
-    /// Report, per file, whether the blob is canonically encoded (spec 0396):
+    /// Report, per file, whether the blob is canonically encoded:
     /// a `canonical`/`anomalous` verdict and, when anomalous, each anomaly
     /// kind and its count. Exit 0 if all files are canonical, 1 if any is
     /// anomalous, 2 on an operational error.
@@ -441,4 +471,54 @@ pub enum Command {
 /// full binary.
 pub fn command() -> clap::Command {
     Cli::command()
+}
+
+/// The command line, parsed, its old spellings resolved: each warned once,
+/// and a usage error with its new spelling (spec 0553 C7); the database
+/// also from the environment (C2).
+pub fn parse() -> Cli {
+    use clap::FromArgMatches;
+    use prototools_complete::deprecated::either;
+    let matches = command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    cli.descriptor = prototools_complete::db::resolve(
+        "prototext",
+        &matches,
+        "descriptor",
+        &[
+            ("descriptor_set_old", "--descriptor-set"),
+            ("descriptor_old", "--descriptor"),
+        ],
+    );
+    cli.output_root = either(
+        "prototext",
+        cli.output_root.take(),
+        "-O, --out-dir",
+        cli.output_root_old.take(),
+        "--output-root",
+    );
+    cli.input_root = either(
+        "prototext",
+        cli.input_root.take(),
+        "--in-dir",
+        cli.input_root_old.take(),
+        "-I, --input-root",
+    );
+    // `-` alone reads stdin, as no path does (spec 0553 C3); among other
+    // inputs, or twice, it is a usage error.
+    let paths = match &mut cli.command {
+        Command::Decode { paths, .. }
+        | Command::Encode { paths, .. }
+        | Command::ListSchemas { paths, .. }
+        | Command::Score { paths, .. }
+        | Command::IsCanonical { paths, .. } => paths,
+    };
+    if paths.iter().any(|p| p == "-") {
+        if paths.len() > 1 {
+            eprintln!("error: `-` reads standard input, and is given alone");
+            std::process::exit(2);
+        }
+        paths.clear();
+    }
+    cli
 }

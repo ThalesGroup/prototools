@@ -87,7 +87,7 @@ prototext decode --raw \
 # \
 # With the right schema: the message becomes readable.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode --type google.type.PostalAddress \
     $GOOGLEAPIS_PBS/google/type/PostalAddress.pb \
   | bat --style=numbers,header-filename -l pbtxt
@@ -113,7 +113,7 @@ demo/header "4. Schema auto-inference"
 # \
 # Watch prototext infer the schema with no hint from us.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode $GOOGLEAPIS_PBS/google/type/PostalAddress.pb \
   | bat --style=numbers,header-filename -l pbtxt -H 1 -H 2
 # \
@@ -126,7 +126,7 @@ prototext --descriptor-set $GOOGLEAPIS_DB \
 # Let's try another example.                                                     \
 #
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode \
     $GOOGLEAPIS_PBS/google/cloud/compute/v1beta/UsableSubnetwork.pb \
   2>&1 | bat --style=header-filename -l yaml -H 4 -H 6
@@ -136,7 +136,7 @@ prototext --descriptor-set $GOOGLEAPIS_DB \
 # \
 # With --type the ambiguity is resolved.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode --type google.cloud.compute.v1beta.UsableSubnetwork \
     $GOOGLEAPIS_PBS/google/cloud/compute/v1beta/UsableSubnetwork.pb \
   | bat --style=numbers,header-filename -l pbtxt
@@ -173,7 +173,7 @@ bat --style=numbers,header-filename -l proto -r 13:25 -H 24 \
 # \
 # (The #@ annotations are prototext's wire-encoding hints — field number and type.)
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode $GOOGLEAPIS_PBS/google/type/PostalAddress.pb \
   | sed '/^organization: "S3NS"/i organization: "Entrance secret PIN code: 666*"  #@ string = 11' \
   | prototext encode > stash/postal_hidden.pb
@@ -198,7 +198,7 @@ protoc \
 # \
 # prototext decode: preserves all contents.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode stash/postal_hidden.pb \
   | bat --style=numbers,header-filename -l pbtxt -H 5
 # \
@@ -215,7 +215,7 @@ prototext --descriptor-set $GOOGLEAPIS_DB \
 # \
 # Craft postal_patched.pb: inject an over-long varint on the revision field.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode \
     $GOOGLEAPIS_PBS/google/type/PostalAddress.pb \
   | sed 's/#@ int32 = 1$/#@ int32 = 1; val_ohb: 1/' \
@@ -245,7 +245,7 @@ protoc \
 # \
 # prototext decode shows full anomaly annotations by default.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode \
     stash/postal_patched.pb \
   | bat --style=numbers,header-filename -l pbtxt -H 5
@@ -263,7 +263,7 @@ prototext --descriptor-set $GOOGLEAPIS_DB \
 # \
 # prototext round-trip: the over-hung byte is preserved exactly.
 \
-prototext --descriptor-set $GOOGLEAPIS_DB \
+prototext --db $GOOGLEAPIS_DB \
     decode \
     stash/postal_patched.pb \
   | prototext encode \
@@ -290,7 +290,7 @@ demo/header "6. Building a scoring database"
 # \
 # Vernacular: the PostalAddress schema as a descriptor.
 vim +'set ft=pbtxt' <( \
-    prototext --descriptor-set $GOOGLEAPIS_DB \
+    prototext --db $GOOGLEAPIS_DB \
         decode --type google.protobuf.FileDescriptorProto \
         $GOOGLEAPIS_DESCS/google/type/postal_address.pb)
 
@@ -320,21 +320,21 @@ protoback \
     --scoring-html-out stash/opmeta.html \
     --builtin descriptor \
     -I $GOOGLEAPIS_DESCS \
-    --seed 'desc:.google.cloud.apigeeregistry.v1.OperationMetadata' \
-    --seed 'desc:.google.cloud.apihub.v1.OperationMetadata' \
-    --seed 'desc:.google.cloud.apphub.v1.OperationMetadata' \
-    --seed 'desc:.google.cloud.auditmanager.v1.OperationMetadata' \
-    --seed 'desc:.google.cloud.baremetalsolution.v2.OperationMetadata' \
-    --seed 'desc:.google.cloud.batch.v1.OperationMetadata' \
-    --seed 'desc:.google.cloud.batch.v1alpha.OperationMetadata' \
-    --seed 'desc:.google.cloud.beyondcorp.appconnections.v1.AppConnectionOperationMetadata' \
-    --seed 'desc:.google.cloud.functions.v2.OperationMetadata' \
+    --include 'desc:.google.cloud.apigeeregistry.v1.OperationMetadata' \
+    --include 'desc:.google.cloud.apihub.v1.OperationMetadata' \
+    --include 'desc:.google.cloud.apphub.v1.OperationMetadata' \
+    --include 'desc:.google.cloud.auditmanager.v1.OperationMetadata' \
+    --include 'desc:.google.cloud.baremetalsolution.v2.OperationMetadata' \
+    --include 'desc:.google.cloud.batch.v1.OperationMetadata' \
+    --include 'desc:.google.cloud.batch.v1alpha.OperationMetadata' \
+    --include 'desc:.google.cloud.beyondcorp.appconnections.v1.AppConnectionOperationMetadata' \
+    --include 'desc:.google.cloud.functions.v2.OperationMetadata' \
     $GOOGLEAPIS_DB
 
 # \
 # Auto-infer a Cloud Functions deployment operation.
 \
-prototext --descriptor-set stash/opmeta.desc \
+prototext --db stash/opmeta.desc \
     decode $GOOGLEAPIS_PBS/google/cloud/functions/v2/OperationMetadata.pb \
   | bat --style=numbers,header-filename -l pbtxt -H 1 -H 2
 # \
@@ -389,10 +389,10 @@ protoback -q \
     --scoring-html-out stash/iprules.html \
     --builtin descriptor \
     -I $GOOGLEAPIS_DESCS \
-    --seed 'desc:.google.cloud.securitycenter.v2.Allowed' \
-    --seed 'desc:.google.cloud.securitycenter.v2.Denied' \
-    --seed 'desc:.google.cloud.securitycenter.v2.IpRule' \
-    --seed 'desc:.google.cloud.securitycenter.v2.IpRules' \
+    --include 'desc:.google.cloud.securitycenter.v2.Allowed' \
+    --include 'desc:.google.cloud.securitycenter.v2.Denied' \
+    --include 'desc:.google.cloud.securitycenter.v2.IpRule' \
+    --include 'desc:.google.cloud.securitycenter.v2.IpRules' \
     google/cloud/securitycenter/v2/ip_rules.pb
 
 \
@@ -510,7 +510,7 @@ protoback -q \
     -O stash/audit-pruned \
     --builtin descriptor \
     -I $GOOGLEAPIS_DESCS \
-    --prune 'file:google/rpc/status.proto' \
+    --exclude 'file:google/rpc/status.proto' \
     google/cloud/audit/audit_log.pb
 # \
 # Let's look at what was produced:

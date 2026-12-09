@@ -84,7 +84,7 @@ EOF
 
 check "protolens script walk" <<'EOF'
 cd /workshop
-out=$(protolens --type google.protobuf.FileDescriptorProto anomalies.pb script 2>&1) \
+out=$(protolens script --type google.protobuf.FileDescriptorProto anomalies.pb 2>&1) \
   || { printf '%s\n' "$out" | tail -20; exit 1; }
 if grep -q "error:" <<<"$out"; then printf '%s\n' "$out" | tail -20; exit 1; fi
 grep -q "^step 1/" <<<"$out" || { echo "no step was walked"; exit 1; }
@@ -95,7 +95,7 @@ EOF
 check "googleapis type inference" <<'EOF'
 set -e
 db=$(dirname "$PROTOTEXT_GOOGLEAPIS_SET")
-out=$(prototext --descriptor-set "$PROTOTEXT_GOOGLEAPIS_SET" decode \
+out=$(prototext --db "$PROTOTEXT_GOOGLEAPIS_SET" decode \
         "$db/instances/google/type/PostalAddress.pb")
 grep -qx "# Type: google.type.PostalAddress" <<<"$out" \
   || { printf '%s\n' "$out" | head -5; exit 1; }
@@ -390,15 +390,15 @@ check "the gRPConf talk's pipeline, as uid 1000, offline (spec 0404)" --network 
 set -e
 cd /workshop/grpconf2026
 rm -rf alice && mkdir alice
-protoback --desc-root bob/app --schema-db-out alice/app.desc >/dev/null
+protoback --import-root bob/app --schema-db-out alice/app.desc >/dev/null
 for walk in "alice/app.desc bob/capture beats/capture" \
             "alice/app.desc bob/logfile beats/app.desc"; do
   set -- $walk
-  out=$(protolens --descriptor-set "$1" "$2" --script "$3" script 2>&1)
+  out=$(protolens script --db "$1" "$2" --script "$3" 2>&1)
   ! grep -q "error:" <<<"$out" || { echo "$3:"; grep "error:" <<<"$out"; exit 1; }
 done
-protoback --desc-root "$PROTOTEXT_GOOGLEAPIS_SET" --proto-out alice/places \
-  --emit-binary --seed 'file:google/maps/places/v1/*.proto' >/dev/null
+protoback --import-root "$PROTOTEXT_GOOGLEAPIS_SET" --out-dir alice/places \
+  --emit-binary --include 'file:google/maps/places/v1/*.proto' >/dev/null
 pbs=$(shopt -s globstar; ls -1 alice/places/**/*.pb | wc -l)
 protos=$(shopt -s globstar; ls -1 alice/places/**/*.proto | wc -l)
 [ "$pbs" -gt 0 ] && [ "$pbs" = "$protos" ] || { echo "pb $pbs, proto $protos"; exit 1; }
@@ -406,8 +406,8 @@ mkdir -p alice/places-incomplete \
   && (shopt -s globstar; cd alice/places && cp --parents **/*.pb ../places-incomplete/)
 copied=$(shopt -s globstar; ls -1 alice/places-incomplete/**/*.pb | wc -l)
 [ "$copied" = "$pbs" ] || { echo "copied $copied of $pbs .pb files"; exit 1; }
-protolens --descriptor-set "$PROTOTEXT_WKT_SET" \
-  --type google.protobuf.FileDescriptorSet anomalies.pb quit
+protolens quit --db "$PROTOTEXT_WKT_SET" \
+  --type google.protobuf.FileDescriptorSet anomalies.pb
 EOF
 
 # ── What the image says about itself (spec 0374 S11, S13) ────────────────────

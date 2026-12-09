@@ -51,21 +51,22 @@ fn schema_path(schema_rel: &str) -> PathBuf {
     repo_root().join(schema_rel)
 }
 
-/// A `Command` for the `prototext` binary with the descriptor-set
+/// A `Command` for the `prototext` binary with the database
 /// environment variables removed (spec 0228 S8).
 ///
 /// The dev-shell exports `PROTOTEXT_DESCRIPTOR_SET`, and `nix-build` does
-/// not. Every test here passes `--descriptor-set` explicitly or means to
+/// not. Every test here passes `--db` explicitly or means to
 /// exercise the built-in fallback, so an inherited value would silently
 /// make the two environments test different things.
 fn prototext_cmd() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_prototext"));
-    cmd.env_remove("PROTOTEXT_DESCRIPTOR_SET")
+    cmd.env_remove("PROTOTOOLS_DB")
+        .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR");
     cmd
 }
 
-/// Run `prototext --descriptor-set <schema> decode --type <message>` on binary
+/// Run `prototext --db <schema> decode --type <message>` on binary
 /// input, then `prototext encode` on the text output.
 /// Returns (text, re-encoded binary).
 fn cli_roundtrip(
@@ -76,7 +77,7 @@ fn cli_roundtrip(
 ) -> (Vec<u8>, Vec<u8>) {
     let mut decode_cmd = prototext_cmd();
     decode_cmd
-        .arg("--descriptor-set")
+        .arg("--db")
         .arg(schema_path)
         .arg("decode")
         .args(["--type", message]);
@@ -221,7 +222,7 @@ fn unknown_len_decoded_as_nested_message() {
 fn decode_type_typo_suggests_closest_match() {
     let sp = schema_path("fixtures/schemas/knife.pb");
     let out = prototext_cmd()
-        .arg("--descriptor-set")
+        .arg("--db")
         .arg(&sp)
         .arg("decode")
         .args(["--type", "SwissArmyKnif"])
@@ -493,7 +494,7 @@ fn fixture_no_panic_no_annotations() {
         let wire = func();
         let sp = schema_path(&schema_rel);
         let out = prototext_cmd()
-            .arg("--descriptor-set")
+            .arg("--db")
             .arg(&sp)
             .arg("decode")
             .args(["--type", &message])
@@ -555,16 +556,16 @@ fn options_after_the_subcommand() {
             "prototext",
             "decode",
             "a.pb",
-            "--descriptor-set",
+            "--db",
             "d.desc",
-            "-I",
+            "--in-dir",
             "in"
         ]),
         parse(&[
             "prototext",
-            "--descriptor-set",
+            "--db",
             "d.desc",
-            "-I",
+            "--in-dir",
             "in",
             "decode",
             "a.pb"
@@ -614,7 +615,7 @@ fn missing_graph_names_its_path() {
     std::fs::write(dir.join("a.pb"), [0x08u8, 0x01]).unwrap();
     let out = prototext_cmd()
         .current_dir(&dir)
-        .args(["list-schemas", "a.pb", "--descriptor-set", "x.desc"])
+        .args(["list-schemas", "a.pb", "--db", "x.desc"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -814,5 +815,172 @@ fn decode_field() {
     refused(
         &["--type", file_type, "--field", "7", &input],
         "--field 7: no field 7[0] here",
+    );
+}
+
+// ── Spec 0553: streams, exit codes, old spellings ───────────────────────────
+
+/// A blob of one varint field, in a directory of its own.
+fn one_varint(test: &str) -> (PathBuf, PathBuf) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    std::fs::create_dir_all(&dir).unwrap();
+    let blob = dir.join("m.bin");
+    std::fs::write(&blob, [0x08u8, 0x01]).unwrap();
+    (dir, blob)
+}
+
+/// C3: `-o -` is stdout, never a file named `-`; `-` alone reads stdin;
+/// `-` with another input is a usage error.
+#[test]
+fn dash_is_stdout_and_stdin() {
+    let (dir, blob) = one_varint("dash_is_stdout_and_stdin");
+    let out = prototext_cmd()
+        .current_dir(&dir)
+        .args([
+            "decode",
+            "m.bin",
+            "--type",
+            "google.protobuf.Empty",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1: 1"));
+    assert!(!dir.join("-").exists());
+    let stdin = prototext_cmd()
+        .args(["decode", "-", "--type", "google.protobuf.Empty"])
+        .stdin(std::fs::File::open(&blob).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(stdin.stdout, out.stdout);
+    let both = prototext_cmd()
+        .args(["decode", "-", blob.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(both.status.code(), Some(2));
+}
+
+/// C4, test 10: `decode --strict` exits 3 when the type can't be inferred,
+/// and under `-q` still prints why; without `--strict`, exit 0.
+#[test]
+#[cfg(feature = "wkt-db")]
+fn strict_is_three_and_says_why_under_quiet() {
+    let (_, blob) = one_varint("strict_is_three_and_says_why_under_quiet");
+    let blob = blob.to_str().unwrap();
+    let lax = prototext_cmd().args(["decode", blob]).output().unwrap();
+    assert_eq!(
+        lax.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&lax.stderr)
+    );
+    let strict = prototext_cmd()
+        .args(["-q", "decode", "--strict", blob])
+        .output()
+        .unwrap();
+    assert_eq!(
+        strict.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&strict.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&strict.stderr).contains("type inference issues"),
+        "{}",
+        String::from_utf8_lossy(&strict.stderr)
+    );
+}
+
+/// C4, F24: `is-canonical` is a predicate: any error is 2, a bad `--type`
+/// included.
+#[test]
+fn is_canonical_errors_are_two() {
+    let (_, blob) = one_varint("is_canonical_errors_are_two");
+    let out = prototext_cmd()
+        .args(["is-canonical", blob.to_str().unwrap(), "--type", "no.Such"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// C7: each former spelling works, warns once in C7's form, and is a usage
+/// error with its new spelling.
+#[test]
+fn former_spellings_warn() {
+    let (dir, _) = one_varint("former_spellings_warn");
+    let desc = schema_path("fixtures/schemas/knife.pb");
+    let desc = desc.to_str().unwrap();
+    for (old, new) in [
+        (
+            &["--descriptor-set", desc][..],
+            "prototext: deprecated: --descriptor-set: use -d, --db\n",
+        ),
+        (
+            &["--descriptor", desc][..],
+            "prototext: deprecated: --descriptor: use -d, --db\n",
+        ),
+        (
+            &["-I", "."][..],
+            "prototext: deprecated: -I, --input-root: use --in-dir\n",
+        ),
+    ] {
+        let out = prototext_cmd()
+            .current_dir(&dir)
+            .args(old)
+            .args(["decode", "m.bin", "--raw"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).starts_with(new),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let both = prototext_cmd()
+        .current_dir(&dir)
+        .args([
+            "--db",
+            desc,
+            "--descriptor-set",
+            desc,
+            "decode",
+            "m.bin",
+            "--raw",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        both.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&both.stderr)
+    );
+    // PROTOTOOLS_DB with an old spelling: the command line wins, no error.
+    let env = prototext_cmd()
+        .current_dir(&dir)
+        .env("PROTOTOOLS_DB", desc)
+        .args(["--descriptor-set", desc, "decode", "m.bin", "--raw"])
+        .output()
+        .unwrap();
+    assert!(
+        env.status.success(),
+        "{}",
+        String::from_utf8_lossy(&env.stderr)
     );
 }

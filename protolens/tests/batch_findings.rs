@@ -10,9 +10,10 @@ use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_protolens"))
-        .args(args)
+        .args(subcommand_first(args))
         // As tests/batch_export.rs: the dev-shell's database must not
         // leak in.
+        .env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
         .output()
@@ -109,7 +110,7 @@ fn findings_cli() {
     let ranged = format!("{path}@5..34");
     let typed = |blob: &str, more: &[&str]| {
         let mut args = vec![
-            "--descriptor-set",
+            "--db",
             &db,
             "--type",
             "google.protobuf.FileDescriptorProto",
@@ -165,7 +166,7 @@ fn findings_cli() {
 
     // The range feeds back: field 99's payload, read alone.
     let back = lines(&run(&[
-        "--descriptor-set",
+        "--db",
         &db,
         "--type",
         "google.protobuf.FieldDescriptorProto",
@@ -218,7 +219,7 @@ fn export_field() {
     let ranged = format!("{}@5..34", blob.to_str().expect("UTF-8 path"));
     let export = |more: &[&str]| {
         let mut args = vec![
-            "--descriptor-set",
+            "--db",
             &db,
             "--type",
             "google.protobuf.FileDescriptorProto",
@@ -253,4 +254,20 @@ fn export_field() {
     let missing = export(&["--field", "7"]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("--field 7: no such field"));
+}
+
+/// The arguments in protolens' grammar (spec 0553 C1): the subcommand
+/// first, then the rest in their order. The tests below were written in
+/// the old order, the blob first; the shim that still reads it has tests
+/// of its own (`the_old_order_still_works_and_warns`).
+fn subcommand_first(args: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    if let Some(i) = out
+        .iter()
+        .position(|a| ["export", "script", "findings", "quit"].contains(&a.as_str()))
+    {
+        let sub = out.remove(i);
+        out.insert(0, sub);
+    }
+    out
 }

@@ -159,12 +159,12 @@ When a descriptor DB is available, `prototext` can infer the message type
 automatically:
 
 ```
-$ prototext --descriptor-set my.desc list-schemas unknown.pb
+$ prototext --db my.desc list-schemas unknown.pb
 - path: unknown.pb
   types:
   - google.type.PostalAddress
 
-$ prototext --descriptor-set my.desc decode unknown.pb
+$ prototext --db my.desc decode unknown.pb
 #@ prototext: protoc
 # Type: google.type.PostalAddress
 # Score: 13  (matched: 13, unknown: 0, out_of_range: 0, non_canonical: 0, mismatches: 0)
@@ -174,12 +174,12 @@ region_code: "US"
 ...
 ```
 
-Build a descriptor DB with `protoback --schema-db-out`, or use the
+Build a database with `protoback --db-out DIR` (then `--db DIR`), or use the
 pre-built `googleapis-db` Nix derivation (~8 000 types):
 
 ```shell
 export GOOGLEAPIS_DB=$(nix-build -A googleapis-db --no-out-link)/googleapis.desc
-prototext --descriptor-set $GOOGLEAPIS_DB list-schemas unknown.pb
+prototext --db $GOOGLEAPIS_DB list-schemas unknown.pb
 ```
 
 For full usage see `man prototext` or the

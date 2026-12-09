@@ -7,7 +7,7 @@
 # is shadowed by a second.
 #
 # Invocation:
-#   protolens --descriptor-set alice/app.desc \
+#   protolens --db alice/app.desc \
 #       --script grpconf2026/beats/capture.script bob/capture
 #
 # Positional paths:
@@ -17,7 +17,7 @@
 #   /3   language_code: "en-US"
 #
 # Re-pin (must print nothing):
-#   protolens --descriptor-set alice/app.desc \
+#   protolens --db alice/app.desc \
 #       --script grpconf2026/beats/capture.script bob/capture script \
 #     | grep 'error:'
 

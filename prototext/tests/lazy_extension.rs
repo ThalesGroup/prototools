@@ -170,10 +170,11 @@ const BLOB: &[u8] = &[0x0a, 0x05, 0x08, 0x05, 0xa0, 0x06, 0x2a];
 fn decode_with(dir: &Path, blob: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_prototext"))
         // Spec 0228 S8: the dev-shell exports these and `nix-build` does not,
-        // and this test always passes `--descriptor-set` explicitly.
+        // and this test always passes `--db` explicitly.
+        .env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
-        .arg("--descriptor-set")
+        .arg("--db")
         .arg(dir.join("schema.pb"))
         .arg("decode")
         .arg("--type")

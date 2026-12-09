@@ -23,6 +23,7 @@ mod test_blob_root_and_defaults;
 mod test_comments;
 mod test_completion_scripts;
 mod test_console;
+mod test_conventions;
 mod test_custom_features;
 mod test_descriptor_and_fill_in;
 mod test_descriptor_package_rewrite;

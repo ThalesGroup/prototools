@@ -10,7 +10,8 @@ Help: `-h` 13 lines, `--help` 36 lines; spec numbers in `--help`: 0.
 
 | argument | spellings | hidden spellings | value | default | possible values | env | traits | help |
 |---|---|---|---|---|---|---|---|---|
-| `descriptor_set` | `--descriptor-set` |  | `PATH` |  |  | `PROTOTEXT_DESCRIPTOR_SET` |  | The schema database: a descriptor set with its scoring graph beside it, as reproto builds one. Without it, the built-in well-known types |
+| `descriptor_set` | `-d`, `--db` |  | `FILE` |  |  | `PROTOTOOLS_DB` |  | The database: a descriptor set with its scoring graph, as protoback builds one, or a directory as `protoback --db-out` writes it. Else PROTOTOOLS_DB, then PROTOTEXT_DESCRIPTOR_SET; without any, the built-in well-known types |
+| `descriptor_set_old` | `--descriptor-set` |  | `FILE` |  |  |  | hidden | Former spelling of --db |
 | `roots` | `--root` |  | `DIR` |  |  |  | repeatable | A directory the server may read files from, repeatable; the working directory when none is given. Paths outside are refused |
 | `max_blob` | `--max-blob` |  | `BYTES` | `67108864` |  |  |  | The largest blob read, in bytes |
 | `max_result` | `--max-result` |  | `BYTES` | `65536` |  |  |  | The largest result, in bytes of JSON; past it, lists are cut and say so, and decode and findings continue with a cursor |

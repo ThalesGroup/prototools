@@ -59,9 +59,9 @@ Every capture starts the same way. Bob's client is not running (Bob quits it wit
   - `life/proto/` holds the decompiled `.proto` sources;
   - `life/index.rkyv` is the fast-access index.
 - `view life/proto/grehack/life/v1/life.proto`: a faithful `.proto` rebuilt from binary descriptors, with no access to the source. Everything protoback needed came from the binary.
-- `prototext --descriptor-set life.desc list-schemas capture/000001-response.pb` infers the capture's type by scoring it against the DB.
+- `prototext --db life.desc list-schemas capture/000001-response.pb` infers the capture's type by scoring it against the DB.
 - `protoc --decode=grehack.life.v1.StepRequest` on `000001-request.pb` works, but it is spartan.
-- `protolens --descriptor-set life.desc capture/000001-response.pb --script beats/capture` gives the better view: annotations, the inferred type, and the wire level one keystroke (`w`) away. On a field whose type is a named message or enum, `v` opens Neovim at that type's declaration in the reconstructed `.proto`. This works because of the `SourceCodeInfo` protoback synthesized, and the `life/proto/` stub beside `life.desc`. Schema recovery is not just a list of types: we go from a byte on the wire to the line of source that defines it, and back.
+- `protolens --db life.desc capture/000001-response.pb --script beats/capture` gives the better view: annotations, the inferred type, and the wire level one keystroke (`w`) away. On a field whose type is a named message or enum, `v` opens Neovim at that type's declaration in the reconstructed `.proto`. This works because of the `SourceCodeInfo` protoback synthesized, and the `life/proto/` stub beside `life.desc`. Schema recovery is not just a list of types: we go from a byte on the wire to the line of source that defines it, and back.
 
 ## 2. Eve is spying
 
@@ -87,7 +87,7 @@ A single capture (spec 0396). Alice does not control Eve, so which message carri
 
 - Eve's server has been writing `eve/server.log` since she started it (`life-server` logs to `server.log` by default; `--no-log` turns that off). The deck does not say what the file is: the audience finds out.
 - `ls -lh eve/server.log`, then `protoc --decode_raw < eve/server.log`: protoc gives up on the whole file.
-- `protolens --descriptor-set life.desc eve/server.log --script beats/logfile` opens it, but no known root type matches, and the tail is flagged as truncated. That is the reveal: a protobuf after all, Eve's traffic log, cut off mid-field (by construction, spec 0386). Its type is not in the client, and the server does not embed its descriptor.
+- `protolens --db life.desc eve/server.log --script beats/logfile` opens it, but no known root type matches, and the tail is flagged as truncated. That is the reveal: a protobuf after all, Eve's traffic log, cut off mid-field (by construction, spec 0386). Its type is not in the client, and the server does not embed its descriptor.
 - Every entry is the same field (42) and has the same shape: a `Capture` (spec 0391), one per message the server saw. Its type is in no schema we hold, but the heat cues recognize the game's own `StepRequest` or `StepResponse` inside each entry, and overrides pin those types to rebuild the record, truncated tail and all.
 - One field of each entry, 666, is a string no schema we hold declares. Where it is set, it reads `whoami` (in the entry of the response that smuggled it) or `experiment` (in the entry of the request that brought it back): Eve's log records her own contraband.
 

@@ -72,10 +72,11 @@ impl Schema {
     }
 
     /// A schema database: `DB.desc` beside its directory `DB/`, holding
-    /// `hopcroft.rkyv`.
+    /// `hopcroft.rkyv`, or a database directory (spec 0553 C2).
     pub fn from_db(db: &Path, root: &str) -> Result<Self, Error> {
-        let bytes = std::fs::read(db)?;
-        let graph_path: PathBuf = db.with_extension("").join("hopcroft.rkyv");
+        let layout = prototools_complete::db::layout(db);
+        let bytes = std::fs::read(&layout.desc)?;
+        let graph_path: PathBuf = layout.dir.join("hopcroft.rkyv");
         let graph = prototext_graph::score::load::load_graph(&graph_path)
             .map_err(|e| Error::Refused(format!("{}: {e}", graph_path.display())))?;
         Ok(Schema {

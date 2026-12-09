@@ -18,62 +18,69 @@ use sha2::{Digest, Sha256};
 
 use pyrandom::Random;
 
+/// Generate pseudo-random binary protobuf instances of message types.
+///
+/// For each TYPE, writes one instance to <out-dir>/<type-with-dots-as-slashes>.pb
+/// and prints its path, unless -q.
+///
+/// Exit status: 0 when every instance was written; 1 when the database
+/// can't be read, a type isn't in it, or a file can't be written; 2 for a
+/// usage error.
 #[derive(Parser, Debug)]
-#[command(
-    name = "protoback instantiate",
-    version,
-    about = "Generate pseudo-random binary protobuf instances from a .desc FileDescriptorSet.",
-    long_about = "Generate pseudo-random binary protobuf instances from a .desc FileDescriptorSet.
-
-FQDNS are fully-qualified message type names.  For each FQDN an output file
-is written to <output-root>/<fqdn-with-dots-as-slashes>.pb."
-)]
+#[command(version, display_name = "protoback instantiate")]
 pub struct Cli {
-    #[arg(
-        long = "descriptor-set",
-        help = "Path to the .desc FileDescriptorSet to load. [env: PROTOTEXT_DESCRIPTOR_SET]"
-    )]
-    descriptor_set: Option<PathBuf>,
-    #[arg(
-        long = "descriptor",
-        hide = true,
-        help = "Deprecated alias for --descriptor-set."
-    )]
-    descriptor_deprecated: Option<PathBuf>,
-    #[arg(
-        short = 'O',
-        long = "output-root",
-        help = "Root directory for output files (default: current directory)."
-    )]
+    /// The database to draw from: a FileDescriptorSet, or a directory as
+    /// `protoback --db-out` writes it. Else PROTOTOOLS_DB, then
+    /// PROTOTEXT_DESCRIPTOR_SET.
+    #[arg(short = 'd', long = "db", value_name = "FILE", env = prototools_complete::db::ENV)]
+    db: Option<PathBuf>,
+    /// Former spelling of --db.
+    #[arg(long = "descriptor-set", hide = true, value_name = "FILE")]
+    descriptor_set_old: Option<PathBuf>,
+    /// Former spelling of --db.
+    #[arg(long = "descriptor", hide = true, value_name = "FILE")]
+    descriptor_old: Option<PathBuf>,
+    /// Directory the instances are written under (default: the current
+    /// directory).
+    #[arg(short = 'O', long = "out-dir", value_name = "DIR")]
     output_root: Option<PathBuf>,
+    /// Former spelling of --out-dir.
+    #[arg(long = "output-root", hide = true, value_name = "DIR")]
+    output_root_old: Option<PathBuf>,
+    /// The pseudo-random generator's seed.
+    #[arg(long = "rng-seed", value_name = "N", allow_negative_numbers = true)]
+    rng_seed: Option<i64>,
+    /// Former spelling of --rng-seed.
     #[arg(
         long = "seed",
-        default_value_t = 0,
-        allow_negative_numbers = true,
-        help = "PRNG seed (default: 0)."
+        hide = true,
+        value_name = "N",
+        allow_negative_numbers = true
     )]
-    seed: i64,
+    seed_old: Option<i64>,
+    /// Maximum recursion depth for nested messages.
     #[arg(
         long = "max-depth",
+        value_name = "N",
         default_value_t = 4,
-        allow_negative_numbers = true,
-        help = "Maximum recursion depth for nested messages (default: 4)."
+        allow_negative_numbers = true
     )]
     max_depth: i64,
+    /// Maximum number of elements for repeated fields.
     #[arg(
         long = "max-repeated",
+        value_name = "N",
         default_value_t = 3,
-        allow_negative_numbers = true,
-        help = "Maximum number of elements for repeated fields (default: 3)."
+        allow_negative_numbers = true
     )]
     max_repeated: i64,
-    #[arg(
-        short = 'q',
-        long = "quiet",
-        help = "Suppress per-file progress messages."
-    )]
+    /// Say less on stderr: no progress, notes or warnings, and no paths
+    /// on stdout. Errors and deprecation lines are always printed.
+    #[arg(short = 'q', long = "quiet")]
     quiet: bool,
-    #[arg(required = true)]
+    /// The message types to instantiate, fully qualified (leading dot
+    /// optional).
+    #[arg(value_name = "TYPE", required = true)]
     fqdns: Vec<String>,
 }
 
@@ -82,77 +89,45 @@ pub fn command() -> clap::Command {
     <Cli as clap::CommandFactory>::command()
 }
 
-fn usage(message: &str) -> ExitCode {
-    eprintln!("Usage: protoback instantiate [OPTIONS] FQDNS...");
-    eprintln!("Try 'protoback instantiate --help' for help.");
-    eprintln!();
-    eprintln!("Error: {message}");
-    ExitCode::from(2)
-}
-
-/// `instantiate_cli.main`.
-pub fn main(args: Vec<String>) -> ExitCode {
-    let cli = match Cli::try_parse_from(args) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = e.print();
-            return ExitCode::from(if e.use_stderr() { 2 } else { 0 });
-        }
-    };
-    let mut path = cli.descriptor_set.clone();
-    if let Some(old) = &cli.descriptor_deprecated {
-        if !cli.quiet {
-            eprintln!("Warning [W18]: --descriptor is deprecated; use --descriptor-set");
-        }
-        if path.is_none() {
-            path = Some(old.clone());
-        }
-    }
-    for (option, p) in [
-        ("--descriptor-set", &cli.descriptor_set),
-        ("--descriptor", &cli.descriptor_deprecated),
-    ] {
-        if let Some(p) = p {
-            if !p.exists() {
-                return usage(&format!(
-                    "Invalid value for '{option}': File '{}' does not exist.",
-                    p.display()
-                ));
-            }
-            if p.is_dir() {
-                return usage(&format!(
-                    "Invalid value for '{option}': File '{}' is a directory.",
-                    p.display()
-                ));
-            }
-        }
-    }
-    let path = match path {
+/// `instantiate_cli.main`, on the parsed command line and its matches,
+/// where `--db`'s source is read (spec 0553 C7).
+pub fn run(cli: Cli, matches: &clap::ArgMatches) -> ExitCode {
+    use prototools_complete::deprecated::either;
+    let tool = "protoback instantiate";
+    let path = prototools_complete::db::resolve(
+        tool,
+        matches,
+        "db",
+        &[
+            ("descriptor_set_old", "--descriptor-set"),
+            ("descriptor_old", "--descriptor"),
+        ],
+    );
+    let output_root = either(
+        tool,
+        cli.output_root.clone(),
+        "-O, --out-dir",
+        cli.output_root_old.clone(),
+        "--output-root",
+    );
+    let seed = either(tool, cli.rng_seed, "--rng-seed", cli.seed_old, "--seed").unwrap_or(0);
+    let path = match path
+        .or_else(|| std::env::var_os("PROTOTEXT_DEFAULT_DESCRIPTOR").map(PathBuf::from))
+    {
         Some(p) => p,
         None => {
-            let mut env = std::env::var("PROTOTEXT_DESCRIPTOR_SET").ok();
-            if env.is_none() {
-                if let Ok(old) = std::env::var("PROTOTEXT_DEFAULT_DESCRIPTOR") {
-                    if !cli.quiet {
-                        eprintln!(
-                            "Warning [W18]: PROTOTEXT_DEFAULT_DESCRIPTOR is deprecated; \
-                             use PROTOTEXT_DESCRIPTOR_SET"
-                        );
-                    }
-                    env = Some(old);
-                }
-            }
-            match env {
-                Some(p) => PathBuf::from(p),
-                None => {
-                    return usage(
-                        "No descriptor specified. Use --descriptor-set or set \
-                         PROTOTEXT_DESCRIPTOR_SET.",
-                    )
-                }
-            }
+            eprintln!("Error: no database: give --db, or set PROTOTOOLS_DB");
+            return ExitCode::from(2);
         }
     };
+    // A database that can't be read fails the run, exit 1, not a usage
+    // error (spec 0553 F23).
+    let desc = prototools_complete::db::layout(&path).desc;
+    if !desc.is_file() {
+        eprintln!("Error: {}: no such database file", desc.display());
+        return ExitCode::from(1);
+    }
+    let path = desc;
     let pool = match load_pool(&path) {
         Ok(p) => p,
         Err(e) => {
@@ -161,7 +136,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         }
     };
     let options = Options {
-        seed: cli.seed,
+        seed,
         max_depth: cli.max_depth,
         max_repeated: cli.max_repeated,
     };
@@ -173,7 +148,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         if wire.is_empty() {
             continue;
         }
-        let out = output_path(cli.output_root.as_deref(), fqdn);
+        let out = output_path(output_root.as_deref(), fqdn);
         if let Some(parent) = out.parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
                 eprintln!("Error: {}: {e}", parent.display());

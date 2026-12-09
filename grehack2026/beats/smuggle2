@@ -17,7 +17,7 @@
 # Step text is written for a 120-column line (spec 0400).
 #
 # Invocation (from grehack2026.sh), on the matching request capture:
-#   protolens --descriptor-set life.desc capture/NNNNNN-request.pb \
+#   protolens --db life.desc capture/NNNNNN-request.pb \
 #       --script beats/smuggle2
 
 title: The answer rides home

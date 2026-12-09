@@ -41,6 +41,7 @@ where
     }
     let mut c = Command::new(env!("CARGO_BIN_EXE_protoback"));
     c.args(args)
+        .env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
         .env_remove("REPROTO_VARIANT");

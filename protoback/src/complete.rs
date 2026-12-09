@@ -102,10 +102,12 @@ fn candidates(values: Vec<String>) -> Vec<CompletionCandidate> {
     values.into_iter().map(CompletionCandidate::new).collect()
 }
 
-/// DESCRIPTOR_FILES, relative to the `-I` roots already on the line.
+/// DESCRIPTOR_FILES, relative to the `-I` roots already on the line
+/// (`-I`, `--import-root`, or the former `--desc-root`).
 pub fn complete_descriptor_files(incomplete: &OsStr) -> Vec<CompletionCandidate> {
-    let roots: Vec<PathBuf> = flag_values(Some("-I"), "--desc-root")
+    let roots: Vec<PathBuf> = flag_values(Some("-I"), "--import-root")
         .into_iter()
+        .chain(flag_values(None, "--desc-root"))
         .map(PathBuf::from)
         .collect();
     candidates(descriptor_files(&incomplete.to_string_lossy(), &roots))
@@ -122,16 +124,6 @@ pub fn complete_dir_path(incomplete: &OsStr) -> Vec<CompletionCandidate> {
         &here(),
         true,
         None,
-    ))
-}
-
-/// `--proto-variant`: `.yaml` files and directories.
-pub fn complete_yaml_path(incomplete: &OsStr) -> Vec<CompletionCandidate> {
-    candidates(paths_under(
-        &incomplete.to_string_lossy(),
-        &here(),
-        false,
-        Some(&[".yaml"]),
     ))
 }
 

@@ -100,7 +100,7 @@ protoscan bob/app
 # Let's process those descriptors with our second prototool, protoback, so     \
 # that we can take a look at them in the clear and enable type inference.      \
 
-protoback --desc-root bob/app --schema-db-out alice/app.desc  # 🤞
+protoback --import-root bob/app --schema-db-out alice/app.desc  # 🤞
 
 ls -lhd alice/app.desc alice/app/* \
 # protoback delivered 💪:                                                      \
@@ -119,7 +119,7 @@ clear && header "4. Descriptors to the help"
 # Now that we have a corpus of schema descriptors, we can use it to infer      \
 # the type of the network capture, with our third prototool: prototext.        \
 
-prototext --descriptor-set alice/app.desc list-schemas bob/capture
+prototext --db alice/app.desc list-schemas bob/capture
 # \
 # Yes! prototext found one type matching the network capture:                  \
 #                                                                              \
@@ -134,13 +134,13 @@ protoc --descriptor_set_in=alice/app.desc \
 # Good! Now we have field names instead of numbers 🍀.
 
 # Our fourth prototool, protolens, will give more detailed information:
-protolens --descriptor-set alice/app.desc bob/capture \
+protolens --db alice/app.desc bob/capture \
   --script beats/capture
 
 clear && header "5. On to the log file"
 
 # Now the logfile, same descriptor set:
-protolens --descriptor-set alice/app.desc bob/logfile \
+protolens --db alice/app.desc bob/logfile \
   --script beats/app.desc
 
 # We happen to have the Google APIs descriptor set handy.
@@ -149,7 +149,7 @@ ls -lh $PROTOTEXT_GOOGLEAPIS_SET # ~25 MB, ~8 000 files.
 
 # Let's reopen the log file against it:
 \
-protolens --descriptor-set $PROTOTEXT_GOOGLEAPIS_SET bob/logfile \
+protolens --db $PROTOTEXT_GOOGLEAPIS_SET bob/logfile \
   --load-overrides alice/overrides \
   --script beats/googleapis.desc
 
@@ -203,10 +203,10 @@ clear && header "A. Performance and scaling"
 
 
 # The startup remains fast:
-time protolens --descriptor-set $PROTOTEXT_GOOGLEAPIS_SET $PROTOTEXT_GOOGLEAPIS_SET quit
+time protolens quit --db $PROTOTEXT_GOOGLEAPIS_SET $PROTOTEXT_GOOGLEAPIS_SET
 
 # And the navigation remains fluid
-protolens --descriptor-set $PROTOTEXT_GOOGLEAPIS_SET $PROTOTEXT_GOOGLEAPIS_SET
+protolens --db $PROTOTEXT_GOOGLEAPIS_SET $PROTOTEXT_GOOGLEAPIS_SET
 
 clear && header "B. protoback deep-dive"
 
@@ -219,10 +219,10 @@ clear && header "B. protoback deep-dive"
 
 # Here, let's decompile only the "places v1" subset of the google APIs:
 protoback \
-    --desc-root $PROTOTEXT_GOOGLEAPIS_SET \
-    --proto-out alice/places \
+    --import-root $PROTOTEXT_GOOGLEAPIS_SET \
+    --out-dir alice/places \
     --emit-binary \
-    --seed 'file:google/maps/places/v1/*.proto'
+    --include 'file:google/maps/places/v1/*.proto'
 
 # protoback extracted 34 files: the 18 places.v1 files plus their transitive deps:
 (shopt -s globstar; ls -1 alice/places/**/*.pb)
@@ -241,19 +241,19 @@ mkdir -p alice/places-incomplete \
 rm alice/places-incomplete/google/maps/places/v1/polyline.pb
 # And remove the TravelMode definition from travel_mode.pb:
 protoback \
-    --desc-root alice/places-incomplete \
-    --proto-out alice/places-incomplete \
+    --import-root alice/places-incomplete \
+    --out-dir alice/places-incomplete \
     --emit-binary \
     --builtin all \
     google/maps/places/v1/travel_mode.pb \
-    --prune enum:google.maps.places.v1.TravelMode
+    --exclude enum:google.maps.places.v1.TravelMode
 
 # Finally, re-run the initial protoback command on the pruned set
 protoback \
-    --desc-root alice/places-incomplete \
-    --proto-out alice/places-incomplete \
+    --import-root alice/places-incomplete \
+    --out-dir alice/places-incomplete \
     --emit-binary \
-    --seed 'file:google/maps/places/v1/*.proto'
+    --include 'file:google/maps/places/v1/*.proto'
 # protoback noticed the missing dependencies and worked around them.
 
 # How did it manage? Let's have a look at a diff:
@@ -268,8 +268,8 @@ view -d -R \
 
 # The relevant protoback option is --force-proto2-output:
 protoback \
-    --desc-root alice/places \
-    --proto-out alice/places-proto2 \
+    --import-root alice/places \
+    --out-dir alice/places-proto2 \
     --force-proto2-output
 
 # Let's have a look at the differences.
@@ -291,7 +291,7 @@ clear && header "C. Anomaly taxonomy"
 # prototext detects and annotates every category.                              \
 # Here is the complete vocabulary:                                             \
 
-protolens --descriptor-set $PROTOTEXT_WKT_SET \
+protolens --db $PROTOTEXT_WKT_SET \
     --type google.protobuf.FileDescriptorSet \
     anomalies.pb
 

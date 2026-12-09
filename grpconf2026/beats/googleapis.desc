@@ -6,12 +6,12 @@
 # with the overrides from alice/app.desc already loaded.
 #
 # Invocation:
-#   protolens --descriptor-set $PROTOTEXT_GOOGLEAPIS_SET bob/logfile \
+#   protolens --db $PROTOTEXT_GOOGLEAPIS_SET bob/logfile \
 #       --load-overrides alice/overrides \
 #       --script beats/googleapis.desc
 #
 # Re-pin (must print nothing):
-#   protolens --descriptor-set $PROTOTEXT_GOOGLEAPIS_SET bob/logfile \
+#   protolens --db $PROTOTEXT_GOOGLEAPIS_SET bob/logfile \
 #       --load-overrides alice/overrides \
 #       --script beats/googleapis.desc script \
 #     | grep 'error:'

@@ -21,11 +21,11 @@
 # Step text is written for a 120-column line (spec 0400).
 #
 # Invocation (from grehack2026.sh):
-#   protolens --descriptor-set life.desc eve/server.log \
+#   protolens --db life.desc eve/server.log \
 #       --script beats/logfile
 #
 # Re-pin (must print nothing):
-#   protolens --descriptor-set life.desc eve/server.log \
+#   protolens --db life.desc eve/server.log \
 #       --script beats/logfile script | grep 'error:'
 
 title: A blob with no schema

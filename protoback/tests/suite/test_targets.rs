@@ -345,7 +345,7 @@ fn test_keep_descriptor_path_is_deprecated() {
     assert_eq!(r.code, Some(0), "{}", r.stderr);
     assert!(
         r.stderr
-            .contains("Warning [W18]: --keep-descriptor-path is deprecated; use --target keep"),
+            .contains("protoback: deprecated: --keep-descriptor-path: use --target keep\n"),
         "{}",
         r.stderr
     );

@@ -7,7 +7,7 @@
 # security audience.
 #
 # Invocation:
-#   protolens --descriptor-set $PROTOTEXT_WKT_SET \
+#   protolens --db $PROTOTEXT_WKT_SET \
 #       --type google.protobuf.FileDescriptorSet \
 #       anomalies.pb
 
