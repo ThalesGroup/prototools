@@ -1146,3 +1146,19 @@ mod test_filter_config {
         assert!(e.contains("invalid YAML"), "{e}");
     }
 }
+
+#[cfg(test)]
+mod inventory {
+    use std::path::Path;
+
+    /// The command lines, the main one and `instantiate`'s, against their
+    /// committed inventories (spec 0552 S1).
+    #[test]
+    fn inventory() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/manual/inventory");
+        let main = <crate::cli::Cli as clap::CommandFactory>::command().name("protoback");
+        prototools_complete::inventory::check(main, &dir.join("protoback.md"));
+        let instantiate = crate::instantiate::command().name("protoback instantiate");
+        prototools_complete::inventory::check(instantiate, &dir.join("protoback-instantiate.md"));
+    }
+}

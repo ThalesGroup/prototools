@@ -281,3 +281,17 @@ impl Out<'_> {
         std::fs::write(&path, blob).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 }
+
+#[cfg(test)]
+mod inventory {
+    /// The command line against its committed inventory (spec 0552 S1).
+    #[test]
+    fn inventory() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../docs/manual/inventory/protoscan.md");
+        prototools_complete::inventory::check(
+            <super::Cli as clap::CommandFactory>::command(),
+            &path,
+        );
+    }
+}

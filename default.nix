@@ -172,6 +172,9 @@ let
         ./protoback/src/scoring/html
         # The adapter protoback runs Python plugins through (spec 0431 S3).
         ./protoback/src/plugin/adapter.py
+        # The command lines' and the server's committed inventories, which
+        # each tool's inventory test compares its parser with (spec 0552 S1).
+        (pkgs.lib.fileset.fileFilter (f: f.hasExt "md") ./docs/manual/inventory)
         (fixtureFilter ./prototext/fixtures)
         # The fixtures protoback's tests compile with protoc (spec 0488 S4),
         # which customDb compiles too.

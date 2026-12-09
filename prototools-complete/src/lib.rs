@@ -18,6 +18,7 @@
 //! unchanged.
 
 pub mod args;
+pub mod inventory;
 pub mod range;
 pub mod stdout;
 

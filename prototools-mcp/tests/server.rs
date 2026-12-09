@@ -938,3 +938,116 @@ fn members_read_back() {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// The server's tools, as `tools/list` gives them, against their committed
+/// inventory (spec 0552 S1): each tool's description, and each parameter
+/// with its type, whether it is required, its default and its bounds.
+#[test]
+fn tools_inventory() {
+    use prototools_complete::inventory::{cell, check_text, one_line};
+    use std::fmt::Write as _;
+
+    let dir = Dir::new("inventory");
+    let mut c = Client::start(&dir, &[]);
+    let list = c.request("tools/list", json!({}));
+    let mut tools = list["result"]["tools"].as_array().expect("tools").clone();
+    tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let mut out = String::from(
+        "# `prototools-mcp`: the server's tools\n\n\
+         Generated from `tools/list` by the server's inventory test (spec 0552 \
+         S1); do not edit. `PROTOTOOLS_INVENTORY_UPDATE=1` rewrites it. The \
+         server's own options are in `prototools-mcp.md`.\n\n",
+    );
+    for t in &tools {
+        let name = t["name"].as_str().expect("name");
+        let _ = writeln!(out, "## `{name}`\n");
+        let _ = writeln!(
+            out,
+            "{}\n",
+            one_line(t["description"].as_str().unwrap_or(""))
+        );
+        let schema = &t["inputSchema"];
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .map(|r| r.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let Some(props) = schema["properties"].as_object() else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "| parameter | type | required | default | bounds | help |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|");
+        for (p, s) in props {
+            let ty = schema_type(s);
+            let mut bounds = Vec::new();
+            for k in ["minimum", "maximum", "minItems", "maxItems"] {
+                if let Some(v) = s.get(k) {
+                    bounds.push(format!("{k} {v}"));
+                }
+            }
+            let default = s
+                .get("default")
+                .map(|d| format!("`{d}`"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "| `{p}` | {} | {} | {} | {} | {} |",
+                cell(&ty),
+                if required.contains(&p.as_str()) {
+                    "yes"
+                } else {
+                    ""
+                },
+                cell(&default),
+                bounds.join(", "),
+                cell(&one_line(s["description"].as_str().unwrap_or("")))
+            );
+        }
+        let _ = writeln!(out);
+        // The types parameters refer to by name (`BlobArg`, say).
+        if let Some(defs) = schema["$defs"].as_object() {
+            for (d, s) in defs {
+                let fields = s["properties"]
+                    .as_object()
+                    .map(|p| {
+                        p.iter()
+                            .map(|(k, v)| format!("`{k}` ({})", schema_type(v)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_else(|| schema_type(s));
+                let help = one_line(s["description"].as_str().unwrap_or(""));
+                let _ = writeln!(out, "- `{d}`: {}. {}", cell(&fields), cell(&help));
+            }
+            let _ = writeln!(out);
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs/manual/inventory/prototools-mcp-tools.md");
+    check_text(&out, &path);
+}
+
+/// A parameter's JSON type, in one word or a few: `string`, `integer or
+/// null`, `array of string`, or a referenced definition's name.
+fn schema_type(s: &Value) -> String {
+    if let Some(r) = s["$ref"].as_str() {
+        return format!("`{}`", r.rsplit('/').next().unwrap_or(r));
+    }
+    if let Some(any) = s["anyOf"].as_array().or_else(|| s["oneOf"].as_array()) {
+        return any.iter().map(schema_type).collect::<Vec<_>>().join(" or ");
+    }
+    let one = |t: &Value| -> String {
+        match t.as_str() {
+            Some("array") => format!("array of {}", schema_type(&s["items"])),
+            Some(t) => t.to_string(),
+            None => String::from("any"),
+        }
+    };
+    match &s["type"] {
+        Value::Array(ts) => ts.iter().map(one).collect::<Vec<_>>().join(" or "),
+        Value::Null => String::from("any"),
+        t => one(t),
+    }
+}

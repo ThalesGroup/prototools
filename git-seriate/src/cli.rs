@@ -60,6 +60,13 @@ impl Kit {
     }
 }
 
+/// The parser of a binary named `name` (`git seriate` for the generic
+/// one), whose front end adds the commands `E`: what `run` parses with,
+/// and what the man pages and the inventory are written from.
+pub fn command<E: Subcommand>(name: &'static str) -> clap::Command {
+    Cli::<E>::command().name(name).bin_name(name)
+}
+
 /// No extra command: the generic binary's.
 #[derive(Subcommand, Debug, Clone, Copy)]
 pub enum NoExtra {}
@@ -430,7 +437,7 @@ pub fn run<E: Subcommand>(
     kit: impl FnOnce(&gix::Repository) -> Result<Kit, Error>,
     extra: impl FnOnce(E, &gix::Repository, &Kit) -> Result<(), Error>,
 ) -> ExitCode {
-    let command = || Cli::<E>::command().name(name).bin_name(name);
+    let command = || command::<E>(name);
     // `<NAME>_COMPLETE=<shell>` prints a completion script and exits;
     // `<NAME>_GEN_MAN=<dir>` writes the man pages and exits, before any
     // argument is parsed (as protoscan does, spec 0407 S4).
