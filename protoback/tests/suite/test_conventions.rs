@@ -157,10 +157,18 @@ fn instantiate_is_a_subcommand_and_dot_slash_a_file() {
     assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: protoback instantiate"));
     let dir = tmp("instantiate_is_a_subcommand_and_dot_slash_a_file");
     let out = dir.join("out");
-    let r = protoback_command(["-I", ".", "-O", out.to_str().unwrap(), "./instantiate"])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    // `-I` absolute: the suite's via-text mode mirrors each `-I` directory,
+    // resolved from the test process's directory, not the child's.
+    let r = protoback_command([
+        "-I",
+        dir.to_str().unwrap(),
+        "-O",
+        out.to_str().unwrap(),
+        "./instantiate",
+    ])
+    .current_dir(&dir)
+    .output()
+    .unwrap();
     let stderr = String::from_utf8_lossy(&r.stderr);
     assert!(
         stderr.contains("Error: input not found on the -I path: instantiate"),
