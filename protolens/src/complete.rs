@@ -171,6 +171,13 @@ fn complete_path_under(
     completions
 }
 
+/// Complete `--db`: the catalog's names (spec 0554 S9), then any path.
+pub fn complete_db(incomplete: &OsStr) -> Vec<CompletionCandidate> {
+    let mut out = prototools_complete::db::catalog_candidates(incomplete);
+    out.extend(complete_any_path(incomplete));
+    out
+}
+
 /// Complete any file or directory path relative to cwd.
 pub fn complete_any_path(incomplete: &OsStr) -> Vec<CompletionCandidate> {
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

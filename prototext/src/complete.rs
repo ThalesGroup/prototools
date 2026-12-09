@@ -135,10 +135,13 @@ fn complete_path_under(
 
 // ── Completer functions ───────────────────────────────────────────────────────
 
-/// Complete descriptor files (any extension) relative to cwd.
+/// Complete `--db`: the catalog's names (spec 0554 S9), then descriptor
+/// files (any extension) relative to cwd.
 pub fn complete_descriptor_path(incomplete: &OsStr) -> Vec<CompletionCandidate> {
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    complete_path_under(incomplete, &base, None, false)
+    let mut out = prototools_complete::db::catalog_candidates(incomplete);
+    out.extend(complete_path_under(incomplete, &base, None, false));
+    out
 }
 
 /// Complete any file or directory path relative to cwd.
@@ -168,7 +171,8 @@ pub fn complete_type_names(incomplete: &OsStr) -> Vec<CompletionCandidate> {
         prototools_complete::db::for_completion()
             .or_else(|| std::env::var_os("PROTOTEXT_DEFAULT_DESCRIPTOR"))
     {
-        match std::fs::read(&path) {
+        // A directory as `protoback --db-out` writes it reads its db.desc.
+        match std::fs::read(prototools_complete::db::layout(Path::new(&path)).desc) {
             Ok(b) => std::borrow::Cow::Owned(b),
             Err(_) => return vec![],
         }

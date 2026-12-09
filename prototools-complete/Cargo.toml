@@ -16,6 +16,9 @@ categories  = ["command-line-interface"]
 clap          = { version = "4.5" }
 clap_complete = { version = "4.5", features = ["unstable-dynamic"] }
 shlex         = "1.3"
+# The catalog of databases (spec 0554 S1).
+serde         = { version = "1", features = ["derive"] }
+toml          = "0.8"
 # Origins inside members, read back (spec 0548 S8).
 prototools-members = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }

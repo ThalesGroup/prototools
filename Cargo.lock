@@ -3748,7 +3748,9 @@ dependencies = [
  "clap",
  "clap_complete",
  "prototools-members",
+ "serde",
  "shlex",
+ "toml 0.8.23",
  "workspace-hack",
 ]
 

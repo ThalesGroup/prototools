@@ -62,7 +62,8 @@ fn prototext_cmd() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_prototext"));
     cmd.env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
-        .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR");
+        .env_remove("PROTOTEXT_DEFAULT_DESCRIPTOR")
+        .env_remove("PROTOTOOLS_CATALOG");
     cmd
 }
 
@@ -983,4 +984,48 @@ fn former_spellings_warn() {
         "{}",
         String::from_utf8_lossy(&env.stderr)
     );
+}
+
+/// Spec 0554 test plan 10: `-d NAME` through `PROTOTOOLS_CATALOG`; a name
+/// that is also a file is a usage error, 2; a missing entry fails, 1,
+/// saying why.
+#[test]
+fn db_takes_a_catalog_name() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e-db-catalog");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dbs")).unwrap();
+    std::fs::write(dir.join("dbs/wkt.desc"), prototext::EMBEDDED_DESCRIPTOR).unwrap();
+    std::fs::write(
+        dir.join("dbs/catalog.toml"),
+        "[db.wkt]\npath = \"wkt.desc\"\n[db.gone]\npath = \"nowhere.desc\"\n",
+    )
+    .unwrap();
+    // A FileDescriptorProto named "a".
+    std::fs::write(dir.join("a.pb"), b"\x0a\x01a").unwrap();
+    let run = |db: &str| {
+        prototext_cmd()
+            .current_dir(&dir)
+            .env("PROTOTOOLS_CATALOG", "dbs/catalog.toml")
+            .args(["-d", db, "decode", "--type"])
+            .arg("google.protobuf.FileDescriptorProto")
+            .arg("a.pb")
+            .output()
+            .unwrap()
+    };
+    let out = run("wkt");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("name: \"a\""),
+        "{}",
+        text(&out.stdout)
+    );
+
+    let out = run("gone");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("catalog entry gone: nowhere.desc"));
+
+    std::fs::write(dir.join("wkt"), b"").unwrap();
+    let out = run("wkt");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("both a catalog entry"));
 }

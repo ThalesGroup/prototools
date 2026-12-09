@@ -37,9 +37,10 @@ pub struct GuessType {
     /// (`foo/bar/*.proto`); with `candidates`, a type matching either is
     /// one.
     pub candidate_files: Option<Vec<String>>,
-    /// The database to use instead of the server's: a descriptor set, or a
-    /// directory as `protoback --db-out` writes it (a relative path is
-    /// relative to the server's first root).
+    /// The database for this call instead of the session's: a catalog
+    /// entry's name, or a descriptor set or a directory as `protoback
+    /// --db-out` writes it (a relative path is relative to the server's
+    /// first root).
     #[serde(alias = "descriptor_set")]
     pub db: Option<String>,
 }
@@ -69,9 +70,10 @@ pub struct Decode {
     pub max_fields: Option<usize>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
-    /// The database to use instead of the server's: a descriptor set, or a
-    /// directory as `protoback --db-out` writes it (a relative path is
-    /// relative to the server's first root).
+    /// The database for this call instead of the session's: a catalog
+    /// entry's name, or a descriptor set or a directory as `protoback
+    /// --db-out` writes it (a relative path is relative to the server's
+    /// first root).
     #[serde(alias = "descriptor_set")]
     pub db: Option<String>,
 }
@@ -85,11 +87,21 @@ pub struct ShowType {
     /// others by name and field count.
     #[schemars(extend("default" = 1))]
     pub depth: Option<usize>,
-    /// The database to use instead of the server's: a descriptor set, or a
-    /// directory as `protoback --db-out` writes it (a relative path is
-    /// relative to the server's first root).
+    /// The database for this call instead of the session's: a catalog
+    /// entry's name, or a descriptor set or a directory as `protoback
+    /// --db-out` writes it (a relative path is relative to the server's
+    /// first root).
     #[serde(alias = "descriptor_set")]
     pub db: Option<String>,
+}
+
+/// Spec 0554 S6.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct UseDb {
+    /// A catalog entry's name, or a descriptor set or a directory as
+    /// `protoback --db-out` writes it (a relative path is relative to the
+    /// server's first root).
+    pub db: String,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -149,9 +161,10 @@ pub struct Findings {
     pub expand_unknown: Option<bool>,
     /// The `cursor` of a previous result, with the same arguments.
     pub cursor: Option<String>,
-    /// The database to use instead of the server's: a descriptor set, or a
-    /// directory as `protoback --db-out` writes it (a relative path is
-    /// relative to the server's first root).
+    /// The database for this call instead of the session's: a catalog
+    /// entry's name, or a descriptor set or a directory as `protoback
+    /// --db-out` writes it (a relative path is relative to the server's
+    /// first root).
     #[serde(alias = "descriptor_set")]
     pub db: Option<String>,
 }

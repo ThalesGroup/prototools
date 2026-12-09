@@ -20,6 +20,8 @@ use prototext::run::{judge_ranking, rank_types, DescriptorContext, InferOutcome}
 use prototext_core::schema::{Cardinality, Enum, Message};
 use prototext_core::serialize::render_text::FqdnTable;
 use prototext_graph::score::{Candidates, MinScore, ScoringOpts};
+use prototools_complete::catalog::{self, Catalog, NameError, Named, Status};
+use prototools_complete::db::Resolved;
 use prototools_complete::range::{self, ByteRange, RangedPath};
 use prototools_findings::fields::{self, FieldValue};
 use serde_json::{json, Value};
@@ -35,8 +37,12 @@ const MATCHES_LISTED: usize = 20;
 
 /// The server's limits and defaults, from its command line.
 pub struct Config {
-    pub descriptor_set: Option<PathBuf>,
+    /// The operator's database (spec 0554 S4 step 3).
+    pub default: Option<Resolved>,
+    pub catalog: Option<Catalog>,
     pub roots: Vec<PathBuf>,
+    /// `--root`, or `working directory` when none was given.
+    pub roots_source: &'static str,
     pub max_blob: u64,
     pub max_result: usize,
     pub deadline: Duration,
@@ -46,6 +52,8 @@ pub struct Config {
 struct Database {
     /// `None`: the built-in well-known types.
     path: Option<PathBuf>,
+    /// The catalog entry at this path, if any (0554 S10).
+    catalog_name: Option<String>,
     ctx: DescriptorContext,
     files: usize,
     types: usize,
@@ -66,6 +74,7 @@ impl Database {
         };
         Ok(Database {
             path: path.map(Path::to_path_buf),
+            catalog_name: None,
             ctx,
             files,
             types,
@@ -78,11 +87,16 @@ impl Database {
     }
 
     fn describe(&self) -> Value {
-        json!({
+        let mut d = json!({
             "path": self.name(),
             "files": self.files,
             "types": self.types,
-        })
+            "graph": self.ctx.graph.is_some(),
+        });
+        if let Some(name) = &self.catalog_name {
+            d["catalog_name"] = json!(name);
+        }
+        d
     }
 
     /// A message type by full name, loaded on demand.
@@ -163,6 +177,30 @@ pub struct Engine {
     roots: Vec<PathBuf>,
     /// Most recently used last.
     databases: Vec<Database>,
+    /// The database a call without `db` uses (0554 S4); `None`: there is
+    /// none, and such a call fails listing the catalog.
+    session: Option<Session>,
+}
+
+/// The session's default database, and where it came from.
+#[derive(Clone)]
+struct Session {
+    /// Canonical; `None`: the built-in types.
+    key: Option<PathBuf>,
+    /// The value as chosen: a catalog name, a path, or `built-in`.
+    chosen: String,
+    /// `use_db`, `--db` (or its old spelling), `PROTOTOOLS_DB`,
+    /// `PROTOTEXT_DESCRIPTOR_SET`, or `built-in`.
+    source: String,
+}
+
+impl Session {
+    fn describe(session: Option<&Session>) -> Value {
+        match session {
+            Some(s) => json!({"db": s.chosen, "source": s.source}),
+            None => json!({"db": null, "source": "none"}),
+        }
+    }
 }
 
 impl Engine {
@@ -171,41 +209,86 @@ impl Engine {
             .roots
             .iter()
             .map(|r| {
-                r.canonicalize()
-                    .map_err(|e| format!("--root {}: {e}", r.display()))
+                r.canonicalize().map_err(|e| {
+                    format!("--root {} ({}): {e}", r.display(), catalog::display_dir(r))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut engine = Engine {
             config,
             roots,
             databases: Vec::new(),
+            session: None,
         };
-        // The default database, loaded now so that a wrong path fails at
-        // start rather than at the first call.
-        let default = engine.config.descriptor_set.clone();
-        let db = engine.database(default.as_deref())?;
-        eprintln!(
-            "prototools-mcp: database {} ({} files, {} types)",
-            db.describe()["path"].as_str().unwrap_or_default(),
-            db.files,
-            db.types
-        );
+        if let Some(c) = &engine.config.catalog {
+            for e in &c.entries {
+                eprintln!(
+                    "prototools-mcp: catalog {}: {}",
+                    e.name,
+                    e.status.describe()
+                );
+            }
+        }
+        // The operator's database, loaded now so that a wrong path fails
+        // at start rather than at the first call (S5).
+        let session = match engine.config.default.take() {
+            Some(r) => {
+                let key = Some(operator_path(&r)?);
+                engine.database(key.clone())?;
+                let chosen = r.entry.unwrap_or_else(|| r.path.display().to_string());
+                Some(Session {
+                    key,
+                    chosen,
+                    source: r.source,
+                })
+            }
+            // With a catalog, the model chooses (S4 step 4).
+            None if engine.config.catalog.is_some() => None,
+            None => {
+                engine.database(None)?;
+                Some(Session {
+                    key: None,
+                    chosen: "built-in".to_string(),
+                    source: "built-in".to_string(),
+                })
+            }
+        };
+        engine.session = session;
+        match &engine.session {
+            Some(s) => {
+                let db = engine.database(s.key.clone())?;
+                eprintln!(
+                    "prototools-mcp: database {} ({} files, {} types{})",
+                    db.describe()["path"].as_str().unwrap_or_default(),
+                    db.files,
+                    db.types,
+                    if db.ctx.graph.is_some() {
+                        ""
+                    } else {
+                        ", no scoring graph"
+                    }
+                )
+            }
+            None => eprintln!(
+                "prototools-mcp: no default database: a call names one, or use_db chooses one"
+            ),
+        }
         Ok(engine)
     }
 
-    /// The database at `path`, or the default one, loaded once.
-    fn database(&mut self, path: Option<&Path>) -> Result<&mut Database, String> {
-        let wanted = match path.or(self.config.descriptor_set.as_deref()) {
-            Some(p) => Some(
-                p.canonicalize()
-                    .map_err(|e| format!("descriptor set {}: {e}", p.display()))?,
-            ),
-            None => None,
-        };
-        let at = match self.databases.iter().position(|d| d.path == wanted) {
+    /// The database at canonical `key` (`None`: the built-in types),
+    /// loaded once.
+    fn database(&mut self, key: Option<PathBuf>) -> Result<&mut Database, String> {
+        let at = match self.databases.iter().position(|d| d.path == key) {
             Some(at) => at,
             None => {
-                let db = Database::load(wanted.as_deref())?;
+                let mut db = Database::load(key.as_deref())?;
+                db.catalog_name = self.config.catalog.as_ref().and_then(|c| {
+                    c.entries
+                        .iter()
+                        .find(|e| e.path.canonicalize().ok() == key)
+                        .map(|e| e.name.clone())
+                });
                 if self.databases.len() == LOADED_DATABASES {
                     self.databases.remove(0);
                 }
@@ -218,16 +301,102 @@ impl Engine {
         Ok(self.databases.last_mut().expect("just pushed"))
     }
 
-    /// A call's `db`, under the roots like any file it names
-    /// (S2), or the default one.
-    fn call_database(&mut self, given: Option<&str>) -> Result<&mut Database, String> {
-        match given {
-            Some(p) => {
-                let path = self.rooted(Path::new(p))?;
-                self.database(Some(&path))
+    /// What a `db` value names (S3): a catalog entry, else a path under
+    /// the roots, checked (S5); canonical.
+    fn chosen(&self, value: &str) -> Result<PathBuf, String> {
+        let named = catalog::name_or_path(self.config.catalog.as_ref(), value, |p| self.resolve(p));
+        match named {
+            Ok(Named::Entry { path, .. }) => path
+                .canonicalize()
+                .map_err(|e| format!("catalog entry {value}: {}: {e}", path.display())),
+            Ok(Named::Path(p)) => {
+                let path = self.rooted(&p)?;
+                if let Status::Missing(why) = catalog::check(&path, value, Path::new("")) {
+                    return Err(why);
+                }
+                Ok(path)
             }
-            None => self.database(None),
+            Err(NameError::Ambiguous(m) | NameError::Missing(m)) => Err(m),
         }
+    }
+
+    /// A call's `db`, or the session's (S4).
+    fn call_database(&mut self, given: Option<&str>) -> Result<&mut Database, String> {
+        let key = match given {
+            Some(v) => Some(self.chosen(v)?),
+            None => match &self.session {
+                Some(s) => s.key.clone(),
+                None => return Err(self.no_default()),
+            },
+        };
+        self.database(key)
+    }
+
+    /// S4 step 4.
+    fn no_default(&self) -> String {
+        let (file, listing) = match &self.config.catalog {
+            Some(c) => (c.file.display().to_string(), c.listing()),
+            None => (String::new(), String::new()),
+        };
+        format!(
+            "no database chosen: pass `db`, or call use_db with one of the catalog's entries ({file}):{listing}"
+        )
+    }
+
+    /// Spec 0554 S6.
+    pub fn use_db(&mut self, a: UseDb) -> Result<Value, String> {
+        let key = self.chosen(&a.db)?;
+        let db = self.database(Some(key.clone()))?;
+        let described = db.describe();
+        let replaced = Session::describe(self.session.as_ref());
+        self.session = Some(Session {
+            key: Some(key),
+            chosen: a.db,
+            source: "use_db".to_string(),
+        });
+        Ok(json!({"database": described, "replaced": replaced}))
+    }
+
+    /// Spec 0554 S7.
+    pub fn about(&self) -> Value {
+        let catalog = self.config.catalog.as_ref().map(|c| {
+            json!({
+                "file": c.file.display().to_string(),
+                "entries": c.entries.iter().map(|e| {
+                    let mut entry = json!({
+                        "name": e.name,
+                        "path": e.written,
+                        "absolute": std::path::absolute(&e.path)
+                            .unwrap_or_else(|_| e.path.clone())
+                            .display()
+                            .to_string(),
+                        "description": e.description,
+                    });
+                    match &e.status {
+                        Status::Available { graph, index } => {
+                            entry["status"] = json!("available");
+                            entry["graph"] = json!(graph);
+                            entry["index"] = json!(index);
+                        }
+                        Status::Missing(why) => {
+                            entry["status"] = json!("missing");
+                            entry["reason"] = json!(why);
+                        }
+                    }
+                    entry
+                }).collect::<Vec<_>>(),
+            })
+        });
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "roots": self.roots.iter().map(|r| json!({
+                "path": r.display().to_string(),
+                "source": self.config.roots_source,
+            })).collect::<Vec<_>>(),
+            "catalog": catalog,
+            "default": Session::describe(self.session.as_ref()),
+            "loaded": self.databases.iter().rev().map(Database::name).collect::<Vec<_>>(),
+        })
     }
 
     /// A path given in a call: relative to the first root (spec 0547 S1).
@@ -244,8 +413,9 @@ impl Engine {
         match self.roots.first() {
             Some(root) if path.is_relative() => {
                 format!(
-                    "{} (relative to the root {})",
+                    "{} ({}, relative to the root {})",
                     path.display(),
+                    root.join(path).display(),
                     root.display()
                 )
             }
@@ -976,4 +1146,18 @@ fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
                 .map_err(|_| format!("hex: not a byte: {:?}", &text[i..i + 2]))
         })
         .collect()
+}
+
+/// The operator's `--db`, canonical, or an error naming the value given,
+/// the absolute path, and what it was resolved against (S5).
+fn operator_path(r: &Resolved) -> Result<PathBuf, String> {
+    let written = r.path.display().to_string();
+    let what = match &r.entry {
+        Some(name) => format!("{} {name} (catalog entry)", r.source),
+        None => r.source.clone(),
+    };
+    if let Status::Missing(why) = catalog::check(&r.path, &written, Path::new("")) {
+        return Err(format!("{what}: {why}"));
+    }
+    r.path.canonicalize().map_err(|e| format!("{what}: {e}"))
 }

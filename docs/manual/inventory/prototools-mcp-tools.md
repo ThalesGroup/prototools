@@ -2,6 +2,13 @@
 
 Generated from `tools/list` by the server's inventory test (spec 0552 S1); do not edit. `PROTOTOOLS_INVENTORY_UPDATE=1` rewrites it. The server's own options are in `prototools-mcp.md`.
 
+## `about`
+
+Say what the server sees: its roots, the catalog of databases with each entry's status, the database calls without `db` use and where that choice came from, the databases loaded, and the server's version. It loads nothing.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+
 ## `address_range`
 
 Map ELF virtual addresses (`vaddr` and `len`, or many as `ranges`) to the file bytes holding them, as FILE@START..END for guess_type, decode and findings. These are the bytes on disk, not as loaded, relocated or patched: pass those as hex instead. On disk, a pointer relocated with RELR holds its link-time address and converts as it is; a RELA slot is zero, its address being the relocation's addend.
@@ -30,7 +37,7 @@ Decode a protobuf blob as a type (guessed when not given), as a flat list of fie
 | `max_depth` | integer or null |  | `4` | minimum 0 | Levels decoded below the root; deeper messages are listed with `cut`. |
 | `max_fields` | integer or null |  | `200` | minimum 0 | Fields per result; `cursor` continues. |
 | `cursor` | string or null |  |  |  | The `cursor` of a previous result, with the same arguments. |
-| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
@@ -51,7 +58,7 @@ List the nodes of a decoded message that another type fits better (mismatch: an 
 | `kind` | string or null |  |  |  | List only this kind of finding, `mismatch` or `tie`. Every node is still scored: this shortens the answer, not the work. |
 | `expand_unknown` | boolean or null |  | `false` |  | Sweep the nodes under a node with no type too; by default they are left out and its finding counts them as `collapsed` (`field` on it expands it one level). |
 | `cursor` | string or null |  |  |  | The `cursor` of a previous result, with the same arguments. |
-| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
@@ -65,7 +72,7 @@ Guess a protobuf blob's message type: candidates with their scores and counters,
 | `top` | integer or null |  | `5` | minimum 0 | How many candidates to list, best first. |
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
-| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
@@ -77,5 +84,13 @@ Describe a message or enum type of the database: its fields or values, nested ty
 |---|---|---|---|---|---|
 | `type` | string | yes |  |  | A type's full name, or a short name. |
 | `depth` | integer or null |  | `1` | minimum 0 | Levels of referenced types to describe too: the first in full, the others by name and field count. |
-| `db` | string or null |  |  |  | The database to use instead of the server's: a descriptor set, or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+| `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+
+## `use_db`
+
+Choose the database calls without `db` use from now on: a catalog entry's name, or a path under the roots. It is loaded now, so a wrong one fails here, naming the value given, the absolute path and the root, and the answer says whether its scoring graph is there. A failure keeps the previous choice.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `db` | string | yes |  |  | A catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 

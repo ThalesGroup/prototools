@@ -34,19 +34,28 @@ use crate::engine::{Config, Engine};
 #[derive(Parser)]
 #[command(name = "prototools-mcp", version)]
 struct Cli {
-    /// The database: a descriptor set with its scoring graph, as protoback
-    /// builds one, or a directory as `protoback --db-out` writes it. Else
-    /// PROTOTOOLS_DB, then PROTOTEXT_DESCRIPTOR_SET; without any, the
-    /// built-in well-known types.
+    /// The database a call without `db` uses until use_db chooses another:
+    /// a catalog entry's name, a descriptor set with its scoring graph, as
+    /// protoback builds one, or a directory as `protoback --db-out` writes
+    /// it. Else PROTOTOOLS_DB, then PROTOTEXT_DESCRIPTOR_SET; without any,
+    /// none when a catalog is given, else the built-in well-known types.
     #[arg(short = 'd', long = "db", env = prototools_complete::db::ENV, value_name = "FILE")]
     descriptor_set: Option<PathBuf>,
+
+    /// The catalog of databases: a TOML file of `[db.NAME]` tables, each
+    /// with a `path` (relative to the file's directory) and an optional
+    /// one-line `description`. A call's `db`, use_db and --db take its
+    /// names.
+    #[arg(long = "catalog", env = prototools_complete::catalog::ENV, value_name = "FILE")]
+    catalog: Option<PathBuf>,
 
     /// Former spelling of --db.
     #[arg(long = "descriptor-set", hide = true, value_name = "FILE")]
     descriptor_set_old: Option<PathBuf>,
 
     /// A directory the server may read files from, repeatable; the
-    /// working directory when none is given. Paths outside are refused.
+    /// working directory when none is given. A relative one is relative to
+    /// the working directory. Paths outside are refused, symlinks followed.
     #[arg(long = "root", value_name = "DIR")]
     roots: Vec<PathBuf>,
 
@@ -75,6 +84,8 @@ enum Call {
     ShowType(ShowType),
     AddressRange(AddressRange),
     Findings(Findings),
+    UseDb(UseDb),
+    About,
 }
 
 type Job = (Call, oneshot::Sender<Result<Value, String>>);
@@ -139,6 +150,22 @@ impl Server {
         Parameters(a): Parameters<Findings>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(self.call("findings", Call::Findings(a)).await)
+    }
+
+    /// Spec 0554 S6.
+    #[tool(
+        description = "Choose the database calls without `db` use from now on: a catalog entry's name, or a path under the roots. It is loaded now, so a wrong one fails here, naming the value given, the absolute path and the root, and the answer says whether its scoring graph is there. A failure keeps the previous choice."
+    )]
+    async fn use_db(&self, Parameters(a): Parameters<UseDb>) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("use_db", Call::UseDb(a)).await)
+    }
+
+    /// Spec 0554 S7.
+    #[tool(
+        description = "Say what the server sees: its roots, the catalog of databases with each entry's status, the database calls without `db` use and where that choice came from, the databases loaded, and the server's version. It loads nothing."
+    )]
+    async fn about(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("about", Call::About).await)
     }
 }
 
@@ -213,6 +240,8 @@ fn serve_calls(mut engine: Engine, jobs: mpsc::Receiver<Job>) {
             Call::ShowType(a) => engine.show_type(a),
             Call::AddressRange(a) => engine.address_range(a),
             Call::Findings(a) => engine.findings(a),
+            Call::UseDb(a) => engine.use_db(a),
+            Call::About => Ok(engine.about()),
         }))
         .unwrap_or_else(|panic| {
             let what = panic
@@ -229,8 +258,11 @@ fn serve_calls(mut engine: Engine, jobs: mpsc::Receiver<Job>) {
 
 /// What every tool's result means (spec 0553 F45, F46), said once for all
 /// tools, whose descriptions keep to three sentences (spec 0543 S11).
-const INSTRUCTIONS: &str = "Paths are relative to the server's first root, and \
-    `db` names a database other than the server's. A call fails (isError) when \
+const INSTRUCTIONS: &str = "Paths are relative to the server's first root. A call \
+    without `db` uses the session's database: the one use_db chose, else the \
+    operator's; with a catalog and neither, it fails, listing the catalog, and \
+    `about` shows which it is. `db` (a catalog entry's name, or a path) names \
+    another for one call. A call fails (isError) when \
     it can't answer the question asked: a path outside the roots, no such type, \
     one address that doesn't map. A partial answer is a result that says what \
     is missing: `omitted`, `cut`, a `cursor` to continue, a verdict `none`, or, \
@@ -239,17 +271,28 @@ const INSTRUCTIONS: &str = "Paths are relative to the server's first root, and \
 
 fn main() -> ExitCode {
     let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    cli.descriptor_set = prototools_complete::db::resolve(
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let catalog = match &cli.catalog {
+        Some(file) => match prototools_complete::catalog::Catalog::load(file) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("prototools-mcp: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    let default = prototools_complete::db::resolve_in(
         "prototools-mcp",
         &matches,
         "descriptor_set",
         &[("descriptor_set_old", "--descriptor-set")],
+        catalog.as_ref(),
     );
-    let roots = if cli.roots.is_empty() {
-        vec![PathBuf::from(".")]
+    let (roots, roots_source) = if cli.roots.is_empty() {
+        (vec![PathBuf::from(".")], "working directory")
     } else {
-        cli.roots
+        (cli.roots, "--root")
     };
     let threads = cli.jobs.unwrap_or_else(|| {
         std::thread::available_parallelism()
@@ -257,8 +300,10 @@ fn main() -> ExitCode {
             .unwrap_or(1)
     });
     let engine = match Engine::new(Config {
-        descriptor_set: cli.descriptor_set,
+        default,
+        catalog,
         roots,
+        roots_source,
         max_blob: cli.max_blob,
         max_result: cli.max_result,
         deadline: Duration::from_secs(cli.deadline),

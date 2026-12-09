@@ -186,6 +186,28 @@ user of `main`:
 
 ### Added
 
+- A catalog of databases, and how the server chooses one (spec 0554):
+  - `prototools-mcp --catalog FILE` (or `PROTOTOOLS_CATALOG`): a TOML
+    file of `[db.NAME]` tables with a `path`, relative to the file, and
+    a one-line `description`. Each entry is checked at start-up, and a
+    missing one is listed with the reason.
+  - A call's `db`, the new `use_db` tool and `--db` take a catalog name
+    or a path. `use_db` sets the session's database, which the
+    operator's `--db` seeds. With a catalog and neither, a call without
+    `db` fails, listing the catalog. With no catalog and no `--db`, the
+    built-in types answer, as before.
+  - The new `about` tool shows the roots, the catalog with each entry's
+    status, the session's database and where it came from, and the
+    version.
+  - A database is checked and loaded when chosen. An error names the
+    value given, the absolute path and the root it was resolved
+    against, and so does the error for any relative path a call names.
+    Every result's `database` says `graph` and its `catalog_name`.
+  - Every command line's `-d NAME` reads `PROTOTOOLS_CATALOG`'s
+    entries. A name that is also a file is a usage error, 2, and a
+    missing entry exits 1. `./NAME` is always the path. Completion
+    offers the names in prototext and protolens.
+
 - Command lines (spec 0553):
   - `-` reads stdin wherever a file is read: protoscan, prototext,
     protolens' subcommands, `seriate-fdp hints`, `score --from`, `settle

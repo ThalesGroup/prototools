@@ -18,6 +18,7 @@
 //! unchanged.
 
 pub mod args;
+pub mod catalog;
 pub mod db;
 pub mod deprecated;
 pub mod inventory;

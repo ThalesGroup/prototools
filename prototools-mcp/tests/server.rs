@@ -182,15 +182,19 @@ impl Client {
 
     /// The server started with `cwd` as its working directory.
     fn start_in(dir: &Dir, extra: &[&str], cwd: &Path) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_prototools-mcp"))
-            .current_dir(cwd)
-            .arg("--db")
-            .arg(dir.0.join("db.desc"))
-            .arg("--root")
-            .arg(&dir.0)
-            .args(extra)
-            .env_remove("PROTOTOOLS_DB")
-            .env_remove("PROTOTEXT_DESCRIPTOR_SET")
+        let mut args = vec![
+            "--db".to_string(),
+            dir.path("db.desc"),
+            "--root".to_string(),
+            dir.path(""),
+        ];
+        args.extend(extra.iter().map(|a| a.to_string()));
+        Client::start_with(&args, cwd, &[])
+    }
+
+    /// The server started with these arguments alone, and these variables.
+    fn start_with(args: &[String], cwd: &Path, env: &[(&str, &str)]) -> Client {
+        let mut child = server(args, cwd, env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -257,6 +261,19 @@ impl Client {
     }
 }
 
+/// The server's command, with no database or catalog from the test's
+/// environment.
+fn server(args: &[String], cwd: &Path, env: &[(&str, &str)]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_prototools-mcp"));
+    cmd.current_dir(cwd)
+        .args(args)
+        .env_remove("PROTOTOOLS_DB")
+        .env_remove("PROTOTEXT_DESCRIPTOR_SET")
+        .env_remove("PROTOTOOLS_CATALOG")
+        .envs(env.iter().copied());
+    cmd
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -277,11 +294,13 @@ fn handshake() {
     assert_eq!(
         names,
         [
+            "about",
             "address_range",
             "decode",
             "findings",
             "guess_type",
-            "show_type"
+            "show_type",
+            "use_db"
         ]
     );
     for t in tools {
@@ -672,7 +691,8 @@ fn relative_paths_are_from_the_root() {
         .expect_err("missing");
     assert!(
         missing.contains(&format!(
-            "data/none.bin (relative to the root {})",
+            "data/none.bin ({}, relative to the root {})",
+            root.join("data/none.bin").display(),
             root.display()
         )),
         "{missing}"
@@ -1081,4 +1101,247 @@ fn former_parameter_names() {
     );
     let refused = both.get("error").is_some() || both["result"]["isError"] == true;
     assert!(refused, "{both}");
+}
+
+// ── Spec 0554: the catalog, the session default, loud choices ───────────
+
+/// A catalog in the fixtures' directory: `wkt` (with its graph), `ext`
+/// (without), and `gone`, missing.
+fn with_catalog(dir: &Dir) -> String {
+    std::fs::write(
+        dir.0.join("catalog.toml"),
+        "[db.wkt]\npath = \"db.desc\"\ndescription = \"descriptor.proto's types\"\n\
+         [db.ext]\npath = \"ext.desc\"\n\
+         [db.gone]\npath = \"nowhere.desc\"\n",
+    )
+    .expect("write");
+    dir.path("catalog.toml")
+}
+
+/// The server on the fixtures' directory with `args`, no `--db`.
+fn start_bare(dir: &Dir, args: &[&str], env: &[(&str, &str)]) -> Client {
+    let mut all = vec!["--root".to_string(), dir.path("")];
+    all.extend(args.iter().map(|a| a.to_string()));
+    Client::start_with(&all, &std::env::temp_dir(), env)
+}
+
+/// Test plan 1.
+#[test]
+fn catalog_entries_are_checked_at_start() {
+    let dir = Dir::new("catalog-start");
+    let catalog = with_catalog(&dir);
+    let mut c = start_bare(&dir, &["--catalog", &catalog], &[]);
+    let about = c.ok("about", json!({}));
+    let entries = about["catalog"]["entries"].as_array().expect("entries");
+    let entry = |n: &str| entries.iter().find(|e| e["name"] == n).expect(n).clone();
+    assert_eq!(entry("wkt")["status"], "available", "{about}");
+    assert_eq!(entry("wkt")["graph"], true);
+    assert_eq!(entry("wkt")["description"], "descriptor.proto's types");
+    assert_eq!(entry("ext")["graph"], false);
+    let gone = entry("gone");
+    assert_eq!(gone["status"], "missing");
+    assert!(
+        gone["reason"].as_str().unwrap().contains("nowhere.desc"),
+        "{gone}"
+    );
+    assert_eq!(about["default"]["source"], "none", "{about}");
+    assert_eq!(about["loaded"], json!([]), "{about}");
+    assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
+}
+
+/// Test plan 2.
+#[test]
+fn a_bad_catalog_stops_the_server() {
+    let dir = Dir::new("catalog-bad");
+    for (text, says) in [
+        ("[db.a\n", "line 1"),
+        ("[db.a]\npath = \"db.desc\"\nsize = 3\n", "size"),
+        ("[db.\"a/b\"]\npath = \"db.desc\"\n", "a name is"),
+    ] {
+        std::fs::write(dir.0.join("bad.toml"), text).expect("write");
+        let out = server(
+            &["--catalog".to_string(), dir.path("bad.toml")],
+            &std::env::temp_dir(),
+            &[],
+        )
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{text:?}: {err}");
+        assert!(
+            err.contains("bad.toml") && err.contains(says),
+            "{text:?}: {err}"
+        );
+    }
+}
+
+/// Test plan 3.
+#[test]
+fn catalog_name_or_path() {
+    let dir = Dir::new("catalog-name");
+    let catalog = with_catalog(&dir);
+    let mut c = start_bare(&dir, &["--catalog", &catalog], &[]);
+    let named = c.ok("show_type", json!({"type": "Label", "db": "wkt"}));
+    assert_eq!(named["database"]["catalog_name"], "wkt", "{named}");
+    // The same file by path is the same database, named the same.
+    let by_path = c.ok("show_type", json!({"type": "Label", "db": "./db.desc"}));
+    assert_eq!(by_path["database"], named["database"]);
+    // A name that is also a file under the first root.
+    std::fs::write(dir.0.join("ext"), b"").expect("write");
+    let both = c
+        .call("show_type", json!({"type": "Label", "db": "ext"}))
+        .expect_err("both a name and a path");
+    assert!(both.contains("both a catalog entry"), "{both}");
+}
+
+/// Test plan 4: each step of S4 made the one that answers.
+#[test]
+fn order_of_choice() {
+    let dir = Dir::new("catalog-order");
+    let catalog = with_catalog(&dir);
+    let db = dir.path("db.desc");
+    let ext = dir.path("ext.desc");
+    let label = json!({"type": "Label"});
+    let path_of = |r: &Value| r["database"]["path"].as_str().unwrap().to_string();
+    let canonical = |p: &str| Path::new(p).canonicalize().unwrap().display().to_string();
+
+    // 3: the operator's --db, then PROTOTOOLS_DB, then the former variable.
+    for (args, env, source) in [
+        (vec!["--db", &db], vec![], "--db"),
+        (
+            vec![],
+            vec![("PROTOTOOLS_DB", db.as_str())],
+            "PROTOTOOLS_DB",
+        ),
+        (
+            vec![],
+            vec![("PROTOTEXT_DESCRIPTOR_SET", db.as_str())],
+            "PROTOTEXT_DESCRIPTOR_SET",
+        ),
+    ] {
+        let mut c = start_bare(&dir, &args, &env);
+        assert_eq!(c.ok("about", json!({}))["default"]["source"], source);
+        assert_eq!(path_of(&c.ok("show_type", label.clone())), canonical(&db));
+        // 2: use_db wins over it; 1: a call's db over both.
+        c.ok("use_db", json!({"db": ext}));
+        assert_eq!(path_of(&c.ok("show_type", label.clone())), canonical(&ext));
+        let one = c.ok("show_type", json!({"type": "Label", "db": db}));
+        assert_eq!(path_of(&one), canonical(&db));
+        assert_eq!(path_of(&c.ok("show_type", label.clone())), canonical(&ext));
+        assert_eq!(c.ok("about", json!({}))["default"]["source"], "use_db");
+    }
+    // The operator's --db as a catalog name.
+    let mut c = start_bare(&dir, &["--catalog", &catalog, "--db", "ext"], &[]);
+    let r = c.ok("show_type", label.clone());
+    assert_eq!(r["database"]["catalog_name"], "ext", "{r}");
+    // 4: a catalog and no default (test plan 5).
+    let mut c = start_bare(&dir, &["--catalog", &catalog], &[]);
+    let none = c.call("show_type", label.clone()).expect_err("no default");
+    assert!(
+        none.contains("no database chosen")
+            && none.contains("wkt: available")
+            && none.contains("gone: missing"),
+        "{none}"
+    );
+    // 5: no catalog and no default: the built-in types.
+    let mut c = start_bare(&dir, &[], &[]);
+    assert_eq!(c.ok("about", json!({}))["default"]["source"], "built-in");
+    assert!(c.ok("show_type", label).get("database").is_some());
+}
+
+/// Test plan 6.
+#[test]
+fn use_db_sets_and_a_failure_keeps() {
+    let dir = Dir::new("catalog-use");
+    let catalog = with_catalog(&dir);
+    let mut c = start_bare(&dir, &["--catalog", &catalog], &[]);
+    let chosen = c.ok("use_db", json!({"db": "wkt"}));
+    assert_eq!(chosen["database"]["catalog_name"], "wkt", "{chosen}");
+    assert_eq!(chosen["replaced"]["source"], "none", "{chosen}");
+    let failed = c
+        .call("use_db", json!({"db": "gone"}))
+        .expect_err("missing");
+    assert!(failed.contains("nowhere.desc"), "{failed}");
+    let about = c.ok("about", json!({}));
+    assert_eq!(about["default"], json!({"db": "wkt", "source": "use_db"}));
+    c.ok("show_type", json!({"type": "Label"}));
+}
+
+/// Test plan 7.
+#[test]
+fn choosing_fails_loudly() {
+    let dir = Dir::new("catalog-loud");
+    let mut c = start_bare(&dir, &[], &[]);
+    let root = dir.0.canonicalize().unwrap();
+    for (tool, args) in [
+        ("use_db", json!({"db": "dbs/missing.desc"})),
+        (
+            "show_type",
+            json!({"type": "Label", "db": "dbs/missing.desc"}),
+        ),
+    ] {
+        let e = c.call(tool, args).expect_err("missing");
+        assert!(
+            e.contains(&format!(
+                "dbs/missing.desc ({}, relative to the root {})",
+                root.join("dbs/missing.desc").display(),
+                root.display()
+            )),
+            "{tool}: {e}"
+        );
+    }
+    // A directory without db.desc.
+    std::fs::create_dir_all(dir.0.join("empty")).expect("mkdir");
+    let e = c
+        .call("use_db", json!({"db": "empty"}))
+        .expect_err("no db.desc");
+    assert!(e.contains("db.desc"), "{e}");
+    // The operator's --db stops the server at start.
+    let out = server(
+        &["--db".to_string(), "missing.desc".to_string()],
+        &dir.0,
+        &[],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .expect("run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("--db: missing.desc (")
+            && err.contains(&root.join("missing.desc").display().to_string())
+            && err.contains("resolved against"),
+        "{err}"
+    );
+}
+
+/// Test plan 8.
+#[test]
+fn a_database_without_its_graph() {
+    let dir = Dir::new("catalog-graph");
+    let mut c = start_bare(&dir, &[], &[]);
+    let chosen = c.ok("use_db", json!({"db": "ext.desc"}));
+    assert_eq!(chosen["database"]["graph"], false, "{chosen}");
+    c.ok("show_type", json!({"type": "Label"}));
+    let e = c
+        .call("guess_type", json!({"blob": {"hex": hex(&field_proto())}}))
+        .expect_err("no graph");
+    assert!(e.contains("hopcroft.rkyv"), "{e}");
+}
+
+/// Test plan 9.
+#[test]
+fn relative_root_is_the_working_directory() {
+    let dir = Dir::new("catalog-relroot");
+    let parent = dir.0.parent().expect("parent").to_path_buf();
+    let name = dir.0.file_name().unwrap().to_str().unwrap().to_string();
+    let mut c = Client::start_with(&["--root".to_string(), name], &parent, &[]);
+    let about = c.ok("about", json!({}));
+    assert_eq!(
+        about["roots"],
+        json!([{"path": dir.0.canonicalize().unwrap().display().to_string(), "source": "--root"}]),
+        "{about}"
+    );
+    c.ok("use_db", json!({"db": "db.desc"}));
 }

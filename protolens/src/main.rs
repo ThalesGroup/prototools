@@ -58,7 +58,7 @@ struct Cli {
         long = "db",
         value_name = "FILE",
         env = prototools_complete::db::ENV,
-        add = ArgValueCompleter::new(complete::complete_any_path),
+        add = ArgValueCompleter::new(complete::complete_db),
     )]
     descriptor_set: Option<PathBuf>,
 
