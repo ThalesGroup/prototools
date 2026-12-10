@@ -117,8 +117,9 @@ pub fn compact(
     if history.tips.is_empty() {
         return Err(Error::Refused(format!("{name} has no history")));
     }
-    // One signer for the command: an encrypted key's passphrase asked once.
-    let signer = Signer::from_config(repo)?;
+    // One signer for the command: an encrypted key's passphrase asked once;
+    // none for a dry run (spec 0555 D5).
+    let signer = Signer::for_run(repo, options.dry_run)?;
     let backups = Backups::new(repo, &history, options.dry_run)?;
     let mut lineages = Vec::new();
     for lineage in history.tips.keys() {

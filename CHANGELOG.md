@@ -14,6 +14,12 @@ user of `main`:
 
 ### Changed
 
+- `git seriate settle`, `forget` and `compact` with `--dry-run` sign
+  nothing (spec 0555 D5). Their commits stay in memory and no output
+  shows their ids; on a store set to sign with an encrypted key, a dry
+  run no longer asks the passphrase. A key that can't be used fails the
+  real run, as before, before anything is written.
+
 - git-seriate: the default comparator for descriptors is the element
   comparator (spec 0513), on measurements. A sort can give a different
   order than before; `--comparator text` gives the former comparator.
@@ -186,6 +192,34 @@ user of `main`:
 
 ### Added
 
+- The server's read-only parity (spec 0555):
+  - four tools, always listed: `scan` (protoscan: each descriptor's
+    name and its place, `FILE@ORIGIN`, which every tool takes back;
+    `inflate` looks into members), `score_type` (`prototext score`),
+    `is_canonical` (`prototext is-canonical`) and `hints` (`git
+    seriate-fdp hints`);
+  - with `--stores`, 14 store tools on a seriation store under the
+    roots, opened with git-seriate-fdp's kit: `store_list`,
+    `store_lineage_list`, `store_score`, `store_retention`,
+    `store_advise`, `store_roots` (the order only, no directory), and
+    the dry runs `store_settle`, `store_forget`, `store_prune`,
+    `store_accept`, `store_compact`, `store_lineage_set`,
+    `store_lineage_unset`, `store_migrate`. Every call of these is a
+    dry run; none takes `dry_run`;
+  - `scan`, `hints` and the store tools run on a thread of their own,
+    under `--long-deadline SECONDS` (default 300), so that none holds
+    the other tools' calls past their `--deadline`. They read files of
+    any size: `--max-blob` bounds what a call decodes;
+  - `about` gives `stores`, `deadline` and `long_deadline`.
+- Invariant 0006: a dry run writes nothing, and no server tool does.
+  Every `git seriate-fdp` command with `--dry-run`, and every store
+  tool, is run on a test store, compared byte for byte after each.
+- Library: `git_seriate::commands::accept` (and `Accepting`,
+  `AcceptOutcome`, `accept_pairs`), which the command line now calls;
+  `git_seriate::cli::parse_window`; `git_seriate_fdp::retention::State::
+  word`; `fdp_scan::Members`, the members a walk read and skipped,
+  which protoscan's closing line now prints;
+  `prototext::is_canonical::FileReport::kinds`.
 - A catalog of databases, and how the server chooses one (spec 0554):
   - `prototools-mcp --catalog FILE` (or `PROTOTOOLS_CATALOG`): a TOML
     file of `[db.NAME]` tables with a `path`, relative to the file, and

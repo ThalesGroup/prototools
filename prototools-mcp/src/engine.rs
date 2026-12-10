@@ -15,18 +15,18 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use prototext::run::{judge_ranking, rank_types, DescriptorContext, InferOutcome};
 use prototext_core::schema::{Cardinality, Enum, Message};
 use prototext_core::serialize::render_text::FqdnTable;
-use prototext_graph::score::{Candidates, MinScore, ScoringOpts};
+use prototext_graph::score::{score_one, Candidates, MinScore, ScoringOpts};
 use prototools_complete::catalog::{self, Catalog, NameError, Named, Status};
 use prototools_complete::db::Resolved;
-use prototools_complete::range::{self, ByteRange, RangedPath};
+use prototools_complete::range::{ByteRange, RangedPath};
 use prototools_findings::fields::{self, FieldValue};
 use serde_json::{json, Value};
 
 use crate::args::*;
+use crate::fence::{Blob, Fence};
 
 /// Databases kept loaded, least recently used out (S2).
 const LOADED_DATABASES: usize = 4;
@@ -40,10 +40,14 @@ pub struct Config {
     /// The operator's database (spec 0554 S4 step 3).
     pub default: Option<Resolved>,
     pub catalog: Option<Catalog>,
-    pub roots: Vec<PathBuf>,
+    /// The roots, and the largest blob read.
+    pub fence: Fence,
     /// `--root`, or `working directory` when none was given.
     pub roots_source: &'static str,
-    pub max_blob: u64,
+    /// `--stores`: whether the store tools are listed (spec 0555 D2).
+    pub stores: bool,
+    /// `--long-deadline` (spec 0555 D3).
+    pub long_deadline: Duration,
     pub max_result: usize,
     pub deadline: Duration,
     pub threads: usize,
@@ -146,35 +150,8 @@ impl Database {
     }
 }
 
-/// The bytes of one call, and where they came from.
-struct Blob {
-    bytes: Vec<u8>,
-    /// For a file: what of it was read, its members and range (0548 S8).
-    file: Option<RangedPath>,
-    source: String,
-}
-
-impl Blob {
-    /// `FILE@ORIGIN` of `at`, relative to the blob, for a file: inside the
-    /// same members (0548 S11), so that it feeds back.
-    fn place(&self, at: &std::ops::Range<usize>) -> Option<String> {
-        self.file
-            .as_ref()
-            .map(|f| f.sub(at.start as u64, at.end as u64).to_string())
-    }
-
-    fn describe(&self) -> Value {
-        let mut out = json!({"source": self.source, "len": self.bytes.len()});
-        if let Some(r) = self.place(&(0..self.bytes.len())) {
-            out["range"] = Value::String(r);
-        }
-        out
-    }
-}
-
 pub struct Engine {
     config: Config,
-    roots: Vec<PathBuf>,
     /// Most recently used last.
     databases: Vec<Database>,
     /// The database a call without `db` uses (0554 S4); `None`: there is
@@ -205,18 +182,8 @@ impl Session {
 
 impl Engine {
     pub fn new(config: Config) -> Result<Engine, String> {
-        let roots = config
-            .roots
-            .iter()
-            .map(|r| {
-                r.canonicalize().map_err(|e| {
-                    format!("--root {} ({}): {e}", r.display(), catalog::display_dir(r))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let mut engine = Engine {
             config,
-            roots,
             databases: Vec::new(),
             session: None,
         };
@@ -304,13 +271,15 @@ impl Engine {
     /// What a `db` value names (S3): a catalog entry, else a path under
     /// the roots, checked (S5); canonical.
     fn chosen(&self, value: &str) -> Result<PathBuf, String> {
-        let named = catalog::name_or_path(self.config.catalog.as_ref(), value, |p| self.resolve(p));
+        let named = catalog::name_or_path(self.config.catalog.as_ref(), value, |p| {
+            self.config.fence.resolve(p)
+        });
         match named {
             Ok(Named::Entry { path, .. }) => path
                 .canonicalize()
                 .map_err(|e| format!("catalog entry {value}: {}: {e}", path.display())),
             Ok(Named::Path(p)) => {
-                let path = self.rooted(&p)?;
+                let path = self.config.fence.rooted(&p)?;
                 if let Status::Missing(why) = catalog::check(&path, value, Path::new("")) {
                     return Err(why);
                 }
@@ -389,135 +358,23 @@ impl Engine {
         });
         json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "roots": self.roots.iter().map(|r| json!({
+            "roots": self.config.fence.roots.iter().map(|r| json!({
                 "path": r.display().to_string(),
                 "source": self.config.roots_source,
             })).collect::<Vec<_>>(),
             "catalog": catalog,
             "default": Session::describe(self.session.as_ref()),
             "loaded": self.databases.iter().rev().map(Database::name).collect::<Vec<_>>(),
-        })
-    }
-
-    /// A path given in a call: relative to the first root (spec 0547 S1).
-    fn resolve(&self, path: &Path) -> PathBuf {
-        match self.roots.first() {
-            Some(root) if path.is_relative() => root.join(path),
-            _ => path.to_path_buf(),
-        }
-    }
-
-    /// The path as given, and what it was taken relative to (spec 0547
-    /// S2), for an error.
-    fn given(&self, path: &Path) -> String {
-        match self.roots.first() {
-            Some(root) if path.is_relative() => {
-                format!(
-                    "{} ({}, relative to the root {})",
-                    path.display(),
-                    root.join(path).display(),
-                    root.display()
-                )
-            }
-            _ => path.display().to_string(),
-        }
-    }
-
-    /// A path given in a call, under the roots, canonical (0543 S3, 0547
-    /// S1).
-    fn rooted(&self, path: &Path) -> Result<PathBuf, String> {
-        let canonical = self
-            .resolve(path)
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", self.given(path)))?;
-        if self.roots.iter().any(|r| canonical.starts_with(r)) {
-            Ok(canonical)
-        } else {
-            Err(format!(
-                "{} is outside the server's roots ({})",
-                path.display(),
-                self.roots
-                    .iter()
-                    .map(|r| r.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        }
-    }
-
-    fn blob(&self, arg: &BlobArg) -> Result<Blob, String> {
-        let given = [arg.path.is_some(), arg.base64.is_some(), arg.hex.is_some()];
-        if given.iter().filter(|&&g| g).count() != 1 {
-            return Err("a blob is exactly one of path, base64 or hex".to_string());
-        }
-        let too_big = |len: u64| {
-            format!(
-                "the blob is {len} bytes, over the server's --max-blob of {} bytes",
-                self.config.max_blob
-            )
-        };
-        if let Some(text) = &arg.path {
-            let split =
-                range::split(text, |p| self.resolve(p).exists()).map_err(|e| e.to_string())?;
-            let path = self.rooted(&split.path)?;
-            let place = RangedPath { path, ..split };
-            if place.origin.layers.is_empty() {
-                let size = std::fs::metadata(&place.path)
-                    .map_err(|e| format!("{}: {e}", place.path.display()))?
-                    .len();
-                let len = match place.range {
-                    Some(r) => {
-                        r.check(size).map_err(|e| format!("{text}: {e}"))?;
-                        r.end - r.start
-                    }
-                    None => size,
-                };
-                if len > self.config.max_blob {
-                    return Err(too_big(len));
-                }
-            }
-            let bytes = range::read_unnamed(&place).map_err(|e| format!("{text}: {e}"))?;
-            if bytes.len() as u64 > self.config.max_blob {
-                return Err(too_big(bytes.len() as u64));
-            }
-            return Ok(Blob {
-                bytes,
-                file: Some(place),
-                source: text.clone(),
-            });
-        }
-        let bytes = if let Some(b) = &arg.base64 {
-            base64::engine::general_purpose::STANDARD
-                .decode(b.trim())
-                .map_err(|e| format!("base64: {e}"))?
-        } else {
-            let h: String = arg
-                .hex
-                .as_deref()
-                .unwrap_or_default()
-                .split_whitespace()
-                .collect();
-            hex_decode(&h)?
-        };
-        if bytes.len() as u64 > self.config.max_blob {
-            return Err(too_big(bytes.len() as u64));
-        }
-        Ok(Blob {
-            bytes,
-            file: None,
-            source: if arg.base64.is_some() {
-                "base64"
-            } else {
-                "hex"
-            }
-            .to_string(),
+            "stores": self.config.stores,
+            "deadline": self.config.deadline.as_secs(),
+            "long_deadline": self.config.long_deadline.as_secs(),
         })
     }
 
     // ── guess_type (S4) ─────────────────────────────────────────────────
 
     pub fn guess_type(&mut self, a: GuessType) -> Result<Value, String> {
-        let blob = self.blob(&a.blob)?;
+        let blob = self.config.fence.blob(&a.blob)?;
         let db = self.call_database(a.db.as_deref())?;
         let only = restrict(db, &candidate_patterns(&a.candidates, &a.candidate_files))?;
         let (guess, _) = guess(db, &blob, a.top.unwrap_or(5), only.as_ref())?;
@@ -527,10 +384,90 @@ impl Engine {
         Ok(out)
     }
 
+    // ── score_type (0555 S2) ────────────────────────────────────────────
+
+    pub fn score_type(&mut self, a: ScoreType) -> Result<Value, String> {
+        let blob = self.config.fence.blob(&a.blob)?;
+        let db = self.call_database(a.db.as_deref())?;
+        let graph = db.graph()?;
+        // As `prototext score`: the blob is a whole input.
+        let opts = ScoringOpts {
+            expand_any: a.expand_any.unwrap_or(true),
+            packing_penalty: a.packing_penalty.unwrap_or(true),
+            end_undeclared: true,
+            ..ScoringOpts::default()
+        };
+        let r = score_one(&blob.bytes, &a.r#type, graph, &opts)
+            .ok_or_else(|| format!("no type {} in the scoring graph", a.r#type))?;
+        let mut out = json!({
+            "database": db.describe(),
+            "type": r.fqdn,
+            "blob": blob.describe(),
+            "vetoed": r.vetoed,
+        });
+        if !r.vetoed {
+            out["score"] = json!(r.score());
+            out["matched"] = json!(r.matches);
+            out["unknown"] = json!(r.unknowns);
+            out["out_of_range"] = json!(r.out_of_range);
+            out["non_canonical"] = json!(r.non_canonical);
+            out["mismatches"] = json!(r.mismatches);
+            out["truncated"] = json!(r.truncated);
+            out["packing"] = json!(r.packing);
+        }
+        Ok(out)
+    }
+
+    // ── is_canonical (0555 S3) ──────────────────────────────────────────
+
+    pub fn is_canonical(&mut self, a: IsCanonical) -> Result<Value, String> {
+        let blob = self.config.fence.blob(&a.blob)?;
+        let db = self.call_database(a.db.as_deref())?;
+        // As `prototext is-canonical`: the type given, else a clear guess
+        // when the database can score, else none (the wire anomalies need
+        // no schema).
+        let root = match &a.r#type {
+            Some(t) => Some(named_message(db, t)?),
+            None if db.ctx.graph.is_some() => match guess(db, &blob, 1, None)? {
+                (_, Some(w)) => Some(named_message(db, &w)?),
+                (_, None) => None,
+            },
+            None => None,
+        };
+        let annotated = {
+            let _ext = prototext::run::install_loaders(&mut db.ctx);
+            let rendered = prototext_core::render_as_text(
+                &blob.bytes,
+                root.as_ref(),
+                prototext_core::RenderOpts {
+                    include_annotations: true,
+                    ..prototext_core::RenderOpts::default()
+                },
+            )
+            .map_err(|e| format!("rendering: {e}"));
+            prototext_core::clear_any_loader();
+            rendered?
+        };
+        let report = prototext::is_canonical::FileReport::from_annotated(
+            blob.source.clone(),
+            &String::from_utf8_lossy(&annotated),
+        );
+        Ok(json!({
+            "database": db.describe(),
+            "type": root.as_ref().map(|m| m.full_name().to_string()),
+            "blob": blob.describe(),
+            "canonical": !report.anomalous(),
+            "anomalies": report.kinds().iter().map(|(kind, count)| json!({
+                "kind": kind,
+                "count": count,
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
     // ── decode (S5) ─────────────────────────────────────────────────────
 
     pub fn decode(&mut self, a: Decode) -> Result<Value, String> {
-        let blob = self.blob(&a.blob)?;
+        let blob = self.config.fence.blob(&a.blob)?;
         let max_depth = a.max_depth.unwrap_or(4);
         let max_fields = a.max_fields.unwrap_or(200).max(1);
         let max_result = self.config.max_result;
@@ -679,7 +616,7 @@ impl Engine {
             }
             _ => return Err("give vaddr and len, or ranges".to_string()),
         };
-        let path = self.rooted(Path::new(&a.path))?;
+        let path = self.config.fence.rooted(Path::new(&a.path))?;
         let mut file =
             std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let elf = fdp_scan::elf::Elf::read(&mut file)
@@ -707,7 +644,7 @@ impl Engine {
 
     pub fn findings(&mut self, a: Findings) -> Result<Value, String> {
         let started = Instant::now();
-        let blob = self.blob(&a.blob)?;
+        let blob = self.config.fence.blob(&a.blob)?;
         let threads = self.config.threads;
         // Leave time to answer: the sweep stops a little before the
         // deadline, and says where to resume.
@@ -1106,17 +1043,17 @@ fn type_references(t: &Value) -> Vec<String> {
 // ── Cursors (S5) ────────────────────────────────────────────────────────
 
 /// A hash of the arguments a cursor belongs to.
-fn call_key(args: &impl Hash) -> u64 {
+pub(crate) fn call_key(args: &impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     args.hash(&mut h);
     h.finish()
 }
 
-fn write_cursor(at: usize, key: u64) -> String {
+pub(crate) fn write_cursor(at: usize, key: u64) -> String {
     format!("{at}.{key:016x}")
 }
 
-fn read_cursor(cursor: &str, key: u64) -> Result<usize, String> {
+pub(crate) fn read_cursor(cursor: &str, key: u64) -> Result<usize, String> {
     let bad = || "not a cursor this server gave".to_string();
     let (at, k) = cursor.split_once('.').ok_or_else(bad)?;
     let k = u64::from_str_radix(k, 16).map_err(|_| bad())?;
@@ -1133,19 +1070,6 @@ fn read_cursor(cursor: &str, key: u64) -> Result<usize, String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
-    if !text.len().is_multiple_of(2) {
-        return Err("hex: an odd number of digits".to_string());
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&text[i..i + 2], 16)
-                .map_err(|_| format!("hex: not a byte: {:?}", &text[i..i + 2]))
-        })
-        .collect()
 }
 
 /// The operator's `--db`, canonical, or an error naming the value given,

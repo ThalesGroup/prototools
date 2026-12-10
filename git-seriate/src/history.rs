@@ -1187,8 +1187,9 @@ pub fn settle(repo: &gix::Repository, options: &Options) -> Result<Settled, Erro
     let history = read_history(repo, &name)?;
     let backups = Backups::new(repo, &history, options.dry_run)?;
     let statements = crate::lineage::read(repo)?;
-    // One signer for the command: an encrypted key's passphrase asked once.
-    let signer = Signer::from_config(repo)?;
+    // One signer for the command: an encrypted key's passphrase asked once;
+    // none for a dry run (spec 0555 D5).
+    let signer = Signer::for_run(repo, options.dry_run)?;
     let mut out = Settled {
         history: name.clone(),
         ..Settled::default()
@@ -1556,7 +1557,8 @@ pub fn forget(repo: &gix::Repository, options: &ForgetOptions) -> Result<Forgott
         return Err(Error::Refused(format!("{name} has no history")));
     }
     let backups = Backups::new(repo, &history, options.dry_run)?;
-    let signer = Signer::from_config(repo)?;
+    // None for a dry run (spec 0555 D5).
+    let signer = Signer::for_run(repo, options.dry_run)?;
     let mut members: BTreeMap<String, Vec<(String, ObjectId, i64)>> = BTreeMap::new();
     for (lineage, &t) in &history.tips {
         members.insert(lineage.clone(), snapshot_commits(repo, t, legacy)?);

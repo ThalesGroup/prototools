@@ -663,7 +663,7 @@ pub enum State {
 }
 
 impl State {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             State::Keeps => "keeps",
             State::Strips => "strips",

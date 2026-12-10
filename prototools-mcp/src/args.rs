@@ -169,6 +169,77 @@ pub struct Findings {
     pub db: Option<String>,
 }
 
+/// Spec 0555 S2.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct ScoreType {
+    pub blob: BlobArg,
+    /// The message type to score the blob against, fully qualified.
+    pub r#type: String,
+    /// Expand `google.protobuf.Any` payloads by their type URL.
+    #[schemars(extend("default" = true))]
+    pub expand_any: Option<bool>,
+    /// Count records whose encoding contradicts their declared packing.
+    #[schemars(extend("default" = true))]
+    pub packing_penalty: Option<bool>,
+    /// The database for this call instead of the session's: a catalog
+    /// entry's name, or a descriptor set or a directory as `protoback
+    /// --db-out` writes it (a relative path is relative to the server's
+    /// first root).
+    #[serde(alias = "descriptor_set")]
+    pub db: Option<String>,
+}
+
+/// Spec 0555 S3.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct IsCanonical {
+    pub blob: BlobArg,
+    /// The message type, fully qualified; guessed when absent and the
+    /// database has a scoring graph, else the blob is read without one.
+    pub r#type: Option<String>,
+    /// The database for this call instead of the session's: a catalog
+    /// entry's name, or a descriptor set or a directory as `protoback
+    /// --db-out` writes it (a relative path is relative to the server's
+    /// first root).
+    #[serde(alias = "descriptor_set")]
+    pub db: Option<String>,
+}
+
+/// Spec 0555 S1.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct Scan {
+    /// A whole file under the server's roots, of any size; a relative
+    /// path is relative to the server's first root. Or give `base64` or
+    /// `hex`.
+    pub path: Option<String>,
+    /// The bytes in base64.
+    pub base64: Option<String>,
+    /// The bytes in hexadecimal; spaces are ignored.
+    pub hex: Option<String>,
+    /// Look into zip, gzip and zstd members and Java class files too,
+    /// nested up to 3 deep.
+    #[schemars(extend("default" = false))]
+    pub inflate: Option<bool>,
+    /// With `inflate`, the most one member may inflate to, in MiB.
+    #[schemars(extend("default" = 256))]
+    pub max_member: Option<usize>,
+    /// With `inflate`, the most the input may inflate to in all, in MiB.
+    #[schemars(extend("default" = 1024))]
+    pub max_total: Option<usize>,
+    /// Descriptors per result; `cursor` continues.
+    #[schemars(extend("default" = 500))]
+    pub limit: Option<usize>,
+    /// The `cursor` of a previous result, with the same arguments.
+    pub cursor: Option<String>,
+}
+
+/// Spec 0555 S4.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct Hints {
+    /// Executables under the server's roots, of any size; a relative path
+    /// is relative to the server's first root.
+    pub paths: Vec<String>,
+}
+
 /// An integer given as a number or as a string, decimal or `0x`
 /// hexadecimal.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -203,4 +274,175 @@ pub fn candidate_patterns(
         types: types.clone().unwrap_or_default(),
         files: files.clone().unwrap_or_default(),
     }
+}
+
+// ── The store tools (spec 0555 S5-S8) ───────────────────────────────────
+//
+// Each takes its command's arguments by the dictionary's names (0553 C8),
+// less those that write a file and settle's research options (N6); a
+// dry run has no `dry_run`: every call is one (S7).
+
+/// A seriation store: a repository under the server's roots, as `git
+/// seriate-fdp` writes it; a relative path is relative to the server's
+/// first root.
+pub type StorePath = String;
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreList {
+    pub store: StorePath,
+    /// The record-only snapshots instead: those whose items were dropped.
+    #[schemars(extend("default" = false))]
+    pub record_only: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreLineageList {
+    pub store: StorePath,
+    /// Only this lineage's statements.
+    pub lineage: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreScore {
+    pub store: StorePath,
+    /// The history; the current branch's when absent.
+    pub into: Option<String>,
+    /// Only this lineage of the history.
+    pub lineage: Option<String>,
+    /// These snapshots, in this order, instead of the history's lineages.
+    pub identities: Option<Vec<String>>,
+    /// The comparator, by name; the front end's default when absent.
+    pub comparator: Option<String>,
+    /// The window, in days, or `none` for every pair.
+    #[schemars(extend("default" = "30"))]
+    pub window: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreRetention {
+    pub store: StorePath,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreAdvise {
+    pub store: StorePath,
+    /// The history, or one of its lineages as HISTORY/LINEAGE; the current
+    /// branch's when absent.
+    pub into: Option<String>,
+    /// Over a history, the lineages combined, in order; `default` alone
+    /// when absent.
+    pub lineages: Option<Vec<String>>,
+    /// A directory under the roots holding a fixups.yaml and STATUS.md
+    /// written earlier: say whether they are stale.
+    pub check_dir: Option<String>,
+    /// A protoback build report under the roots, read back: what the
+    /// build found that the analysis didn't foresee.
+    pub report: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreRoots {
+    pub store: StorePath,
+    /// The history; the current branch's when absent.
+    pub into: Option<String>,
+    /// The lineages to combine, in order; `default` alone when absent.
+    pub lineages: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreSettle {
+    pub store: StorePath,
+    /// The history branch; the current one when absent.
+    pub into: Option<String>,
+    /// The cutoff, a date (YYYY-MM-DD), or `none` for no cutoff; chosen
+    /// from the history when absent.
+    pub cutoff: Option<String>,
+    /// The settling window, in days.
+    #[schemars(extend("default" = 60))]
+    pub settling_days: Option<u32>,
+    /// Canonicalize every item, trusting no history commit, and list each
+    /// one a commit claims canonical that isn't.
+    #[schemars(extend("default" = false))]
+    pub verify_canon: Option<bool>,
+    /// Add the sort's statistics, as `settle --stats` prints them.
+    #[schemars(extend("default" = false))]
+    pub stats: Option<bool>,
+    /// The comparator, by name; the front end's default when absent.
+    pub comparator: Option<String>,
+    /// The window, in days, or `none` for every pair.
+    #[schemars(extend("default" = "30"))]
+    pub window: Option<String>,
+    /// The snapshots to settle; every one not yet in the history when
+    /// absent.
+    pub identities: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreForget {
+    pub store: StorePath,
+    /// The snapshots to forget, by identity or glob.
+    pub identities: Vec<String>,
+    /// Why, as the record would keep it.
+    pub reason: String,
+    /// The history; the current branch's when absent.
+    pub into: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StorePrune {
+    pub store: StorePath,
+    /// The snapshots whose identity matches this glob; or give `all`.
+    pub glob: Option<String>,
+    /// Every snapshot.
+    #[schemars(extend("default" = false))]
+    pub all: Option<bool>,
+    /// Only the record-only snapshots.
+    #[schemars(extend("default" = false))]
+    pub record_only: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreAccept {
+    pub store: StorePath,
+    /// The undecided snapshots to accept, by identity or glob.
+    pub identities: Vec<String>,
+    /// Why, as the record would keep it.
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreCompact {
+    pub store: StorePath,
+    /// The cutoff date (YYYY-MM-DD): commits older are compacted.
+    pub cutoff: String,
+    /// The history; the current branch's when absent.
+    pub into: Option<String>,
+    /// How much to compact, 1 or more.
+    #[schemars(extend("default" = 1))]
+    pub level: Option<u8>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreLineageSet {
+    pub store: StorePath,
+    /// The lineage to state the snapshots in.
+    pub lineage: String,
+    /// The snapshots' identities.
+    pub identities: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreLineageUnset {
+    pub store: StorePath,
+    /// The snapshots' identities.
+    pub identities: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct StoreMigrate {
+    pub store: StorePath,
+    /// A history of the former layout to migrate too.
+    pub history: Option<String>,
+    /// With `history`, the new history's name.
+    pub into: Option<String>,
 }

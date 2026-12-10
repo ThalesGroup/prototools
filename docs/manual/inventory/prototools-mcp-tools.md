@@ -76,6 +76,55 @@ Guess a protobuf blob's message type: candidates with their scores and counters,
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
+## `hints`
+
+Say what each executable tells about where its descriptors come from, as `git seriate-fdp hints` (experimental): for Go, the generated .pb.go paths (module and version), the Go package registering each .proto, and the old generators' descriptor variables; for C++, the .proto files whose descriptor tables it holds and the generated .pb.cc files. One object per file; `go` or `cpp` is null when none is found.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `paths` | array of string | yes |  |  | Executables under the server's roots, of any size; a relative path is relative to the server's first root. |
+
+## `is_canonical`
+
+Say whether a protobuf blob is canonically encoded, as `prototext is-canonical`: `canonical`, and each kind of anomaly found with its count (overhanging bytes, out-of-range field numbers, truncation, wire and schema type mismatches, ...). The type is the one given, else a clear guess, else none: the wire anomalies need no schema.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `blob` | `BlobArg` | yes |  |  |  |
+| `type` | string or null |  |  |  | The message type, fully qualified; guessed when absent and the database has a scoring graph, else the blob is read without one. |
+| `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+
+- `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
+
+## `scan`
+
+Find the protobuf descriptors (FileDescriptorProto) embedded in a binary, as protoscan: each one's file name and its place, FILE@ORIGIN, which guess_type, decode and findings take back. With `inflate`, also inside zip, gzip and zstd members and Java class files, with the members read and those skipped. A whole file of any size; this runs beside the other tools, under the long deadline.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `path` | string or null |  |  |  | A whole file under the server's roots, of any size; a relative path is relative to the server's first root. Or give `base64` or `hex`. |
+| `base64` | string or null |  |  |  | The bytes in base64. |
+| `hex` | string or null |  |  |  | The bytes in hexadecimal; spaces are ignored. |
+| `inflate` | boolean or null |  | `false` |  | Look into zip, gzip and zstd members and Java class files too, nested up to 3 deep. |
+| `max_member` | integer or null |  | `256` | minimum 0 | With `inflate`, the most one member may inflate to, in MiB. |
+| `max_total` | integer or null |  | `1024` | minimum 0 | With `inflate`, the most the input may inflate to in all, in MiB. |
+| `limit` | integer or null |  | `500` | minimum 0 | Descriptors per result; `cursor` continues. |
+| `cursor` | string or null |  |  |  | The `cursor` of a previous result, with the same arguments. |
+
+## `score_type`
+
+Score a protobuf blob against one type, as `prototext score`: the score and its counters (matched, unknown, out of range, non-canonical, mismatches, truncated, packing), or `vetoed` when the type can't hold it. guess_type ranks every type; this answers for the one named.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `blob` | `BlobArg` | yes |  |  |  |
+| `type` | string | yes |  |  | The message type to score the blob against, fully qualified. |
+| `expand_any` | boolean or null |  | `true` |  | Expand `google.protobuf.Any` payloads by their type URL. |
+| `packing_penalty` | boolean or null |  | `true` |  | Count records whose encoding contradicts their declared packing. |
+| `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+
+- `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
+
 ## `show_type`
 
 Describe a message or enum type of the database: its fields or values, nested types, the extensions this database knows (with their files), and the types it uses, beyond the first level by name and field count. A short name matching several types returns their full names.
@@ -85,6 +134,155 @@ Describe a message or enum type of the database: its fields or values, nested ty
 | `type` | string | yes |  |  | A type's full name, or a short name. |
 | `depth` | integer or null |  | `1` | minimum 0 | Levels of referenced types to describe too: the first in full, the others by name and field count. |
 | `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
+
+## `store_accept`
+
+Preview `git seriate-fdp accept --dry-run`: the undecided snapshots the identities or globs name, each with the commit that would be accepted. Nothing is recorded.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `identities` | array of string | yes |  |  | The undecided snapshots to accept, by identity or glob. |
+| `reason` | string | yes |  |  | Why, as the record would keep it. |
+
+## `store_advise`
+
+Advise on a store, as `git seriate-fdp advise --json`: the problems found, the fixups proposed and the producers. With `check_dir`, say instead whether the fixups.yaml and STATUS.md there are stale.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `into` | string or null |  |  |  | The history, or one of its lineages as HISTORY/LINEAGE; the current branch's when absent. |
+| `lineages` | array of string or null |  |  |  | Over a history, the lineages combined, in order; `default` alone when absent. |
+| `check_dir` | string or null |  |  |  | A directory under the roots holding a fixups.yaml and STATUS.md written earlier: say whether they are stale. |
+| `report` | string or null |  |  |  | A protoback build report under the roots, read back: what the build found that the analysis didn't foresee. |
+
+## `store_compact`
+
+Preview `git seriate-fdp compact --dry-run`: per lineage, the commits older than the cutoff it would drop, reduce, convert or mark, and the snapshots it would delete. Nothing is written.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `cutoff` | string | yes |  |  | The cutoff date (YYYY-MM-DD): commits older are compacted. |
+| `into` | string or null |  |  |  | The history; the current branch's when absent. |
+| `level` | integer or null |  | `1` | minimum 0, maximum 255 | How much to compact, 1 or more. |
+
+## `store_forget`
+
+Preview `git seriate-fdp forget --dry-run`: the snapshots it would forget, those it would delete, the lineages it would empty and rewrite, and the record keeping them. Nothing is written.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `identities` | array of string | yes |  |  | The snapshots to forget, by identity or glob. |
+| `reason` | string | yes |  |  | Why, as the record would keep it. |
+| `into` | string or null |  |  |  | The history; the current branch's when absent. |
+
+## `store_lineage_list`
+
+List the lineage statements in force in a store, each snapshot's identity and lineage, as `git seriate-fdp lineage list`; `lineage` keeps one.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `lineage` | string or null |  |  |  | Only this lineage's statements. |
+
+## `store_lineage_set`
+
+Preview `git seriate-fdp lineage set --dry-run`: which snapshots would change lineage, from what to what, and which are already stated so. Nothing is recorded.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `lineage` | string | yes |  |  | The lineage to state the snapshots in. |
+| `identities` | array of string | yes |  |  | The snapshots' identities. |
+
+## `store_lineage_unset`
+
+Preview `git seriate-fdp lineage unset --dry-run`: which snapshots would go back to the default lineage. Nothing is recorded.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `identities` | array of string | yes |  |  | The snapshots' identities. |
+
+## `store_list`
+
+List a seriation store's snapshots, as `git seriate-fdp list`, or with `record_only` those whose items were dropped.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `record_only` | boolean or null |  | `false` |  | The record-only snapshots instead: those whose items were dropped. |
+
+## `store_migrate`
+
+Preview `git seriate-fdp migrate --dry-run`: the snapshots of the former layout it would move, and with `history`, the branch it would write. Nothing is written.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `history` | string or null |  |  |  | A history of the former layout to migrate too. |
+| `into` | string or null |  |  |  | With `history`, the new history's name. |
+
+## `store_prune`
+
+Preview `git seriate-fdp prune --dry-run`: the snapshots a glob (or `all`) would delete, each said held by a history or not, and the raw forms lost. Nothing is deleted.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `glob` | string or null |  |  |  | The snapshots whose identity matches this glob; or give `all`. |
+| `all` | boolean or null |  | `false` |  | Every snapshot. |
+| `record_only` | boolean or null |  | `false` |  | Only the record-only snapshots. |
+
+## `store_retention`
+
+Say which snapshots of a store keep source-only options and which strip them, as `git seriate-fdp retention --states`: each snapshot's state (keeps, strips, unknown), lineage, twins, traces and first evidence. Only `keeps` is stable as the store grows.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+
+## `store_roots`
+
+Say which lineages of a store's history `git seriate-fdp roots` would combine, in order, and which it leaves out with their tips' numbers of files. No directory is written.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `into` | string or null |  |  |  | The history; the current branch's when absent. |
+| `lineages` | array of string or null |  |  |  | The lineages to combine, in order; `default` alone when absent. |
+
+## `store_score`
+
+Score a store's order, as `git seriate-fdp score`: per lineage of the history (or for the snapshots given, in that order), the edge and interleaving scores, tau, and the comparisons made. Nothing is written.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `into` | string or null |  |  |  | The history; the current branch's when absent. |
+| `lineage` | string or null |  |  |  | Only this lineage of the history. |
+| `identities` | array of string or null |  |  |  | These snapshots, in this order, instead of the history's lineages. |
+| `comparator` | string or null |  |  |  | The comparator, by name; the front end's default when absent. |
+| `window` | string or null |  | `"30"` |  | The window, in days, or `none` for every pair. |
+
+## `store_settle`
+
+Preview `git seriate-fdp settle --dry-run` on a store: per lineage, the order the sort returns, the snapshots it would write and the commits it would replay, the moves between lineages, and the command line's report. Nothing is written; this can take minutes on a large store.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `store` | string | yes |  |  |  |
+| `into` | string or null |  |  |  | The history branch; the current one when absent. |
+| `cutoff` | string or null |  |  |  | The cutoff, a date (YYYY-MM-DD), or `none` for no cutoff; chosen from the history when absent. |
+| `settling_days` | integer or null |  | `60` | minimum 0 | The settling window, in days. |
+| `verify_canon` | boolean or null |  | `false` |  | Canonicalize every item, trusting no history commit, and list each one a commit claims canonical that isn't. |
+| `stats` | boolean or null |  | `false` |  | Add the sort's statistics, as `settle --stats` prints them. |
+| `comparator` | string or null |  |  |  | The comparator, by name; the front end's default when absent. |
+| `window` | string or null |  | `"30"` |  | The window, in days, or `none` for every pair. |
+| `identities` | array of string or null |  |  |  | The snapshots to settle; every one not yet in the history when absent. |
 
 ## `use_db`
 

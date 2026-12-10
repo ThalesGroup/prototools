@@ -456,6 +456,109 @@ fn absolute(path: &Path, what: &str) -> Result<(), Error> {
     }
 }
 
+// ── accept (spec 0500 S3) ───────────────────────────────────────────────
+
+/// Which undecided snapshots `accept` takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accepting {
+    /// Those matching these identities or globs, each matching one at least.
+    Patterns(Vec<String>),
+    /// These, each with the commit accepted (`--from`'s lines).
+    Pairs(Vec<(String, gix::ObjectId)>),
+}
+
+/// What `accept` recorded, or would with `dry_run`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptOutcome {
+    /// Identity and commit (hexadecimal), in the record's order.
+    pub accepted: Vec<(String, String)>,
+    pub dry_run: bool,
+}
+
+/// `--from`'s lines, `<identity> <commit>`; `source` names them in an error.
+pub fn accept_pairs(text: &str, source: &str) -> Result<Vec<(String, gix::ObjectId)>, Error> {
+    let mut chosen = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parsed = line.split_once(' ').and_then(|(i, c)| {
+            gix::ObjectId::from_hex(c.trim().as_bytes())
+                .ok()
+                .map(|c| (i.to_string(), c))
+        });
+        match parsed {
+            Some(entry) => chosen.push(entry),
+            None => {
+                return Err(Error::Refused(format!(
+                    "{source}: line {}: expected `<identity> <commit>`: {line:?}",
+                    n + 1
+                )))
+            }
+        }
+    }
+    Ok(chosen)
+}
+
+/// `accept` (spec 0500 S3): record the undecided snapshots `chosen` names
+/// as accepted, with `reason`.
+pub fn accept(
+    repo: &gix::Repository,
+    kit: &Kit,
+    chosen: &Accepting,
+    reason: &str,
+    dry_run: bool,
+) -> Result<AcceptOutcome, Error> {
+    crate::cli::refuse_former_layout(repo, kit)?;
+    let legacy = kit.legacy.as_deref();
+    let meeter = crate::cli::meeter(repo, kit)?;
+    let chosen: Vec<(String, gix::ObjectId)> = match chosen {
+        Accepting::Pairs(pairs) => pairs.clone(),
+        Accepting::Patterns(identities) => {
+            if identities.is_empty() {
+                return Err(Error::Refused(
+                    "accept: give IDENTITY..., or --from FILE".into(),
+                ));
+            }
+            let undecided = crate::meet::undecided_in_store(repo, &meeter, legacy)?;
+            for p in identities {
+                if !undecided
+                    .iter()
+                    .any(|m| &m.identity == p || crate::plugins::glob_matches(p, &m.identity))
+                {
+                    return Err(Error::Refused(format!(
+                        "no undecided snapshot matches {p:?}: nothing accepted"
+                    )));
+                }
+            }
+            undecided
+                .into_iter()
+                .filter(|m| {
+                    identities
+                        .iter()
+                        .any(|p| p == &m.identity || crate::plugins::glob_matches(p, &m.identity))
+                })
+                .map(|m| (m.identity, m.commit))
+                .collect()
+        }
+    };
+    let lines = crate::meet::accept(repo, &meeter, &chosen, reason, dry_run, legacy)?;
+    Ok(AcceptOutcome {
+        accepted: lines
+            .iter()
+            .map(|line| {
+                let mut fields = line.split('\t');
+                let identity = fields.next().unwrap_or("").to_string();
+                let commit = fields.next().unwrap_or("").to_string();
+                (identity, commit)
+            })
+            .collect(),
+        dry_run,
+    })
+}
+
 // ── Spec 0537: score, list, forget, prune, compact, add, import ─────────
 
 /// `score`'s options (0537 S3).

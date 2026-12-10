@@ -578,7 +578,7 @@ fn leak(s: String) -> &'static str {
 
 /// `--window DAYS|none` (spec 0512 S5): phase 3's window; 30 days when not
 /// given, every pair with `none`.
-fn parse_window(arg: Option<&str>) -> Result<std::time::Duration, Error> {
+pub fn parse_window(arg: Option<&str>) -> Result<std::time::Duration, Error> {
     match arg {
         None => Ok(seriation::Settings::default().window),
         Some("none") => Ok(std::time::Duration::from_secs(u64::MAX)),
@@ -1281,7 +1281,8 @@ pub fn met(meeter: &crate::meet::Meeter, kit: &Kit) -> Result<(), Error> {
     }
 }
 
-/// `accept` (spec 0500 S3).
+/// `accept` (spec 0500 S3): the command line's reading of `--from` and its
+/// lines; the choice and the record are [`commands::accept`]'s.
 fn accept(
     repo: &gix::Repository,
     kit: &Kit,
@@ -1290,76 +1291,23 @@ fn accept(
     dry_run: bool,
     identities: &[String],
 ) -> Result<(), Error> {
-    let legacy = kit.legacy.as_deref();
-    let meeter = meeter(repo, kit)?;
-    let chosen: Vec<(String, gix::ObjectId)> = match from {
+    let chosen = match from {
         Some(file) => {
             let text = if file.as_os_str() == "-" {
                 std::io::read_to_string(std::io::stdin())?
             } else {
                 std::fs::read_to_string(file)?
             };
-            let mut chosen = Vec::new();
-            for (n, line) in text.lines().enumerate() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                let parsed = line.split_once(' ').and_then(|(i, c)| {
-                    gix::ObjectId::from_hex(c.trim().as_bytes())
-                        .ok()
-                        .map(|c| (i.to_string(), c))
-                });
-                match parsed {
-                    Some(entry) => chosen.push(entry),
-                    None => {
-                        return Err(Error::Refused(format!(
-                            "{}: line {}: expected `<identity> <commit>`: {line:?}",
-                            file.display(),
-                            n + 1
-                        )))
-                    }
-                }
-            }
-            chosen
+            commands::Accepting::Pairs(commands::accept_pairs(&text, &file.display().to_string())?)
         }
-        None => {
-            if identities.is_empty() {
-                return Err(Error::Refused(
-                    "accept: give IDENTITY..., or --from FILE".into(),
-                ));
-            }
-            let undecided = crate::meet::undecided_in_store(repo, &meeter, legacy)?;
-            for p in identities {
-                if !undecided
-                    .iter()
-                    .any(|m| &m.identity == p || crate::plugins::glob_matches(p, &m.identity))
-                {
-                    return Err(Error::Refused(format!(
-                        "no undecided snapshot matches {p:?}: nothing accepted"
-                    )));
-                }
-            }
-            undecided
-                .into_iter()
-                .filter(|m| {
-                    identities
-                        .iter()
-                        .any(|p| p == &m.identity || crate::plugins::glob_matches(p, &m.identity))
-                })
-                .map(|m| (m.identity, m.commit))
-                .collect()
-        }
+        None => commands::Accepting::Patterns(identities.to_vec()),
     };
-    let lines = crate::meet::accept(repo, &meeter, &chosen, reason, dry_run, legacy)?;
+    let outcome = commands::accept(repo, kit, &chosen, reason, dry_run)?;
     let verb = if dry_run { "would accept" } else { "accepted" };
-    for line in &lines {
-        let mut fields = line.split('\t');
-        let identity = fields.next().unwrap_or("");
-        let commit = fields.next().unwrap_or("");
+    for (identity, commit) in &outcome.accepted {
         outln!("{verb} {identity} ({})", &commit[..commit.len().min(8)]);
     }
-    if !dry_run && !lines.is_empty() {
+    if !dry_run && !outcome.accepted.is_empty() {
         outln!(
             "recorded in {}; settle to re-canonicalize from them",
             crate::meet::ACCEPTED

@@ -299,9 +299,29 @@ fn handshake() {
             "decode",
             "findings",
             "guess_type",
+            "hints",
+            "is_canonical",
+            "scan",
+            "score_type",
             "show_type",
             "use_db"
         ]
+    );
+    // Spec 0555 D2: the store tools with --stores only.
+    let mut all = Client::start(&dir, &["--stores"]);
+    let list = all.request("tools/list", json!({}));
+    let stores: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .filter(|n| n.starts_with("store_"))
+        .collect();
+    assert_eq!(stores.len(), 14, "{stores:?}");
+    assert_eq!(
+        list["result"]["tools"].as_array().unwrap().len(),
+        25,
+        "{list}"
     );
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
@@ -972,7 +992,8 @@ fn tools_inventory() {
     use std::fmt::Write as _;
 
     let dir = Dir::new("inventory");
-    let mut c = Client::start(&dir, &[]);
+    // Every tool, the store tools included (spec 0555 D2).
+    let mut c = Client::start(&dir, &["--stores"]);
     let list = c.request("tools/list", json!({}));
     let mut tools = list["result"]["tools"].as_array().expect("tools").clone();
     tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -1344,4 +1365,320 @@ fn relative_root_is_the_working_directory() {
         "{about}"
     );
     c.ok("use_db", json!({"db": "db.desc"}));
+}
+
+// ── Spec 0555: the read-only parity ─────────────────────────────────────
+
+/// A clean `FileDescriptorProto`: `name`, and a message type per name.
+fn clean_file(name: &str, types: &[&str]) -> Vec<u8> {
+    let mut file = Vec::new();
+    len_field(1, name.as_bytes(), &mut file);
+    for t in types {
+        len_field(4, &name_only(t.as_bytes()), &mut file);
+    }
+    file
+}
+
+/// Test plan 1, 2: scan finds what fdp-scan finds, as protoscan prints
+/// it, and each place feeds back; with inflate, inside a member too.
+#[test]
+fn scan_finds_and_feeds_back() {
+    use std::io::Write as _;
+    let dir = Dir::new("scan");
+    let fdp = clean_file("a.proto", &["A", "B"]);
+    let mut plain = b"NOISE".to_vec();
+    plain.extend_from_slice(&fdp);
+    plain.extend_from_slice(b"TAIL");
+    std::fs::write(dir.0.join("plain.bin"), &plain).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&fdp).unwrap();
+    let mut packed = b"abc".to_vec();
+    packed.extend(gz.finish().unwrap());
+    std::fs::write(dir.0.join("gz.bin"), &packed).unwrap();
+    // Over --max-blob: scan reads it all the same (S9).
+    let mut c = Client::start(&dir, &["--max-blob", "8"]);
+
+    let found = c.ok("scan", json!({"path": "plain.bin"}));
+    let expected: Vec<String> = fdp_scan::scan(&plain)
+        .iter()
+        .map(|(s, e)| format!("plain.bin@{s}..{e}"))
+        .collect();
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    assert_eq!(found["found"], 1, "{found}");
+    assert_eq!(found["descriptors"][0]["name"], "a.proto", "{found}");
+    assert_eq!(found["descriptors"][0]["place"], expected[0], "{found}");
+    assert!(found.get("members").is_none(), "{found}");
+
+    let inflated = c.ok("scan", json!({"path": "gz.bin", "inflate": true}));
+    assert_eq!(inflated["members"]["gzip"], 1, "{inflated}");
+    let place = inflated["descriptors"][0]["place"].as_str().unwrap();
+    assert_eq!(place, format!("gz.bin@gzip@3!0..{}", fdp.len()));
+    // Without inflate, nothing: the descriptor is compressed.
+    assert_eq!(c.ok("scan", json!({"path": "gz.bin"}))["found"], 0);
+
+    // The place is a blob for the other tools (under a --max-blob that
+    // fits it).
+    let mut d = Client::start(&dir, &[]);
+    let decoded = d.ok(
+        "decode",
+        json!({"blob": {"path": place}, "type": "google.protobuf.FileDescriptorProto"}),
+    );
+    assert_eq!(decoded["fields"][0]["value"], "a.proto", "{decoded}");
+
+    let e = c.call("scan", json!({})).expect_err("nothing given");
+    assert!(e.contains("exactly one of"), "{e}");
+    // A file that exists outside the root (the Nix sandbox has no /etc).
+    let outside = Dir::new("scan-outside");
+    let e = c
+        .call("scan", json!({"path": outside.path("blob.pb")}))
+        .expect_err("outside");
+    assert!(e.contains("outside the server's roots"), "{e}");
+}
+
+/// Test plan 1: scan pages its list with a cursor.
+#[test]
+fn scan_pages() {
+    let dir = Dir::new("scan-pages");
+    let mut data = Vec::new();
+    for n in 0..3 {
+        data.extend_from_slice(b"NOISE");
+        data.extend_from_slice(&clean_file(&format!("f{n}.proto"), &["A"]));
+    }
+    std::fs::write(dir.0.join("three.bin"), &data).unwrap();
+    let mut c = Client::start(&dir, &[]);
+    let first = c.ok("scan", json!({"path": "three.bin", "limit": 2}));
+    assert_eq!(first["found"], 3, "{first}");
+    assert_eq!(first["descriptors"].as_array().unwrap().len(), 2);
+    let cursor = first["cursor"].as_str().unwrap();
+    let rest = c.ok(
+        "scan",
+        json!({"path": "three.bin", "limit": 2, "cursor": cursor}),
+    );
+    assert_eq!(rest["descriptors"][0]["name"], "f2.proto", "{rest}");
+    assert!(rest.get("cursor").is_none(), "{rest}");
+    let e = c
+        .call(
+            "scan",
+            json!({"path": "three.bin", "inflate": true, "cursor": cursor}),
+        )
+        .expect_err("another call's cursor");
+    assert!(e.contains("other arguments"), "{e}");
+}
+
+/// Test plan 1, 3: score_type answers as guess_type scores that type;
+/// is_canonical counts an overhanging varint.
+#[test]
+fn score_type_and_is_canonical() {
+    let dir = Dir::new("score-canon");
+    let mut c = Client::start(&dir, &[]);
+    let fdp = clean_file("a.proto", &["A"]);
+    let t = "google.protobuf.FileDescriptorProto";
+    let scored = c.ok("score_type", json!({"blob": {"hex": hex(&fdp)}, "type": t}));
+    assert_eq!(scored["vetoed"], false, "{scored}");
+    let guessed = c.ok("guess_type", json!({"blob": {"hex": hex(&fdp)}, "top": 50}));
+    let same = guessed["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["type"] == format!(".{t}") || x["type"] == t)
+        .unwrap_or_else(|| panic!("{guessed}"));
+    assert_eq!(same["score"], scored["score"], "{same} {scored}");
+    let e = c
+        .call(
+            "score_type",
+            json!({"blob": {"hex": hex(&fdp)}, "type": "no.Such"}),
+        )
+        .expect_err("no such type");
+    assert!(e.contains("no.Such"), "{e}");
+
+    let canonical = c.ok(
+        "is_canonical",
+        json!({"blob": {"hex": hex(&fdp)}, "type": t}),
+    );
+    assert_eq!(canonical["canonical"], true, "{canonical}");
+    assert_eq!(canonical["anomalies"], json!([]), "{canonical}");
+    // Field 10 (public_dependency), a varint 1 written in two bytes.
+    let mut over = fdp.clone();
+    over.extend_from_slice(&[0x50, 0x81, 0x00]);
+    let anomalous = c.ok(
+        "is_canonical",
+        json!({"blob": {"hex": hex(&over)}, "type": t}),
+    );
+    assert_eq!(anomalous["canonical"], false, "{anomalous}");
+    assert_eq!(
+        anomalous["anomalies"][0],
+        json!({"kind": "overhanging bytes in values", "count": 1}),
+        "{anomalous}"
+    );
+}
+
+/// Test plan 1: hints reads an executable, of any size, under the roots.
+#[test]
+fn hints_reads_executables() {
+    let dir = Dir::new("hints");
+    let mut c = Client::start(&dir, &["--max-blob", "8"]);
+    let h = c.ok("hints", json!({"paths": ["elf"]}));
+    assert_eq!(h["files"][0]["file"], "elf", "{h}");
+    assert_eq!(h["files"][0]["go"], Value::Null, "{h}");
+    let e = c
+        .call("hints", json!({"paths": ["missing"]}))
+        .expect_err("missing");
+    assert!(e.contains("missing ("), "{e}");
+}
+
+/// A store as `git seriate-fdp` lays one out: three snapshots of one
+/// file, two settled into `main`, the third not yet; s1 stated in lineage
+/// `other`.
+fn store(dir: &Dir) -> PathBuf {
+    use git_seriate::format::Source;
+    use git_seriate::store::{self, Item, NewSnapshot};
+    let path = dir.0.join("store.git");
+    gix::init_bare(&path).expect("init");
+    let config = path.join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[user]\n\tname = Settler\n\temail = settler@example.com\n");
+    std::fs::write(&config, text).unwrap();
+    let repo = gix::open(&path).expect("open");
+    let kit = git_seriate_fdp::kit(&repo).expect("kit");
+    let snapshot = |id: &str, n: i64, types: &[&str]| NewSnapshot {
+        source: Source {
+            identity: id.into(),
+            build_time: 1_700_000_000 + n * 86_400,
+            order_hint: None,
+            group: None,
+            metadata: Vec::new(),
+        },
+        items: vec![Item {
+            path: "a.pb".into(),
+            bytes: clean_file("a.proto", types),
+            record: Vec::new(),
+            origin: None,
+            registrant: None,
+        }],
+        rejected: Vec::new(),
+        record: Vec::new(),
+        builds: Default::default(),
+    };
+    store::add(&repo, snapshot("s0", 0, &["A"])).expect("add");
+    store::add(&repo, snapshot("s1", 1, &["A", "B"])).expect("add");
+    let mut settle = git_seriate::commands::SettleOptions::default();
+    settle.into = Some("main".into());
+    git_seriate::commands::settle(&repo, &kit, &settle).expect("settle");
+    let mut set = git_seriate::commands::SetOptions::default();
+    set.statements = vec![("s1".into(), "other".into())];
+    git_seriate::commands::lineage_set(&repo, &kit, &set).expect("lineage set");
+    store::add(&repo, snapshot("s2", 2, &["A", "B", "C"])).expect("add");
+    path
+}
+
+/// Every file under `dir`, by relative path, with its bytes.
+fn digest(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(
+                    p.strip_prefix(dir).unwrap().to_path_buf(),
+                    std::fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Test plan 1, 4, 5 (invariant 0006): each store tool answers on a store
+/// built by the tests, and the store is the same, byte for byte, after
+/// all of them.
+#[test]
+fn store_tools_answer_and_write_nothing() {
+    let dir = Dir::new("stores");
+    let path = store(&dir);
+    let before = digest(&path);
+    let mut c = Client::start(&dir, &["--stores"]);
+    let st = json!("store.git");
+
+    let list = c.ok("store_list", json!({"store": st}));
+    assert_eq!(list["snapshots"], json!(["s0", "s1", "s2"]), "{list}");
+    let stated = c.ok("store_lineage_list", json!({"store": st}));
+    assert_eq!(
+        stated["statements"],
+        json!([{"identity": "s1", "lineage": "other"}]),
+        "{stated}"
+    );
+    let scored = c.ok("store_score", json!({"store": st, "into": "main"}));
+    assert!(!scored["scored"].as_array().unwrap().is_empty(), "{scored}");
+    let retention = c.ok("store_retention", json!({"store": st}));
+    assert_eq!(
+        retention["verdicts"].as_array().unwrap().len(),
+        3,
+        "{retention}"
+    );
+    let advice = c.ok("store_advise", json!({"store": st, "into": "main"}));
+    assert!(advice["advice"].is_object(), "{advice}");
+    let roots = c.ok("store_roots", json!({"store": st, "into": "main"}));
+    assert_eq!(roots["lineages"], json!(["default"]), "{roots}");
+
+    let settled = c.ok("store_settle", json!({"store": st, "into": "main"}));
+    assert_eq!(settled["dry_run"], true, "{settled}");
+    let written: Vec<Value> = settled["lineages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| l["written"].as_array().unwrap().clone())
+        .collect();
+    assert!(written.contains(&json!("s2")), "{settled}");
+    assert!(
+        !settled["lines"].as_array().unwrap().is_empty(),
+        "{settled}"
+    );
+    let forgot = c.ok(
+        "store_forget",
+        json!({"store": st, "into": "main", "identities": ["s0"], "reason": "test"}),
+    );
+    assert_eq!(forgot["forgotten"], json!(["s0"]), "{forgot}");
+    let pruned = c.ok("store_prune", json!({"store": st, "glob": "s2"}));
+    assert_eq!(pruned["deleted"][0]["identity"], "s2", "{pruned}");
+    assert_eq!(pruned["deleted"][0]["held"], false, "{pruned}");
+    let e = c
+        .call("store_prune", json!({"store": st}))
+        .expect_err("neither glob nor all");
+    assert!(e.contains("glob, or all"), "{e}");
+    let e = c
+        .call(
+            "store_accept",
+            json!({"store": st, "identities": ["s9"], "reason": "x"}),
+        )
+        .expect_err("nothing undecided");
+    assert!(e.contains("s9"), "{e}");
+    c.ok(
+        "store_compact",
+        json!({"store": st, "into": "main", "cutoff": "2030-01-01"}),
+    );
+    let set = c.ok(
+        "store_lineage_set",
+        json!({"store": st, "lineage": "other", "identities": ["s2"]}),
+    );
+    assert_eq!(
+        set["changed"],
+        json!([{"identity": "s2", "from": "default", "to": "other"}]),
+        "{set}"
+    );
+    let unset = c.ok(
+        "store_lineage_unset",
+        json!({"store": st, "identities": ["s1"]}),
+    );
+    assert_eq!(unset["changed"][0]["identity"], "s1", "{unset}");
+    let migrated = c.ok("store_migrate", json!({"store": st}));
+    assert_eq!(migrated["snapshots_moved"], json!([]), "{migrated}");
+
+    let e = c
+        .call("store_list", json!({"store": "nowhere"}))
+        .expect_err("no store");
+    assert!(e.contains("nowhere ("), "{e}");
+    assert_eq!(digest(&path), before, "a store tool wrote");
 }

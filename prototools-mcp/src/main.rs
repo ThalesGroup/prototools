@@ -4,12 +4,16 @@
 
 //! prototools-mcp: an MCP server for agents (spec 0543), over stdio.
 //!
-//! The protocol is rmcp's (G5). The work is the engine's, on a thread of
-//! its own that owns the databases; a call is handed to it and awaited
-//! with a deadline (S9), so the protocol side stays responsive.
+//! The protocol is rmcp's (G5). The work is the engines', each on a thread
+//! of its own: the databases' engine, and the long tools' (spec 0555 D3);
+//! a call is handed to one and awaited with its deadline (S9), so the
+//! protocol side stays responsive.
 
 mod args;
 mod engine;
+mod fence;
+mod long;
+mod stores;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +30,7 @@ use tokio::sync::oneshot;
 
 use crate::args::*;
 use crate::engine::{Config, Engine};
+use crate::long::LongEngine;
 
 /// An MCP server for agents reverse-engineering protobuf in binaries:
 /// guess a blob's type, decode it, describe a type, map an ELF address to
@@ -68,9 +73,21 @@ struct Cli {
     #[arg(long = "max-result", value_name = "BYTES", default_value_t = 64 << 10)]
     max_result: usize,
 
-    /// Seconds a call may take.
+    /// Seconds a call may take, but for the long tools'.
     #[arg(long = "deadline", value_name = "SECONDS", default_value_t = 10)]
     deadline: u64,
+
+    /// Seconds a call of scan, hints or a store tool may take. These run on
+    /// a thread of their own, one at a time, so that none holds the other
+    /// tools' calls.
+    #[arg(long = "long-deadline", value_name = "SECONDS", default_value_t = 300)]
+    long_deadline: u64,
+
+    /// List the store tools too: read a seriation store under the roots,
+    /// and preview what a command would change in it. Without it, they are
+    /// not offered, and cost no context.
+    #[arg(long = "stores")]
+    stores: bool,
 
     /// Threads for findings' sweep; every available CPU by default.
     #[arg(long = "jobs", short = 'j', value_name = "N")]
@@ -85,15 +102,41 @@ enum Call {
     AddressRange(AddressRange),
     Findings(Findings),
     UseDb(UseDb),
+    ScoreType(ScoreType),
+    IsCanonical(IsCanonical),
     About,
 }
 
-type Job = (Call, oneshot::Sender<Result<Value, String>>);
+/// One call for the long tools' engine (spec 0555 D3).
+enum LongCall {
+    Scan(Scan),
+    Hints(Hints),
+    StoreList(StoreList),
+    StoreLineageList(StoreLineageList),
+    StoreScore(StoreScore),
+    StoreRetention(StoreRetention),
+    StoreAdvise(StoreAdvise),
+    StoreRoots(StoreRoots),
+    StoreSettle(StoreSettle),
+    StoreForget(StoreForget),
+    StorePrune(StorePrune),
+    StoreAccept(StoreAccept),
+    StoreCompact(StoreCompact),
+    StoreLineageSet(StoreLineageSet),
+    StoreLineageUnset(StoreLineageUnset),
+    StoreMigrate(StoreMigrate),
+}
+
+type Reply = oneshot::Sender<Result<Value, String>>;
+type Job = (Call, Reply);
+type LongJob = (LongCall, Reply);
 
 #[derive(Clone)]
 struct Server {
     jobs: mpsc::Sender<Job>,
+    long_jobs: mpsc::Sender<LongJob>,
     deadline: Duration,
+    long_deadline: Duration,
     max_result: usize,
     tool_router: ToolRouter<Server>,
 }
@@ -167,16 +210,252 @@ impl Server {
     async fn about(&self) -> Result<CallToolResult, ErrorData> {
         Ok(self.call("about", Call::About).await)
     }
+
+    /// Spec 0555 S2.
+    #[tool(
+        description = "Score a protobuf blob against one type, as `prototext score`: the score and its counters (matched, unknown, out of range, non-canonical, mismatches, truncated, packing), or `vetoed` when the type can't hold it. guess_type ranks every type; this answers for the one named."
+    )]
+    async fn score_type(
+        &self,
+        Parameters(a): Parameters<ScoreType>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("score_type", Call::ScoreType(a)).await)
+    }
+
+    /// Spec 0555 S3.
+    #[tool(
+        description = "Say whether a protobuf blob is canonically encoded, as `prototext is-canonical`: `canonical`, and each kind of anomaly found with its count (overhanging bytes, out-of-range field numbers, truncation, wire and schema type mismatches, ...). The type is the one given, else a clear guess, else none: the wire anomalies need no schema."
+    )]
+    async fn is_canonical(
+        &self,
+        Parameters(a): Parameters<IsCanonical>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.call("is_canonical", Call::IsCanonical(a)).await)
+    }
+
+    /// Spec 0555 S1.
+    #[tool(
+        description = "Find the protobuf descriptors (FileDescriptorProto) embedded in a binary, as protoscan: each one's file name and its place, FILE@ORIGIN, which guess_type, decode and findings take back. With `inflate`, also inside zip, gzip and zstd members and Java class files, with the members read and those skipped. A whole file of any size; this runs beside the other tools, under the long deadline."
+    )]
+    async fn scan(&self, Parameters(a): Parameters<Scan>) -> Result<CallToolResult, ErrorData> {
+        Ok(self.long_call("scan", LongCall::Scan(a)).await)
+    }
+
+    /// Spec 0555 S4.
+    #[tool(
+        description = "Say what each executable tells about where its descriptors come from, as `git seriate-fdp hints` (experimental): for Go, the generated .pb.go paths (module and version), the Go package registering each .proto, and the old generators' descriptor variables; for C++, the .proto files whose descriptor tables it holds and the generated .pb.cc files. One object per file; `go` or `cpp` is null when none is found."
+    )]
+    async fn hints(&self, Parameters(a): Parameters<Hints>) -> Result<CallToolResult, ErrorData> {
+        Ok(self.long_call("hints", LongCall::Hints(a)).await)
+    }
+}
+
+/// The store tools (spec 0555 S5-S7), listed only with `--stores` (D2).
+#[tool_router(router = store_router)]
+impl Server {
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "List a seriation store's snapshots, as `git seriate-fdp list`, or with `record_only` those whose items were dropped."
+    )]
+    async fn store_list(
+        &self,
+        Parameters(a): Parameters<StoreList>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.long_call("store_list", LongCall::StoreList(a)).await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "List the lineage statements in force in a store, each snapshot's identity and lineage, as `git seriate-fdp lineage list`; `lineage` keeps one."
+    )]
+    async fn store_lineage_list(
+        &self,
+        Parameters(a): Parameters<StoreLineageList>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_lineage_list", LongCall::StoreLineageList(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Score a store's order, as `git seriate-fdp score`: per lineage of the history (or for the snapshots given, in that order), the edge and interleaving scores, tau, and the comparisons made. Nothing is written."
+    )]
+    async fn store_score(
+        &self,
+        Parameters(a): Parameters<StoreScore>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.long_call("store_score", LongCall::StoreScore(a)).await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Say which snapshots of a store keep source-only options and which strip them, as `git seriate-fdp retention --states`: each snapshot's state (keeps, strips, unknown), lineage, twins, traces and first evidence. Only `keeps` is stable as the store grows."
+    )]
+    async fn store_retention(
+        &self,
+        Parameters(a): Parameters<StoreRetention>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_retention", LongCall::StoreRetention(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Advise on a store, as `git seriate-fdp advise --json`: the problems found, the fixups proposed and the producers. With `check_dir`, say instead whether the fixups.yaml and STATUS.md there are stale."
+    )]
+    async fn store_advise(
+        &self,
+        Parameters(a): Parameters<StoreAdvise>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_advise", LongCall::StoreAdvise(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Say which lineages of a store's history `git seriate-fdp roots` would combine, in order, and which it leaves out with their tips' numbers of files. No directory is written."
+    )]
+    async fn store_roots(
+        &self,
+        Parameters(a): Parameters<StoreRoots>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.long_call("store_roots", LongCall::StoreRoots(a)).await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp settle --dry-run` on a store: per lineage, the order the sort returns, the snapshots it would write and the commits it would replay, the moves between lineages, and the command line's report. Nothing is written; this can take minutes on a large store."
+    )]
+    async fn store_settle(
+        &self,
+        Parameters(a): Parameters<StoreSettle>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_settle", LongCall::StoreSettle(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp forget --dry-run`: the snapshots it would forget, those it would delete, the lineages it would empty and rewrite, and the record keeping them. Nothing is written."
+    )]
+    async fn store_forget(
+        &self,
+        Parameters(a): Parameters<StoreForget>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_forget", LongCall::StoreForget(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp prune --dry-run`: the snapshots a glob (or `all`) would delete, each said held by a history or not, and the raw forms lost. Nothing is deleted."
+    )]
+    async fn store_prune(
+        &self,
+        Parameters(a): Parameters<StorePrune>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.long_call("store_prune", LongCall::StorePrune(a)).await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp accept --dry-run`: the undecided snapshots the identities or globs name, each with the commit that would be accepted. Nothing is recorded."
+    )]
+    async fn store_accept(
+        &self,
+        Parameters(a): Parameters<StoreAccept>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_accept", LongCall::StoreAccept(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp compact --dry-run`: per lineage, the commits older than the cutoff it would drop, reduce, convert or mark, and the snapshots it would delete. Nothing is written."
+    )]
+    async fn store_compact(
+        &self,
+        Parameters(a): Parameters<StoreCompact>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_compact", LongCall::StoreCompact(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp lineage set --dry-run`: which snapshots would change lineage, from what to what, and which are already stated so. Nothing is recorded."
+    )]
+    async fn store_lineage_set(
+        &self,
+        Parameters(a): Parameters<StoreLineageSet>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_lineage_set", LongCall::StoreLineageSet(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp lineage unset --dry-run`: which snapshots would go back to the default lineage. Nothing is recorded."
+    )]
+    async fn store_lineage_unset(
+        &self,
+        Parameters(a): Parameters<StoreLineageUnset>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_lineage_unset", LongCall::StoreLineageUnset(a))
+            .await)
+    }
+
+    /// Spec 0555 S5-S7.
+    #[tool(
+        description = "Preview `git seriate-fdp migrate --dry-run`: the snapshots of the former layout it would move, and with `history`, the branch it would write. Nothing is written."
+    )]
+    async fn store_migrate(
+        &self,
+        Parameters(a): Parameters<StoreMigrate>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .long_call("store_migrate", LongCall::StoreMigrate(a))
+            .await)
+    }
 }
 
 impl Server {
-    /// Hands `call` to the engine and waits for it, at most the deadline.
+    /// Hands `call` to the databases' engine and waits for it, at most the
+    /// deadline.
     async fn call(&self, tool: &str, call: Call) -> CallToolResult {
         let (tx, rx) = oneshot::channel();
         if self.jobs.send((call, tx)).is_err() {
             return failed("the engine has stopped".to_string());
         }
-        match tokio::time::timeout(self.deadline, rx).await {
+        self.wait(tool, rx, self.deadline).await
+    }
+
+    /// Hands `call` to the long tools' engine (spec 0555 D3) and waits for
+    /// it, at most the long deadline.
+    async fn long_call(&self, tool: &str, call: LongCall) -> CallToolResult {
+        let (tx, rx) = oneshot::channel();
+        if self.long_jobs.send((call, tx)).is_err() {
+            return failed("the engine has stopped".to_string());
+        }
+        self.wait(tool, rx, self.long_deadline).await
+    }
+
+    async fn wait(
+        &self,
+        tool: &str,
+        rx: oneshot::Receiver<Result<Value, String>>,
+        deadline: Duration,
+    ) -> CallToolResult {
+        match tokio::time::timeout(deadline, rx).await {
             Ok(Ok(Ok(value))) => CallToolResult::success(vec![ContentBlock::text(
                 bounded(value, self.max_result).to_string(),
             )]),
@@ -184,7 +463,7 @@ impl Server {
             Ok(Err(_)) => failed(format!("{tool}: the engine stopped during the call")),
             Err(_) => failed(format!(
                 "{tool}: past the deadline of {} s; the server finishes it before the next call",
-                self.deadline.as_secs()
+                deadline.as_secs()
             )),
         }
     }
@@ -230,30 +509,57 @@ impl ServerHandler for Server {
     }
 }
 
-/// The engine's loop: one call at a time, a panic reported as a failed
+/// An engine's loop: one call at a time, a panic reported as a failed
 /// call (S10), the server kept running.
-fn serve_calls(mut engine: Engine, jobs: mpsc::Receiver<Job>) {
+fn serve<C>(jobs: mpsc::Receiver<(C, Reply)>, mut run: impl FnMut(C) -> Result<Value, String>) {
     for (call, reply) in jobs {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match call {
-            Call::GuessType(a) => engine.guess_type(a),
-            Call::Decode(a) => engine.decode(a),
-            Call::ShowType(a) => engine.show_type(a),
-            Call::AddressRange(a) => engine.address_range(a),
-            Call::Findings(a) => engine.findings(a),
-            Call::UseDb(a) => engine.use_db(a),
-            Call::About => Ok(engine.about()),
-        }))
-        .unwrap_or_else(|panic| {
-            let what = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default();
-            Err(format!("internal error: {what}"))
-        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(call)))
+            .unwrap_or_else(|panic| {
+                let what = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                Err(format!("internal error: {what}"))
+            });
         // The caller may have given up at its deadline.
         let _ = reply.send(result);
     }
+}
+
+fn serve_calls(mut engine: Engine, jobs: mpsc::Receiver<Job>) {
+    serve(jobs, |call| match call {
+        Call::GuessType(a) => engine.guess_type(a),
+        Call::Decode(a) => engine.decode(a),
+        Call::ShowType(a) => engine.show_type(a),
+        Call::AddressRange(a) => engine.address_range(a),
+        Call::Findings(a) => engine.findings(a),
+        Call::UseDb(a) => engine.use_db(a),
+        Call::ScoreType(a) => engine.score_type(a),
+        Call::IsCanonical(a) => engine.is_canonical(a),
+        Call::About => Ok(engine.about()),
+    });
+}
+
+fn serve_long_calls(engine: LongEngine, jobs: mpsc::Receiver<LongJob>) {
+    serve(jobs, |call| match call {
+        LongCall::Scan(a) => engine.scan(a),
+        LongCall::Hints(a) => engine.hints(a),
+        LongCall::StoreList(a) => engine.store_list(a),
+        LongCall::StoreLineageList(a) => engine.store_lineage_list(a),
+        LongCall::StoreScore(a) => engine.store_score(a),
+        LongCall::StoreRetention(a) => engine.store_retention(a),
+        LongCall::StoreAdvise(a) => engine.store_advise(a),
+        LongCall::StoreRoots(a) => engine.store_roots(a),
+        LongCall::StoreSettle(a) => engine.store_settle(a),
+        LongCall::StoreForget(a) => engine.store_forget(a),
+        LongCall::StorePrune(a) => engine.store_prune(a),
+        LongCall::StoreAccept(a) => engine.store_accept(a),
+        LongCall::StoreCompact(a) => engine.store_compact(a),
+        LongCall::StoreLineageSet(a) => engine.store_lineage_set(a),
+        LongCall::StoreLineageUnset(a) => engine.store_lineage_unset(a),
+        LongCall::StoreMigrate(a) => engine.store_migrate(a),
+    });
 }
 
 /// What every tool's result means (spec 0553 F45, F46), said once for all
@@ -267,7 +573,9 @@ const INSTRUCTIONS: &str = "Paths are relative to the server's first root. A cal
     one address that doesn't map. A partial answer is a result that says what \
     is missing: `omitted`, `cut`, a `cursor` to continue, a verdict `none`, or, \
     in a batch, an `error` in that entry's place. A call past the server's \
-    deadline fails, but its work still finishes before the next call starts.";
+    deadline fails, but its work still finishes before the next call starts. \
+    scan, hints and the store tools run beside the others, under a longer \
+    deadline.";
 
 fn main() -> ExitCode {
     let matches = Cli::command().get_matches();
@@ -299,12 +607,23 @@ fn main() -> ExitCode {
             .map(|n| n.get())
             .unwrap_or(1)
     });
+    let fence = match fence::Fence::new(&roots, cli.max_blob) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("prototools-mcp: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let long_engine = LongEngine {
+        fence: fence.clone(),
+    };
     let engine = match Engine::new(Config {
         default,
         catalog,
-        roots,
+        fence,
         roots_source,
-        max_blob: cli.max_blob,
+        stores: cli.stores,
+        long_deadline: Duration::from_secs(cli.long_deadline),
         max_result: cli.max_result,
         deadline: Duration::from_secs(cli.deadline),
         threads,
@@ -325,6 +644,14 @@ fn main() -> ExitCode {
         eprintln!("prototools-mcp: {e}");
         return ExitCode::FAILURE;
     }
+    let (long_tx, long_rx) = mpsc::channel();
+    let long_worker = std::thread::Builder::new()
+        .name("long".to_string())
+        .spawn(move || serve_long_calls(long_engine, long_rx));
+    if let Err(e) = long_worker {
+        eprintln!("prototools-mcp: {e}");
+        return ExitCode::FAILURE;
+    }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -338,9 +665,17 @@ fn main() -> ExitCode {
     };
     let server = Server {
         jobs: tx,
+        long_jobs: long_tx,
         deadline: Duration::from_secs(cli.deadline),
+        long_deadline: Duration::from_secs(cli.long_deadline),
         max_result: cli.max_result,
-        tool_router: Server::tool_router(),
+        tool_router: {
+            let mut router = Server::tool_router();
+            if cli.stores {
+                router.merge(Server::store_router());
+            }
+            router
+        },
     };
     let served = runtime.block_on(async {
         let running = server.serve(rmcp::transport::stdio()).await?;

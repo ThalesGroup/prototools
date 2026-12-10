@@ -23,7 +23,7 @@ use std::io::Read;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
-use fdp_scan::{InflateLimits, MemberKind, Origin, ScanOptions, SkipReason, Visit};
+use fdp_scan::{InflateLimits, Members, Origin, ScanOptions, Visit};
 use prototext_upb::descriptor::{Encode, FileDescriptorProto};
 use prototools_complete::deprecated::either;
 use prototools_complete::stdout::Stdout;
@@ -223,20 +223,17 @@ fn scan_into(data: &[u8], cli: &Cli, out: &mut Out) -> Result<(), String> {
             if result.is_err() {
                 return;
             }
+            members.count(&visit);
             result = match visit {
                 Visit::Scanned {
                     origin,
                     data,
                     explained,
-                } => {
-                    members.read(origin);
-                    explained
-                        .found
-                        .iter()
-                        .try_for_each(|&(start, end)| out.descriptor(origin, data, start, end))
-                }
+                } => explained
+                    .found
+                    .iter()
+                    .try_for_each(|&(start, end)| out.descriptor(origin, data, start, end)),
                 Visit::Skipped { origin, reason } => {
-                    members.skipped(&reason);
                     if !cli.quiet {
                         eprintln!("skipped {}: {}", reason.place(origin, None), reason.code());
                     }
@@ -249,54 +246,6 @@ fn scan_into(data: &[u8], cli: &Cli, out: &mut Out) -> Result<(), String> {
         eprintln!("protoscan: {members}");
     }
     result
-}
-
-/// What `--inflate` read and skipped, for its closing line (spec 0547
-/// S11): so that finding nothing is told from finding no member.
-#[derive(Default)]
-struct Members {
-    zip: usize,
-    gzip: usize,
-    class: usize,
-    zstd: usize,
-    skipped: usize,
-}
-
-impl Members {
-    /// A buffer scanned: a member when it has a layer, the input when not.
-    fn read(&mut self, origin: &Origin) {
-        match origin.layers.last().map(|l| &l.kind) {
-            Some(MemberKind::Zip { .. }) => self.zip += 1,
-            Some(MemberKind::Gzip) => self.gzip += 1,
-            Some(MemberKind::Class) => self.class += 1,
-            Some(MemberKind::Zstd) => self.zstd += 1,
-            // Never found by the walk: read only where an origin names them
-            // (spec 0548 N4).
-            Some(MemberKind::Brotli | MemberKind::Snappy) | None => {}
-        }
-    }
-
-    /// A member not read; a descriptor not kept is no member.
-    fn skipped(&mut self, reason: &SkipReason) {
-        if !matches!(reason, SkipReason::Cut { .. }) {
-            self.skipped += 1;
-        }
-    }
-}
-
-impl std::fmt::Display for Members {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.zip + self.gzip + self.class + self.zstd == 0 {
-            write!(f, "members read: none")?;
-        } else {
-            write!(
-                f,
-                "members read: zip {}, gzip {}, zstd {}, class {}",
-                self.zip, self.gzip, self.zstd, self.class
-            )?;
-        }
-        write!(f, "; skipped: {}", self.skipped)
-    }
 }
 
 /// Where descriptors go.

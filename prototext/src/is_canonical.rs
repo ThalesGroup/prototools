@@ -135,6 +135,17 @@ impl FileReport {
         self.counts.iter().any(|&c| c > 0)
     }
 
+    /// Each kind present, with its count, in [`KINDS`] order: what
+    /// [`FileReport::render`] lists, as data (the server's `is_canonical`).
+    pub fn kinds(&self) -> Vec<(&'static str, u64)> {
+        KINDS
+            .iter()
+            .zip(&self.counts)
+            .filter(|(_, &c)| c > 0)
+            .map(|(k, &c)| (k.label, c))
+            .collect()
+    }
+
     /// The block for this file (spec 0396 S3): `path: canonical`, or
     /// `path: anomalous` then one indented `label: count` line per kind
     /// present, in [`KINDS`] order.

@@ -76,6 +76,7 @@ prototools-findings = { path = "prototools-findings", version = "0.4.0" }
 fdp-scan            = { path = "fdp-scan", version = "0.4.0" }
 seriation           = { path = "seriation", version = "0.4.0" }
 git-seriate         = { path = "git-seriate", version = "0.4.0" }
+git-seriate-fdp     = { path = "git-seriate-fdp", version = "0.4.0" }
 tree-sitter-textproto = { path = "tree-sitter-textproto", version = "0.4.0" }
 
 # Spec 0534 S3: tree-sitter-highlight as published, but for its crate types,

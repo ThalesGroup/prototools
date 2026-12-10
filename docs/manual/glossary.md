@@ -186,10 +186,17 @@ protoback then reads with `-C`.
 | `findings` | `protolens findings` | the same parameters; the server's `cursor` exists in the server only |
 | `show_type` | none | a command-line form |
 | `address_range` | none | a command-line form |
-| none | `protoscan` | a server tool (it can report without writing) |
-| none | `protoback`, `protoback instantiate` | a server tool, for both write files (out of the server, 0543 N4) |
-| none | `prototext encode`, `score`, `is-canonical` | a server tool |
-| none | git-seriate, git-seriate-fdp | every command; the read-only ones and the dry runs are candidates |
+| `scan` | `protoscan` (`--origin`) | `--out-dir`, which writes files; the server's `place` is the command line's origin with the path in front |
+| `score_type` | `prototext score` | `--assume-binary`: the server's blob is binary |
+| `is_canonical` | `prototext is-canonical` | the server reads one blob per call |
+| `hints` | `git seriate-fdp hints` | none |
+| `store_list`, `store_lineage_list`, `store_score`, `store_retention`, `store_advise` | `git seriate-fdp list`, `lineage list`, `score`, `retention --states`, `advise --json` (`--check`) | `score --from`; `retention --keeps-as`, `--all`; `advise --out-dir`, `--strict` |
+| `store_roots` | `git seriate-fdp roots` | the directories: the server gives the order only (0555 N4) |
+| `store_settle`, `store_forget`, `store_prune`, `store_accept`, `store_compact`, `store_lineage_set`, `store_lineage_unset`, `store_migrate` | the same commands with `--dry-run` | every call is a dry run; files written beside (`*-out`), `--from` files, settle's research options |
+| none | `protoback`, `protoback instantiate` | out of the server: both write files (0543 N4) |
+| none | `prototext encode`, `decode`'s text | out of the server (0543 N4); `decode` gives fields |
+| none | `git seriate add`, `import`, `-fdp extract`, `drop` | out of the server: they write; `drop` is `prune`'s former name |
+| none | the generic `git seriate` front end | the server opens stores with git-seriate-fdp's kit (0555 D1) |
 
 ## 3. Observations for step 2, not yet classed
 

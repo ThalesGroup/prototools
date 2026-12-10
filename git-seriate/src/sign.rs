@@ -62,6 +62,20 @@ impl Signer {
         })
     }
 
+    /// The signer of a run: none for a dry run, whose commits stay in an
+    /// in-memory object store and are never written, so that a dry run
+    /// asks no passphrase and runs no `ssh-keygen` (spec 0555 D5).
+    pub(crate) fn for_run(repo: &gix::Repository, dry_run: bool) -> Result<Self, Error> {
+        if dry_run {
+            Ok(Signer {
+                key: None,
+                method: RefCell::new(None),
+            })
+        } else {
+            Signer::from_config(repo)
+        }
+    }
+
     pub(crate) fn sign(&self, mut commit: gix::objs::Commit) -> Result<gix::objs::Commit, Error> {
         use gix::objs::WriteTo;
         let Some(key) = &self.key else {

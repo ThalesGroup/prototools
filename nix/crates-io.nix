@@ -8,8 +8,8 @@
 #   tree-sitter-textproto, prototext-upb, prototext-core, prototext-graph, prototext-schema,
 #   prototools-members, prototools-complete, prototools-affinity, prototext,
 #   fdp-scan,
-#   prototools-findings, protoscan, prototext-lens, prototools-mcp, seriation,
-#   git-seriate, git-seriate-fdp
+#   prototools-findings, protoscan, prototext-lens, seriation, git-seriate,
+#   git-seriate-fdp, prototools-mcp
 # (that is also their dependency order: the list scripts/publishable-crates
 # gives the release scripts, which this one must match — spec 0412 S3).
 #
@@ -84,6 +84,7 @@ prototext        = { path = "$PWD/prototext" }
 fdp-scan         = { path = "$PWD/fdp-scan" }
 seriation        = { path = "$PWD/seriation" }
 git-seriate      = { path = "$PWD/git-seriate" }
+git-seriate-fdp  = { path = "$PWD/git-seriate-fdp" }
 workspace-hack   = { path = "$PWD/workspace-hack" }
 tree-sitter-highlight = { path = "$PWD/vendor/tree-sitter-highlight" }
 EOF
@@ -104,10 +105,11 @@ EOF
     cargo package -p prototools-findings --no-verify
     cargo package -p protoscan        --no-verify
     cargo package -p prototext-lens   --no-verify
-    cargo package -p prototools-mcp   --no-verify
     cargo package -p seriation        --no-verify
     cargo package -p git-seriate      --no-verify
     cargo package -p git-seriate-fdp  --no-verify
+    # After the seriation crates: its store tools use them (spec 0555).
+    cargo package -p prototools-mcp   --no-verify
   '';
 
   installPhase = ''
@@ -125,10 +127,10 @@ EOF
     cp target/package/prototools-findings-*.crate $out/
     cp target/package/protoscan-*.crate        $out/
     cp target/package/prototext-lens-*.crate   $out/
-    cp target/package/prototools-mcp-*.crate   $out/
     cp target/package/seriation-*.crate        $out/
     cp target/package/git-seriate-[0-9]*.crate $out/
     cp target/package/git-seriate-fdp-*.crate  $out/
+    cp target/package/prototools-mcp-*.crate   $out/
   '';
 
   # No tests to run — cargo package --no-verify handles validation.

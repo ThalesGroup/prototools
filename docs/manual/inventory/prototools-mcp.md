@@ -6,7 +6,7 @@ Generated from the parser by its inventory test (spec 0552 S1); do not edit. `PR
 
 An MCP server for agents reverse-engineering protobuf in binaries: guess a blob's type, decode it, describe a type, map an ELF address to file bytes, and list the nodes another type fits better. It speaks MCP over stdio; an MCP client starts it
 
-Help: `-h` 14 lines, `--help` 41 lines; spec numbers in `--help`: 0.
+Help: `-h` 16 lines, `--help` 49 lines; spec numbers in `--help`: 0.
 
 | argument | spellings | hidden spellings | value | default | possible values | env | traits | help |
 |---|---|---|---|---|---|---|---|---|
@@ -16,6 +16,8 @@ Help: `-h` 14 lines, `--help` 41 lines; spec numbers in `--help`: 0.
 | `roots` | `--root` |  | `DIR` |  |  |  | repeatable | A directory the server may read files from, repeatable; the working directory when none is given. A relative one is relative to the working directory. Paths outside are refused, symlinks followed |
 | `max_blob` | `--max-blob` |  | `BYTES` | `67108864` |  |  |  | The largest blob read, in bytes |
 | `max_result` | `--max-result` |  | `BYTES` | `65536` |  |  |  | The largest result, in bytes of JSON; past it, lists are cut and say so, and decode and findings continue with a cursor |
-| `deadline` | `--deadline` |  | `SECONDS` | `10` |  |  |  | Seconds a call may take |
+| `deadline` | `--deadline` |  | `SECONDS` | `10` |  |  |  | Seconds a call may take, but for the long tools' |
+| `long_deadline` | `--long-deadline` |  | `SECONDS` | `300` |  |  |  | Seconds a call of scan, hints or a store tool may take. These run on a thread of their own, one at a time, so that none holds the other tools' calls |
+| `stores` | `--stores` |  |  | `false` |  |  |  | List the store tools too: read a seriation store under the roots, and preview what a command would change in it. Without it, they are not offered, and cost no context |
 | `jobs` | `-j`, `--jobs` |  | `N` |  |  |  |  | Threads for findings' sweep; every available CPU by default |
 

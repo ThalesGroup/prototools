@@ -116,6 +116,61 @@ pub enum Visit<'a> {
     },
 }
 
+/// What a [`scan_inflating`] walk read and skipped (spec 0547 S11), so
+/// that finding nothing is told from finding no member: protoscan's closing
+/// line, and the server's `scan` (spec 0555 S1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Members {
+    pub zip: usize,
+    pub gzip: usize,
+    pub zstd: usize,
+    pub class: usize,
+    pub skipped: usize,
+}
+
+impl Members {
+    /// Counts a visit: a buffer scanned is a member when it has a layer, the
+    /// input when not; a descriptor not kept is no member skipped.
+    pub fn count(&mut self, visit: &Visit<'_>) {
+        match visit {
+            Visit::Scanned { origin, .. } => match origin.layers.last().map(|l| &l.kind) {
+                Some(MemberKind::Zip { .. }) => self.zip += 1,
+                Some(MemberKind::Gzip) => self.gzip += 1,
+                Some(MemberKind::Class) => self.class += 1,
+                Some(MemberKind::Zstd) => self.zstd += 1,
+                // Never found by the walk: read only where an origin names
+                // them (spec 0548 N4).
+                Some(MemberKind::Brotli | MemberKind::Snappy) | None => {}
+            },
+            Visit::Skipped { reason, .. } => {
+                if !matches!(reason, SkipReason::Cut { .. }) {
+                    self.skipped += 1;
+                }
+            }
+        }
+    }
+
+    /// Whether any member was read.
+    pub fn any(&self) -> bool {
+        self.zip + self.gzip + self.class + self.zstd > 0
+    }
+}
+
+impl std::fmt::Display for Members {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.any() {
+            write!(
+                f,
+                "members read: zip {}, gzip {}, zstd {}, class {}",
+                self.zip, self.gzip, self.zstd, self.class
+            )?;
+        } else {
+            write!(f, "members read: none")?;
+        }
+        write!(f, "; skipped: {}", self.skipped)
+    }
+}
+
 /// [`crate::scan_explained_options`], looking into zip and gzip members
 /// (spec 0480).
 pub fn scan_inflating(

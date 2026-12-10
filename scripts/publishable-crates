@@ -19,8 +19,8 @@ crates=(
     prototools-findings
     protoscan
     prototext-lens
-    prototools-mcp
     seriation
     git-seriate
     git-seriate-fdp
+    prototools-mcp
 )
