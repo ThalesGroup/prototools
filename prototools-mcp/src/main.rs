@@ -577,7 +577,18 @@ const INSTRUCTIONS: &str = "Paths are relative to the server's first root. A cal
     scan, hints and the store tools run beside the others, under a longer \
     deadline.";
 
+/// The man page's extras (spec 0556 S6), which the manual's reference page
+/// is made from too.
+const MAN_EXTRAS: &str = include_str!("../man/prototools-mcp.md");
+
 fn main() -> ExitCode {
+    // Before the arguments are parsed, so that none is needed.
+    prototools_complete::manual::generate_and_exit_if_requested("PROTOTOOLS_MCP_GEN_MAN", || {
+        vec![(
+            "prototools-mcp".to_string(),
+            prototools_complete::manual::roff_page(Cli::command(), "prototools-mcp", MAN_EXTRAS),
+        )]
+    });
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let catalog = match &cli.catalog {
@@ -693,6 +704,23 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod inventory {
+
+    /// The reference page against its committed copy, and the extras'
+    /// examples against the parser (spec 0556 S7).
+    #[test]
+    fn reference() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../docs/manual/reference/prototools-mcp.md");
+        let page = prototools_complete::manual::markdown_page(
+            <super::Cli as clap::CommandFactory>::command(),
+            super::MAN_EXTRAS,
+        );
+        prototools_complete::manual::check(&page, &path);
+        prototools_complete::manual::check_examples(
+            <super::Cli as clap::CommandFactory>::command(),
+            super::MAN_EXTRAS,
+        );
+    }
     /// The command line against its committed inventory (spec 0552 S1).
     #[test]
     fn inventory() {

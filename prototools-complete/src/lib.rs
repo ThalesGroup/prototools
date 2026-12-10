@@ -22,6 +22,7 @@ pub mod catalog;
 pub mod db;
 pub mod deprecated;
 pub mod inventory;
+pub mod manual;
 pub mod range;
 pub mod stdout;
 

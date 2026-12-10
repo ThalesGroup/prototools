@@ -1270,6 +1270,29 @@ mod inventory {
         prototools_complete::inventory::check(instantiate, &dir.join("protoback-instantiate.md"));
     }
 
+    /// The reference pages against their committed copies, and the
+    /// extras' examples against the parsers (spec 0556 S7).
+    #[test]
+    fn reference() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/manual/reference");
+        let main = || <crate::cli::Cli as clap::CommandFactory>::command().name("protoback");
+        let instantiate = || crate::instantiate::command().name("protoback instantiate");
+        let extras = crate::man::main_extras();
+        prototools_complete::manual::check(
+            &prototools_complete::manual::markdown_page(main(), &extras),
+            &dir.join("protoback.md"),
+        );
+        prototools_complete::manual::check_examples(main(), &extras);
+        prototools_complete::manual::check(
+            &prototools_complete::manual::markdown_page(
+                instantiate(),
+                crate::man::INSTANTIATE_EXTRAS,
+            ),
+            &dir.join("protoback-instantiate.md"),
+        );
+        prototools_complete::manual::check_examples(instantiate(), crate::man::INSTANTIATE_EXTRAS);
+    }
+
     /// The help keeps spec 0553 C6.
     #[test]
     fn help_lint() {

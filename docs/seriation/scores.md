@@ -18,7 +18,8 @@ Phase 3's comparator answers become one directed graph over snapshots. An
 edge `(u → v, w)` means that `w` files independently judged snapshot `u`
 older than snapshot `v`. Both directions may be present between one pair,
 with independent weights: there is no cancellation, each judgment counts.
-Same versions contribute both directions.
+Same versions contribute no edge (spec 0557 F1): an edge each way would
+cost 1 in every order, and 0 would be out of reach.
 
 ```
 out[u] = [(v, w), …]    in[v] = [(u, w), …]

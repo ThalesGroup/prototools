@@ -94,6 +94,25 @@ pub fn set_error_status(status: u8) {
     ERROR_STATUS.store(status, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// A front end's commands that read no repository (spec 0557 F6).
+static NO_REPOSITORY: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+
+/// The front end's commands, by name, that read no repository: they run
+/// outside one, an empty one standing in, as `--tar-out` does. A front end
+/// sets them before `run`.
+pub fn set_no_repository(commands: &'static [&'static str]) {
+    let _ = NO_REPOSITORY.set(commands);
+}
+
+/// The top man page's extras (spec 0556 S6): what the parser doesn't hold.
+static MAN_EXTRAS: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The extras of the front end's top man page, `man/<name>.md`, which its
+/// reference page is made from too. A front end sets them before `run`.
+pub fn set_man_extras(extras: &'static str) {
+    let _ = MAN_EXTRAS.set(extras);
+}
+
 /// The binary's name, for C7's deprecation line.
 static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
@@ -557,12 +576,16 @@ pub fn run<E: Subcommand>(
         Err(e) => e.exit(),
     };
     // A command given `--tar-out` writes an archive: it needs no repository
-    // (spec 0466 S3), the generic `add` as a front end's own.
+    // (spec 0466 S3), the generic `add` as a front end's own; nor do the
+    // commands a front end names (spec 0557 F6).
     let tar_out = matches
         .subcommand()
         .and_then(|(_, m)| m.try_get_one::<PathBuf>("tar_out").ok().flatten())
         .is_some();
-    match dispatch(cli, tar_out, kit, extra) {
+    let named = matches
+        .subcommand_name()
+        .is_some_and(|c| NO_REPOSITORY.get().is_some_and(|l| l.contains(&c)));
+    match dispatch(cli, tar_out || named, kit, extra) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{name}: {e}");
@@ -757,15 +780,9 @@ fn env_prefix(name: &str) -> String {
 fn write_man(command: clap::Command, name: &str, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let page = name.replace(' ', "-");
-    let render = |cmd: clap::Command, file: &str, title: &str| -> std::io::Result<()> {
-        let man = clap_mangen::Man::new(cmd)
-            .title(title.to_uppercase())
-            .section("1")
-            .source(page.clone())
-            .manual("User Commands");
-        let mut buf = Vec::new();
-        man.render(&mut buf)?;
-        std::fs::write(dir.join(format!("{file}.1")), buf)
+    let render = |cmd: clap::Command, file: &str, extras: &str| -> std::io::Result<()> {
+        let roff = prototools_complete::manual::roff_page(cmd, file, extras);
+        std::fs::write(dir.join(format!("{file}.1")), roff)
     };
     for sub in command.get_subcommands() {
         if sub.get_name() == "help" {
@@ -776,24 +793,25 @@ fn write_man(command: clap::Command, name: &str, dir: &Path) -> std::io::Result<
             .clone()
             .name(leak(sub_page.clone()))
             .bin_name(format!("{name} {}", sub.get_name()));
-        render(sub, &sub_page, &sub_page)?;
+        render(sub, &sub_page, "")?;
     }
-    render(command, &page, &page)
+    render(command, &page, MAN_EXTRAS.get().copied().unwrap_or(""))
 }
 
 fn dispatch<E: Subcommand>(
     cli: Cli<E>,
-    tar_out: bool,
+    no_repository: bool,
     kit: impl FnOnce(&gix::Repository) -> Result<Kit, Error>,
     extra: impl FnOnce(E, &gix::Repository, &Kit) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let start = cli.directory.unwrap_or_else(|| PathBuf::from("."));
-    // With `--tar-out` and no repository, an empty one stands in, for the
-    // settings a front end reads (all defaults); in a repository, only its
-    // configuration is read (spec 0466 S3).
+    // With `--tar-out`, or a command that reads no repository, and none
+    // here, an empty one stands in, for the settings a front end reads (all
+    // defaults); in a repository, only its configuration is read (spec 0466
+    // S3).
     let (repo, _stand_in) = match gix::discover(&start) {
         Ok(repo) => (repo, None),
-        Err(_) if tar_out => {
+        Err(_) if no_repository => {
             let dir = tempfile::tempdir()?;
             let repo = gix::init_bare(dir.path()).map_err(Error::git)?;
             (repo, Some(dir))
@@ -809,7 +827,7 @@ fn dispatch<E: Subcommand>(
     let former_ok = matches!(
         cli.command,
         Command::Migrate { .. } | Command::Import { .. } | Command::Extra(_)
-    ) || tar_out;
+    ) || no_repository;
     if !former_ok {
         refuse_former_layout(&repo, kit)?;
     }

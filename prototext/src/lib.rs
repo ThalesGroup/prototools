@@ -228,7 +228,7 @@ pub enum Command {
         r#type: Option<String>,
 
         /// Decode without a schema: render raw field numbers and wire types.
-        /// Does not require --descriptor-set.  Mutually exclusive with --type.
+        /// Does not require --db.  Mutually exclusive with --type.
         #[arg(long, conflicts_with = "type")]
         raw: bool,
 

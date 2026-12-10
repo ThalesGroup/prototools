@@ -222,9 +222,12 @@ impl SortState {
                     if tu.abs_diff(tv) > window {
                         continue;
                     }
+                    // Equal versions say nothing of which came first: no
+                    // edge. Two opposite ones, as the sort this one was
+                    // ported from added, cost the edge score 1 in every
+                    // order and change no choice of the search (spec 0557
+                    // F1).
                     if u.version == v.version {
-                        edges.push((u.sid, v.sid));
-                        edges.push((v.sid, u.sid));
                         continue;
                     }
                     comparisons += 1;

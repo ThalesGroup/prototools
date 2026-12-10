@@ -473,11 +473,11 @@ fn xyz(ids: [&str; 3]) -> (Vec<Snapshot>, Texts) {
     (snapshots, texts)
 }
 
-/// Spec 0507 test 2, by hand. The pair x, z of equal versions is an edge
-/// each way, costing 1 in any order; A in B gives x → y and z → y.
-/// - x, y, z: z after y contradicts z → y, so the edge score is −2; A, B, A
+/// Spec 0507 test 2, by hand. The pair x, z of equal versions is no edge
+/// (spec 0557 F1); A in B gives x → y and z → y.
+/// - x, y, z: z after y contradicts z → y, so the edge score is −1; A, B, A
 ///   is one straddle.
-/// - x, z, y: −1, and no straddle.
+/// - x, z, y: 0, and no straddle.
 #[test]
 fn score_keeps_the_order_given() {
     let (s, mut texts) = xyz(["x", "y", "z"]);
@@ -487,7 +487,7 @@ fn score_keeps_the_order_given() {
         given,
         Scores {
             snapshots: 3,
-            edge_score: -2,
+            edge_score: -1,
             interleaving_score: -1,
             tau: 0,
             comparisons: 2,
@@ -498,7 +498,7 @@ fn score_keeps_the_order_given() {
     );
     let other = [s[0].clone(), s[2].clone(), s[1].clone()];
     let other = score(&other, &mut texts, &LinesChars, &settings).unwrap();
-    assert_eq!((other.edge_score, other.interleaving_score), (-1, 0));
+    assert_eq!((other.edge_score, other.interleaving_score), (0, 0));
 }
 
 /// Spec 0507 test 3: built y, z, x a day apart, within the window, the
@@ -510,7 +510,28 @@ fn score_runs_no_phase_1() {
         snapshot.build_time = day * 86_400;
     }
     let scored = score(&s, &mut texts, &LinesChars, &Settings::default()).unwrap();
-    assert_eq!((scored.edge_score, scored.interleaving_score), (-2, -1));
+    assert_eq!((scored.edge_score, scored.interleaving_score), (-1, -1));
+}
+
+/// Spec 0557 F1: instances of one version, within the window, add no edge
+/// and cost nothing, in any order: the edge score is 0, its optimum.
+#[test]
+fn equal_versions_add_no_edge() {
+    let (s, mut texts) = xyz(["x", "y", "z"]);
+    // x and z hold the same version; alone, they are all there is.
+    let pair = [s[0].clone(), s[2].clone()];
+    let settings = Settings::default();
+    for order in [[0, 1], [1, 0]] {
+        let given: Vec<_> = order.iter().map(|&i| pair[i].clone()).collect();
+        let scored = score(&given, &mut texts, &LinesChars, &settings).unwrap();
+        assert_eq!(scored.edge_score, 0, "{order:?}");
+        assert_eq!(scored.comparisons, 0, "{order:?}");
+    }
+    let mut state = state::SortState::load(&pair, settings.reveal_percent).unwrap();
+    state
+        .build_edges(&mut texts, &LinesChars, settings.window)
+        .unwrap();
+    assert_eq!(state.edge_count(), 0);
 }
 
 /// Spec 0507 test 5: other identities, in another byte order, the same

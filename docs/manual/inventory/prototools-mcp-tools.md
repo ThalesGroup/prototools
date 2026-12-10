@@ -29,7 +29,7 @@ Decode a protobuf blob as a type (guessed when not given), as a flat list of fie
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `blob` | `BlobArg` | yes |  |  |  |
+| `blob` | `BlobArg` | yes |  |  | The bytes: a file under the roots, a range or member of one, or the bytes themselves. |
 | `type` | string or null |  |  |  | The message type, fully qualified; guessed when absent. |
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
@@ -47,7 +47,7 @@ List the nodes of a decoded message that another type fits better (mismatch: an 
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `blob` | `BlobArg` | yes |  |  |  |
+| `blob` | `BlobArg` | yes |  |  | The bytes: a file under the roots, a range or member of one, or the bytes themselves. |
 | `type` | string or null |  |  |  | The message type, fully qualified; guessed when absent. |
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
@@ -68,7 +68,7 @@ Guess a protobuf blob's message type: candidates with their scores and counters,
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `blob` | `BlobArg` | yes |  |  |  |
+| `blob` | `BlobArg` | yes |  |  | The bytes: a file under the roots, a range or member of one, or the bytes themselves. |
 | `top` | integer or null |  | `5` | minimum 0 | How many candidates to list, best first. |
 | `candidates` | array of string or null |  |  |  | Rank only types whose full name matches one of these globs (`foo.bar.*`; `*` any run of characters, `?` one): a verdict is then one among them only. |
 | `candidate_files` | array of string or null |  |  |  | Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one. |
@@ -90,7 +90,7 @@ Say whether a protobuf blob is canonically encoded, as `prototext is-canonical`:
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `blob` | `BlobArg` | yes |  |  |  |
+| `blob` | `BlobArg` | yes |  |  | The bytes: a file under the roots, a range or member of one, or the bytes themselves. |
 | `type` | string or null |  |  |  | The message type, fully qualified; guessed when absent and the database has a scoring graph, else the blob is read without one. |
 | `db` | string or null |  |  |  | The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root). |
 
@@ -117,7 +117,7 @@ Score a protobuf blob against one type, as `prototext score`: the score and its 
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `blob` | `BlobArg` | yes |  |  |  |
+| `blob` | `BlobArg` | yes |  |  | The bytes: a file under the roots, a range or member of one, or the bytes themselves. |
 | `type` | string | yes |  |  | The message type to score the blob against, fully qualified. |
 | `expand_any` | boolean or null |  | `true` |  | Expand `google.protobuf.Any` payloads by their type URL. |
 | `packing_penalty` | boolean or null |  | `true` |  | Count records whose encoding contradicts their declared packing. |

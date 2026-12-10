@@ -191,7 +191,11 @@ pub fn extract_bytes(
             // which the user can see and act on.
             let end = r.end.min(lines.len());
             let start = r.start.min(end);
-            format!("{PROTOTEXT_HEADER}{}", dedent(&lines[start..end])).into_bytes()
+            // A text file ends with a newline, as prototext's own output
+            // does (spec 0557 F3); none after an empty extract.
+            let body = dedent(&lines[start..end]);
+            let end_of_line = if body.is_empty() { "" } else { "\n" };
+            format!("{PROTOTEXT_HEADER}{body}{end_of_line}").into_bytes()
         }
     }
 }
@@ -412,7 +416,7 @@ mod tests {
             rendered_as: NOT_RENDERED,
         };
         let written = extracted_text("header-test", &lines, &node);
-        assert_eq!(written, "#@ prototext: protoc\noptions {\n}");
+        assert_eq!(written, "#@ prototext: protoc\noptions {\n}\n");
     }
 
     #[test]
@@ -448,7 +452,7 @@ mod tests {
         let written = extracted_text("message-text-test", &lines, &node);
         assert_eq!(
             written,
-            "#@ prototext: protoc\njava_package: \"x\"  #@ string = 1"
+            "#@ prototext: protoc\njava_package: \"x\"  #@ string = 1\n"
         );
     }
 
@@ -484,6 +488,6 @@ mod tests {
             rendered_as: NOT_RENDERED,
         };
         let written = extracted_text("group-text-test", &lines, &node);
-        assert_eq!(written, "#@ prototext: protoc\nid: 7  #@ int32 = 1");
+        assert_eq!(written, "#@ prototext: protoc\nid: 7  #@ int32 = 1\n");
     }
 }

@@ -56,14 +56,13 @@ fn advise_errors_exit_two() {
     );
 }
 
-/// Spec 0553 C3: `hints -` reads its file from stdin. In a repository of
-/// its own: every command of git-seriate's front ends starts by finding
-/// one, and the Nix sandbox has none around the test.
+/// Spec 0553 C3: `hints -` reads its file from stdin; and, spec 0557 F6,
+/// outside any repository: the ceiling stops the search for one at the
+/// temporary directory.
 #[test]
 fn hints_reads_stdin() {
     use std::io::Write as _;
     let dir = tempfile::tempdir().unwrap();
-    gix::init(dir.path()).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_git-seriate-fdp"))
         .current_dir(dir.path())
         .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())

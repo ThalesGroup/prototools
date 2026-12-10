@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+syntax = "proto3";
+
+package shop;
+
+message Address {
+  string street = 1;
+  string city = 2;
+  string postal_code = 3;
+}

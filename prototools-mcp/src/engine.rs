@@ -679,16 +679,14 @@ impl Engine {
             Some(t) => (Some(named_message(db, t)?), None),
             None => {
                 let (guess, winner) = guess(db, &blob, 5, only.as_ref())?;
-                match winner {
-                    Some(w) => (Some(named_message(db, &w)?), Some(guess["verdict"].clone())),
-                    None => {
-                        let mut out = guess;
-                        out["database"] = db.describe();
-                        out["blob"] = blob.describe();
-                        out["swept"] = json!(0);
-                        return Ok(out);
-                    }
-                }
+                // A refused guess still sweeps, with no type at the root,
+                // as `protolens findings` does: its nodes are what another
+                // type may fit (spec 0557 F7). The verdict says why.
+                let root = match winner {
+                    Some(w) => Some(named_message(db, &w)?),
+                    None => None,
+                };
+                (root, Some(guess["verdict"].clone()))
             }
         };
         let type_name = root.as_ref().map(|m| m.full_name().to_string());

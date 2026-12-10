@@ -29,7 +29,7 @@ Help: `-h` 31 lines, `--help` 83 lines; spec numbers in `--help`: 0.
 | argument | spellings | hidden spellings | value | default | possible values | env | traits | help |
 |---|---|---|---|---|---|---|---|---|
 | `type` | `-t`, `--type` |  | `NAME` |  |  |  |  | Decode as this fully-qualified message type |
-| `raw` | `--raw` |  |  | `false` |  |  |  | Decode without a schema: render raw field numbers and wire types. Does not require --descriptor-set. Mutually exclusive with --type |
+| `raw` | `--raw` |  |  | `false` |  |  |  | Decode without a schema: render raw field numbers and wire types. Does not require --db. Mutually exclusive with --type |
 | `in_place` | `-i`, `--in-place` |  |  | `false` |  |  |  | Rewrite each input file in place (exclusive with --out-dir). Files are read fully before writing |
 | `assume_binary` | `--assume-binary` |  |  | `false` |  |  |  | Treat PATH arguments as raw binary protobuf; skip #@ prototext auto-detection on the input files |
 | `no_annotations` | `--no-annotations` |  |  | `false` |  |  |  | Suppress inline wire-type/field-number comments. Output will not round-trip losslessly without them |

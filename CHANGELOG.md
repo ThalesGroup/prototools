@@ -14,6 +14,24 @@ user of `main`:
 
 ### Changed
 
+- What the manual found (spec 0557):
+  - The sort adds no edge between two instances of the same version.
+    Its orders are unchanged (proven, and checked on 18 generated
+    corpora against the previous build); every edge score it reports,
+    in `settle --stats` and `score`, rises by the number of such pairs
+    within the window, so that 0 is the optimum. On a generated
+    150-snapshot corpus, 45,426 of its 67,629 edges were such pairs'.
+  - `settle` and `forget` count as `kept` every commit left as it was,
+    those below the rewrite included: forgetting the second of three
+    snapshots says "kept 1", not "kept 0". `store_settle`'s `kept` too.
+  - `protolens export` and `:extract`, in text, end with a newline.
+  - `git seriate-fdp hints` runs outside a repository.
+  - The server's `findings` sweeps when its guess is refused, with no
+    type at the root, as `protolens findings` does; the result keeps the
+    verdict.
+  - `retention`'s summary cites no spec; `prototext decode --raw`'s help
+    names `--db`.
+
 - `git seriate settle`, `forget` and `compact` with `--dry-run` sign
   nothing (spec 0555 D5). Their commits stay in memory and no output
   shows their ids; on a store set to sign with an encrypted key, a dry
@@ -192,6 +210,24 @@ user of `main`:
 
 ### Added
 
+- The manual (spec 0556), in `docs/manual/`: an index, the concepts,
+  a guide of three tutorials (from a program to a decoded message; the
+  history of a schema from many builds; the server), a chapter for
+  agents, and a reference page per tool, with pages on exit codes and
+  environment variables.
+  - Every command the guide shows runs in `ci` (`manual-examples`),
+    its output compared; and every command and server tool is run by an
+    example, or named with a reason.
+  - Each tool's reference page and its man page are made from one
+    source: its parser, and its extras, `<crate>/man/<page>.md`, whose
+    examples the tool's test parses. A test fails when a page is stale.
+  - The man pages are read back by `mandoc -T lint` in `ci`. Their title
+    line gives no date, so that a build gives the same bytes, and
+    `prototools VERSION` as the source.
+  - prototools-mcp gets a man page (`PROTOTOOLS_MCP_GEN_MAN`), installed
+    with its package.
+  - The server's schema describes `blob` and an address's `vaddr` and
+    `len`, which had no description.
 - The server's read-only parity (spec 0555):
   - four tools, always listed: `scan` (protoscan: each descriptor's
     name and its place, `FILE@ORIGIN`, which every tool takes back;

@@ -16,3 +16,15 @@ fn inventory() {
 fn help_lint() {
     prototools_complete::inventory::assert_lint_clean(prototext::command());
 }
+
+/// The reference page against its committed copy, and the extras'
+/// examples against the parser (spec 0556 S7).
+#[test]
+fn reference() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs/manual/reference/prototext.md");
+    let extras = include_str!("../man/prototext.md");
+    let page = prototools_complete::manual::markdown_page(prototext::command(), extras);
+    prototools_complete::manual::check(&page, &path);
+    prototools_complete::manual::check_examples(prototext::command(), extras);
+}

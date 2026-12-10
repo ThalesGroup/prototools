@@ -900,7 +900,7 @@ pub fn summary(report: &Report, skipped: usize) -> String {
         .filter(|s| s.contains("keeps") && s.contains("strips"))
         .count();
     format!(
-        "retention: {} snapshots: {} keep, {} strip, {} unknown (spec 0531)\n\
+        "retention: {} snapshots: {} keep, {} strip, {} unknown\n\
          strips: {} on twins ({} on one only), {} on traces alone\n\
          keeps with a lacking twin: {}\n\
          lineages holding both keeps and strips: {}\n\

@@ -740,6 +740,8 @@ let
     mkdir -p $out/bin
     cp ${workspaceBuild}/bin/prototools-mcp $out/bin/
   '' + whenRunnable ''
+    # Its man page, from the binary itself (spec 0556 S6).
+    PROTOTOOLS_MCP_GEN_MAN=$out/share/man/man1 $out/bin/prototools-mcp
     $out/bin/prototools-mcp --version | grep -qF ${workspaceVersion}
   '');
 

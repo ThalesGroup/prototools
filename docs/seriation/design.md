@@ -152,7 +152,10 @@ barriers without the placing: one setting, `order_hints`.
 For each file, for each pair of its instances whose build times are
 within the window (30 days by default), in load-index order:
 
-- same version: an edge in both directions, without asking the comparator;
+- same version: no edge, and no question to the comparator. Equal
+  versions say nothing of which came first; the edge in each direction
+  the original tool added cost 1 in every order and changed no choice
+  (spec 0557 F1);
 - otherwise the comparator: if one version is inside the other, an edge
   from the older snapshot to the newer; if it abstains, no edge.
 

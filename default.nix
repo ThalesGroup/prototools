@@ -175,6 +175,17 @@ let
         # The command lines' and the server's committed inventories, which
         # each tool's inventory test compares its parser with (spec 0552 S1).
         (pkgs.lib.fileset.fileFilter (f: f.hasExt "md") ./docs/manual/inventory)
+        # Each tool's man page extras, which its binary embeds, and the
+        # manual's reference pages, which each tool's test compares the
+        # parser and the extras with (spec 0556 S5-S7).
+        ./prototext/man
+        ./protoscan/man
+        ./protolens/man
+        ./protoback/man
+        ./git-seriate/man
+        ./git-seriate-fdp/man
+        ./prototools-mcp/man
+        (pkgs.lib.fileset.fileFilter (f: f.hasExt "md") ./docs/manual/reference)
         (fixtureFilter ./prototext/fixtures)
         # The fixtures protoback's tests compile with protoc (spec 0488 S4),
         # which customDb compiles too.
@@ -1351,6 +1362,42 @@ let
     touch $out
   '';
 
+  # Spec 0556 S9, S10: the manual's examples, run with the built tools and
+  # their output compared; every command run by one, or named with its
+  # reason in the fixtures' not-run.tsv. The fixtures are text, built into
+  # their binaries by protoc and the shell (D5).
+  manualExamples = pkgs.runCommand "manual-examples" {
+    nativeBuildInputs = [
+      pkgs.python3 pkgs.git protoc pkgs.mandoc
+      rust.prototext rust.protoscan rust.protoback rust.protolens
+      rust.gitSeriate rust.gitSeriateFdp rust.prototoolsMcp
+    ];
+    manual = trackedSource {
+      root    = ./docs/manual;
+      fileset = ./docs/manual;
+    };
+  } ''
+    cp -r $manual manual
+    chmod -R u+w manual
+    python3 -I ${./scripts/manual-examples.py} manual
+    # Test plan 2: every man page read back with no warning but two, both
+    # known: the date, left empty so that a build is reproducible; and
+    # clap_mangen's breaks around an option's possible values.
+    mkdir man
+    PROTOTEXT_GEN_MAN=man prototext
+    PROTOSCAN_GEN_MAN=man protoscan
+    PROTOBACK_GEN_MAN=man protoback
+    PROTOLENS_GEN_MAN=man protolens
+    GIT_SERIATE_GEN_MAN=man git-seriate
+    GIT_SERIATE_FDP_GEN_MAN=man git-seriate-fdp
+    PROTOTOOLS_MCP_GEN_MAN=man prototools-mcp
+    mandoc -T lint -W warning man/*.1 2>&1 \
+      | grep -vE 'missing date, using "": TH|skipping paragraph macro: br (before|after) sp' \
+      > lint || true
+    if [ -s lint ]; then cat lint >&2; exit 1; fi
+    touch $out
+  '';
+
   # Spec 0374 S2: the regular bundle carries no build inputs. (wl-clipboard
   # and perl are allowed here: they are the desktop clipboard feature.)
   prototoolsClosureCheck = mkClosureCheck {
@@ -1422,7 +1469,7 @@ let
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
     wktVariantCheck upbReleaseCheck descriptorCopiesCheck
     wktDb wktPrebuiltCheck prototextFixturesCheck fdpScanCorpusCheck
-    prototoolsClosureCheck lockGuardCases
+    prototoolsClosureCheck lockGuardCases manualExamples
     completionTests ciWorkflowCheck
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.
@@ -1487,7 +1534,7 @@ let
     python.pythonLint python.pythonRuff
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
     wktDb wktPrebuiltCheck prototextFixturesCheck fdpScanCorpusCheck
-    prototoolsClosureCheck lockGuardCases
+    prototoolsClosureCheck lockGuardCases manualExamples
     completionTests ciWorkflowCheck
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.
@@ -1760,6 +1807,7 @@ builtins.mapAttrs
   ci-workflow-check    = ciWorkflowCheck;
   nixpkgs-staging-unstable = nixpkgsStagingUnstable;
   prototext-fixtures-check = prototextFixturesCheck;
+  manual-examples      = manualExamples;
   protoscan            = rust.protoscan;
   prototools-mcp       = rust.prototoolsMcp;
   protoback            = rust.protoback;

@@ -25,6 +25,8 @@ pub struct BlobArg {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct GuessType {
+    /// The bytes: a file under the roots, a range or member of one, or the
+    /// bytes themselves.
     pub blob: BlobArg,
     /// How many candidates to list, best first.
     #[schemars(extend("default" = 5))]
@@ -47,6 +49,8 @@ pub struct GuessType {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct Decode {
+    /// The bytes: a file under the roots, a range or member of one, or the
+    /// bytes themselves.
     pub blob: BlobArg,
     /// The message type, fully qualified; guessed when absent.
     pub r#type: Option<String>,
@@ -123,12 +127,16 @@ pub struct AddressRange {
 /// One address of `ranges`.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct Address {
+    /// The virtual address: a number, or a string in decimal or 0x hex.
     pub vaddr: Number,
+    /// How many bytes: a number, or a string in decimal or 0x hex.
     pub len: Number,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct Findings {
+    /// The bytes: a file under the roots, a range or member of one, or the
+    /// bytes themselves.
     pub blob: BlobArg,
     /// The message type, fully qualified; guessed when absent.
     pub r#type: Option<String>,
@@ -172,6 +180,8 @@ pub struct Findings {
 /// Spec 0555 S2.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct ScoreType {
+    /// The bytes: a file under the roots, a range or member of one, or the
+    /// bytes themselves.
     pub blob: BlobArg,
     /// The message type to score the blob against, fully qualified.
     pub r#type: String,
@@ -192,6 +202,8 @@ pub struct ScoreType {
 /// Spec 0555 S3.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct IsCanonical {
+    /// The bytes: a file under the roots, a range or member of one, or the
+    /// bytes themselves.
     pub blob: BlobArg,
     /// The message type, fully qualified; guessed when absent and the
     /// database has a scoring graph, else the blob is read without one.

@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+syntax = "proto3";
+
+package shop;
+
+import "shop/address.proto";
+
+message Order {
+  uint64 id = 1;
+  string customer = 2;
+  Address ship_to = 3;
+  repeated Item items = 4;
+  Status status = 5;
+}
+
+message Item {
+  string sku = 1;
+  uint32 quantity = 2;
+}
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_PAID = 1;
+  STATUS_SHIPPED = 2;
+}

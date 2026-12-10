@@ -1574,6 +1574,23 @@ mod tests {
 
 #[cfg(test)]
 mod inventory {
+
+    /// The reference page against its committed copy, and the extras'
+    /// examples against the parser (spec 0556 S7).
+    #[test]
+    fn reference() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../docs/manual/reference/protolens.md");
+        let page = prototools_complete::manual::markdown_page(
+            <super::Cli as clap::CommandFactory>::command(),
+            crate::man::EXTRAS,
+        );
+        prototools_complete::manual::check(&page, &path);
+        prototools_complete::manual::check_examples(
+            <super::Cli as clap::CommandFactory>::command(),
+            crate::man::EXTRAS,
+        );
+    }
     /// The command line against its committed inventory (spec 0552 S1).
     #[test]
     fn inventory() {

@@ -390,6 +390,8 @@ fn keeps_as_skips_the_stated_and_the_summary_counts_a_mixing_lineage() {
         summary.contains("lineages holding both keeps and strips: 1"),
         "{summary}"
     );
+    // Spec 0557 F5: what a tool prints cites no spec (0553 C6).
+    assert!(!summary.contains("spec"), "{summary}");
     for identity in ["alpha-kept", "beta-kept", "gamma-stripped"] {
         assert!(
             !summary.contains(identity),

@@ -1,0 +1,95 @@
+<!--
+SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+
+SPDX-License-Identifier: MIT
+-->
+
+# For agents
+
+This chapter is for a model that uses the tools, through the server
+(prototools-mcp) or through a shell. It says which tool answers which
+question, what an answer looks like when it is whole, partial or
+refused, and how one answer leads to the next call. It assumes the
+[concepts](concepts.md).
+
+## Which tool for which question
+
+| question | server tool | command line |
+|---|---|---|
+| What does the server see: roots, databases, deadlines? | `about` | |
+| Which databases are there; use one for the session | `about`, `use_db` | `-d NAME` with `PROTOTOOLS_CATALOG` |
+| Which schemas does this file carry, and where? | `scan` | `protoscan --origin` |
+| What type is this message? | `guess_type` | `prototext list-schemas` |
+| What does it say? | `decode` | `prototext decode` |
+| How well does one type fit it? | `score_type` | `prototext score` |
+| Is it encoded as protobuf's libraries would? | `is_canonical` | `prototext is-canonical` |
+| What does a type declare? | `show_type` | the database's `proto/` files |
+| Which parts would another type fit better? | `findings` | `protolens findings` |
+| Where in the file is this virtual address? | `address_range` | |
+| Where do a program's descriptors come from? | `hints` | `git seriate-fdp hints` |
+| What does a store hold, in what order? | `store_list`, `store_lineage_list`, `store_score`, `store_roots` | `git seriate-fdp list`, `lineage list`, `score`, `roots` |
+| What would a command do to a store? | `store_settle`, `store_forget`, `store_prune`, ... | the same command with `--dry-run` |
+
+The server never writes. A store tool that previews a command shows
+what it would do; running it is the operator's decision.
+
+## Three outcomes
+
+A call, or a command, ends in one of three ways.
+
+- **An answer.** The result holds what was asked. A server result also
+  names the `database` that answered: check it is the one you meant.
+- **A partial answer**, which says what is missing. Read it before
+  concluding anything:
+  - `verdict` `none` (no type fits well enough) or `ambiguous` (several
+    fit as well), and `tied`: the guess was refused. `decode` then
+    decodes nothing; `findings` sweeps with no type at the root, every
+    node then a candidate for another type. Give `type` to decode as a
+    type anyway, or `candidates` to choose among fewer types;
+  - `truncated` with a `cursor`: call again with the same arguments and
+    the `cursor`, for the rest;
+  - `omitted`, `KEY_omitted`, `cut`: a list cut to fit the result's size,
+    or a message nested deeper than `max_depth`;
+  - on the command line, `prototext decode` prints nothing and exits 0
+    when it refuses a guess; its report is on standard error. Pass
+    `--strict` to make that exit 3.
+- **An error** (the server: `isError`; the command line: exit 1 or 2).
+  The message names the value given and what it was resolved against:
+  a path and the root, a database and the catalog's entries. Fix the
+  argument; don't retry it unchanged.
+
+A call past its deadline fails, but the server finishes its work before
+the next call: a retry of the same call waits for it. `scan`, `hints`
+and the store tools run beside the others, under a longer deadline.
+
+## One answer leads to the next call
+
+Places chain the tools together (see [concepts](concepts.md#places)):
+
+1. `scan` a program: each descriptor's `place`, `FILE@ORIGIN`.
+2. `decode` a place as `google.protobuf.FileDescriptorProto` to read the
+   schema it holds; or build a database from the program with protoback,
+   which the operator names to the server.
+3. `guess_type` a message's bytes; if the verdict is clear, `decode` it.
+4. `decode` gives each `bytes` field's payload as a place: `guess_type`
+   or `decode` it in turn, when it holds a message.
+5. `findings` lists the nodes another type fits better, each with its
+   `path` for `decode`'s `field` and its `range`, a place.
+6. `show_type` describes a type a result names.
+
+A path in a call is relative to the server's first root, and must lie
+under a root: give the places a result gave, as they are.
+
+## What a script may rely on
+
+- Exit codes follow one convention in every command line, and the
+  predicates (`is-canonical`, `advise`) answer 0 or 1, and 2 for an
+  error: [exit codes](reference/exit-codes.md).
+- Standard output holds the answer; standard error holds progress,
+  warnings and errors. A closed standard output is not an error.
+- protoscan keeps two line forms on standard error until 1.0: `skipped
+  PLACE: REASON`, and `protoscan: members read: ...`.
+- An old spelling of an option keeps working until 1.0, and prints
+  `TOOL: deprecated: OLD: use NEW` on standard error.
+- The server's results are JSON objects. Read the fields you need, and
+  ignore the others: fields may be added.

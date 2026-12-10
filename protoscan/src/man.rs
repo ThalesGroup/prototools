@@ -2,73 +2,19 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Man page generation from the live clap definition (spec 0407 S4).
-//!
-//! Driven by an environment variable, as protolens's is, rather than a
-//! separate `protoscan-gen-man` binary that users would never run.
-//!
-//! Usage:
-//!   PROTOSCAN_GEN_MAN=man/man1 protoscan
+//! The man page (spec 0556 S6): the parser, then the page's extras,
+//! `man/protoscan.md`, which the manual's reference page is made from too.
 
-use std::path::PathBuf;
+/// What the parser doesn't hold: exit status, environment, examples.
+pub const EXTRAS: &str = include_str!("../man/protoscan.md");
 
-/// Write `<$PROTOSCAN_GEN_MAN>/protoscan.1` and exit, or return if the
-/// variable is unset.
-///
-/// Called before `Cli::parse()`, so FILE does not have to be supplied to
-/// generate the page.
+/// When `PROTOSCAN_GEN_MAN` names a directory, writes `protoscan.1` there and
+/// exits. Called before the arguments are parsed.
 pub fn generate_and_exit_if_requested(cmd: clap::Command) {
-    let Some(dir) = std::env::var_os("PROTOSCAN_GEN_MAN") else {
-        return;
-    };
-    let out_dir = PathBuf::from(dir);
-    std::fs::create_dir_all(&out_dir).expect("cannot create output directory");
-
-    let man = clap_mangen::Man::new(cmd)
-        .title("PROTOSCAN")
-        .section("1")
-        .source("protoscan")
-        .manual("User Commands");
-
-    let mut buf = Vec::new();
-    man.render(&mut buf).expect("man page rendering failed");
-    buf.extend_from_slice(EXTRA_SECTIONS.as_bytes());
-
-    let dest = out_dir.join("protoscan.1");
-    std::fs::write(&dest, &buf).unwrap_or_else(|e| panic!("cannot write {}: {e}", dest.display()));
-
-    eprintln!("wrote {}", dest.display());
-    std::process::exit(0);
+    prototools_complete::manual::generate_and_exit_if_requested("PROTOSCAN_GEN_MAN", || {
+        vec![(
+            "protoscan".to_string(),
+            prototools_complete::manual::roff_page(cmd, "protoscan", EXTRAS),
+        )]
+    });
 }
-
-/// Sections clap cannot derive.
-const EXTRA_SECTIONS: &str = r#"
-.SH ENVIRONMENT
-.TP
-\fBPROTOSCAN_COMPLETE\fR
-When set to \fBbash\fR, \fBzsh\fR, or \fBfish\fR, print a shell completion
-script to stdout and exit.
-.TP
-\fBPROTOSCAN_GEN_MAN\fR
-When set to a directory, write this man page there as \fBprotoscan.1\fR
-and exit.
-.SH EXAMPLES
-.SS List the descriptors a program embeds
-.PP
-.nf
-protoscan ./some_binary
-.fi
-.SS Extract them, then decode one with prototext
-.PP
-.nf
-protoscan --out-dir extracted/ --origins-out extracted.tsv ./some_binary
-prototext decode -t google.protobuf.FileDescriptorProto extracted/foo/v1/foo.pb
-.fi
-.SS Enable bash completion
-.PP
-.nf
-source <(PROTOSCAN_COMPLETE=bash protoscan)
-.fi
-.SH SEE ALSO
-\fBprototext\fR(1), \fBprotolens\fR(1), \fBprotoback\fR(1)
-"#;

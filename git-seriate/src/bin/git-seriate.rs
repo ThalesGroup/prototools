@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use git_seriate::cli::{self, Kit, NoExtra};
 
 fn main() -> ExitCode {
+    cli::set_man_extras(include_str!("../../man/git-seriate.md"));
     cli::run::<NoExtra>(
         "git seriate",
         |_| Ok(Kit::generic()),

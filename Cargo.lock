@@ -1503,7 +1503,6 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
- "clap_mangen",
  "flate2",
  "gix",
  "prototools-complete",
@@ -3562,7 +3561,6 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
- "clap_mangen",
  "fdp-scan",
  "foldhash 0.2.0",
  "indicatif",
@@ -3589,7 +3587,6 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
- "clap_mangen",
  "fdp-scan",
  "flate2",
  "prototext",
@@ -3604,7 +3601,6 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
- "clap_mangen",
  "globset",
  "memmap2",
  "prototext-core",
@@ -3658,7 +3654,6 @@ dependencies = [
  "base64",
  "clap",
  "clap_complete",
- "clap_mangen",
  "crossterm",
  "libc",
  "memchr",
@@ -3747,6 +3742,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "clap_mangen",
  "prototools-members",
  "serde",
  "shlex",

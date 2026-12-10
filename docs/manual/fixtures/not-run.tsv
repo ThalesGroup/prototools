@@ -1,0 +1,10 @@
+# What the manual's examples don't run (spec 0556 S10): a command, a tab,
+# why. `NAME *` names every command under NAME.
+git seriate *	the generic front end: the same commands as git seriate-fdp's, which chapter 2 runs, on files stored as they are
+git seriate-fdp drop	the former name of prune, which chapter 2 runs
+git seriate-fdp accept	needs a snapshot a meeting refused; the fixtures have none (chapter 3 shows the refusal through the server)
+git seriate-fdp import	merges another store into this one; one store is enough for the guide
+git seriate-fdp add	stores files as they are, for inputs other than programs; extract is the way for programs
+protolens	the interactive interface: no output to compare
+protolens script	drives the interactive interface from a script file, which the guide doesn't teach
+server address_range	maps an ELF file's virtual addresses; the fixture program is no real ELF file

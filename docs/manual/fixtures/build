@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The manual's binary fixtures, built from its text ones (spec 0556 D5)
+# with protoc and the shell, never with a tool the manual teaches. Run in
+# a copy of this directory; writes:
+#   app-v1, app-v2, app-v3   three builds of a program, each holding its
+#                            schema's descriptors, as a compiled program does
+#   order.binpb              an Order, encoded by protoc from order.txtpb
+set -euo pipefail
+cd "$(dirname "$0")"
+for v in 1 2 3; do
+  protoc -I "proto/v$v" --descriptor_set_out="set-v$v.pb" \
+    shop/address.proto shop/order.proto
+  # A stand-in for a program: some code, the descriptors, some more code.
+  { printf '\177ELF fixture program v%s\0' "$v"; head -c 64 /dev/zero
+    cat "set-v$v.pb"; head -c 64 /dev/zero; } > "app-v$v"
+  rm "set-v$v.pb"
+done
+protoc -I proto/v3 --encode=shop.Order shop/order.proto \
+  < order.txtpb > order.binpb

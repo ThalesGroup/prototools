@@ -1,0 +1,16 @@
+id: 1042
+customer: "Ada"
+ship_to {
+  street: "12 Rue des Lilas"
+  city: "Lyon"
+  postal_code: "69003"
+}
+items {
+  sku: "BK-101"
+  quantity: 2
+}
+items {
+  sku: "PN-7"
+  quantity: 1
+}
+status: STATUS_PAID

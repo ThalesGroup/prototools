@@ -665,10 +665,13 @@ fn findings_budgets() {
         "one node at a time gives every finding once"
     );
 
-    // No type, and a root no type wins: nothing swept.
+    // No type, and a root no type wins: swept all the same, no type at the
+    // root, as protolens does, the verdict saying why (spec 0557 F7).
     let untyped = c.ok("findings", json!({"blob": {"hex": hex(&name_only(b"M"))}}));
     assert_eq!(untyped["verdict"], "ambiguous", "{untyped}");
-    assert_eq!(untyped["swept"], 0);
+    assert_eq!(untyped["type"], Value::Null, "{untyped}");
+    assert_eq!(untyped["swept"], 1, "{untyped}");
+    assert_eq!(untyped["findings"][0]["path"], "1", "{untyped}");
 }
 
 /// Spec 0547 test plan 1 and 2: paths in calls are relative to the
@@ -1072,6 +1075,91 @@ fn tools_inventory() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../docs/manual/inventory/prototools-mcp-tools.md");
     check_text(&out, &path);
+}
+
+/// The server's tools for a reader (spec 0556 S8), from `tools/list`: each
+/// tool's description and its parameters, in prose; the hand-written part
+/// is the server's own reference page.
+#[test]
+fn tools_reference() {
+    use prototools_complete::inventory::one_line;
+    use std::fmt::Write as _;
+
+    let dir = Dir::new("tools-reference");
+    let mut c = Client::start(&dir, &["--stores"]);
+    let list = c.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().expect("tools").clone();
+    let mut out = String::from(
+        "# The server's tools\n\n\
+         Generated from `tools/list` by the server's reference test (spec 0556 \
+         S8); do not edit. `PROTOTOOLS_INVENTORY_UPDATE=1` rewrites it. How the \
+         server is started, its roots and its catalog: \
+         [`prototools-mcp`](prototools-mcp.md). Which tool to call for what: \
+         [the agents' chapter](../agents.md).\n\n\
+         The store tools are listed only when the server is started with \
+         `--stores`.\n\n",
+    );
+    for t in &tools {
+        let name = t["name"].as_str().expect("name");
+        let _ = writeln!(out, "## `{name}`\n");
+        let _ = writeln!(
+            out,
+            "{}\n",
+            one_line(t["description"].as_str().unwrap_or(""))
+        );
+        let schema = &t["inputSchema"];
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .map(|r| r.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let Some(props) = schema["properties"].as_object() else {
+            continue;
+        };
+        if props.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "Parameters:\n");
+        for (p, s) in props {
+            let mut notes = vec![schema_type(s)];
+            if required.contains(&p.as_str()) {
+                notes.push("required".to_string());
+            }
+            if let Some(d) = s.get("default") {
+                notes.push(format!("default `{d}`"));
+            }
+            let help = one_line(s["description"].as_str().unwrap_or(""));
+            let _ = writeln!(out, "- `{p}` ({}): {help}", notes.join(", "));
+        }
+        if let Some(defs) = schema["$defs"].as_object() {
+            for (d, s) in defs {
+                let fields = s["properties"]
+                    .as_object()
+                    .map(|p| {
+                        p.iter()
+                            .map(|(k, v)| {
+                                let help = one_line(v["description"].as_str().unwrap_or(""));
+                                format!("  - `{k}` ({}): {help}", schema_type(v))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let help = one_line(s["description"].as_str().unwrap_or(""));
+                if fields.is_empty() {
+                    let _ = writeln!(out, "- `{d}`: {help}");
+                } else {
+                    let _ = writeln!(out, "- `{d}`: {help}\n{fields}");
+                }
+            }
+        }
+        let _ = writeln!(out);
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs/manual/reference/prototools-mcp-tools.md");
+    prototools_complete::manual::check(&out, &path);
 }
 
 /// A parameter's JSON type, in one word or a few: `string`, `integer or

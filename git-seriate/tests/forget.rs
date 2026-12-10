@@ -410,3 +410,28 @@ fn prune_is_what_drop_was_and_drop_says_so() {
         ["Snapshot s1", "Snapshot s2", "Snapshot s3"]
     );
 }
+
+/// Spec 0557 F2: forgetting the second of three keeps the first, below the
+/// rewrite, and says so: `kept` counts what is left as it was.
+#[test]
+fn what_lies_below_the_rewrite_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = three(tmp.path());
+    let (ok, out, err) = git_seriate(
+        &repo,
+        &[
+            "forget",
+            "--dry-run",
+            "--into",
+            "main",
+            "--reason",
+            "test",
+            "s2",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("would rewrite main/default: kept 1, rewrote 1 snapshot(s)"),
+        "{out}"
+    );
+}

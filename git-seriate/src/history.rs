@@ -266,7 +266,9 @@ pub struct Report {
     /// Under `--verify-canon`: each item a history commit's marker claims
     /// canonical, and isn't (spec 0464 S4).
     pub false_markers: Vec<String>,
-    /// Commits kept as they were, above the re-sorted part's base.
+    /// Commits kept as they were: the unchanged ones above the re-sorted
+    /// part's base, and the base and every commit below it, which the walk
+    /// doesn't reach (spec 0557 F2).
     pub kept: usize,
     /// The snapshots written, oldest first.
     pub written: Vec<String>,
@@ -635,7 +637,7 @@ fn settle_with(
         &walk.below_identities,
         &mut report,
     );
-    report.kept = plan.kept;
+    report.kept = plan.kept + chain_len(repo, walk.base)?;
 
     // 6. The commits.
     let committer = committer(repo, options.dry_run)?;
@@ -2490,6 +2492,18 @@ pub fn commit_tree(repo: &gix::Repository, id: ObjectId) -> Result<ObjectId, Err
     let commit = repo.find_commit(id).map_err(Error::git)?;
     let tree = commit.decode().map_err(Error::git)?.tree();
     Ok(tree)
+}
+
+/// How many commits `from` and its first parents are: what a rewrite
+/// built on `from` keeps below it.
+fn chain_len(repo: &gix::Repository, from: Option<ObjectId>) -> Result<usize, Error> {
+    let mut n = 0;
+    let mut current = from;
+    while let Some(id) = current {
+        n += 1;
+        current = first_parent(repo, id)?;
+    }
+    Ok(n)
 }
 
 pub(crate) fn first_parent(

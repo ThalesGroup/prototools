@@ -62,8 +62,9 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-const XYZ: &str = "snapshots=3 edge_score=-2 interleaving_score=-1 tau=0 comparisons=2 signals=2\n";
-const XZY: &str = "snapshots=3 edge_score=-1 interleaving_score=0 tau=0 comparisons=2 signals=2\n";
+// x and z hold the same version: no edge between them (spec 0557 F1).
+const XYZ: &str = "snapshots=3 edge_score=-1 interleaving_score=-1 tau=0 comparisons=2 signals=2\n";
+const XZY: &str = "snapshots=3 edge_score=0 interleaving_score=0 tau=0 comparisons=2 signals=2\n";
 
 /// The toy, its snapshots named by `ids` (A, B, A), added, not settled.
 fn toy(root: &Path, ids: [&str; 3]) -> PathBuf {
