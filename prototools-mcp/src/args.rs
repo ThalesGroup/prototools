@@ -294,14 +294,17 @@ pub fn candidate_patterns(
 // less those that write a file and settle's research options (N6); a
 // dry run has no `dry_run`: every call is one (S7).
 
-/// A seriation store: a repository under the server's roots, as `git
-/// seriate-fdp` writes it; a relative path is relative to the server's
-/// first root.
-pub type StorePath = String;
+/// A store tool's `store`: the description the model reads for it. A
+/// `///` comment on a type alias doesn't reach the schema (schemars sees
+/// only `String`), so each field names this constant instead.
+const STORE: &str = "A seriation store: a repository under the server's \
+    roots, as `git seriate-fdp` writes it; a relative path is relative to \
+    the server's first root.";
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreList {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The record-only snapshots instead: those whose items were dropped.
     #[schemars(extend("default" = false))]
     pub record_only: Option<bool>,
@@ -309,14 +312,16 @@ pub struct StoreList {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreLineageList {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// Only this lineage's statements.
     pub lineage: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreScore {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The history; the current branch's when absent.
     pub into: Option<String>,
     /// Only this lineage of the history.
@@ -332,12 +337,14 @@ pub struct StoreScore {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreRetention {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreAdvise {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The history, or one of its lineages as HISTORY/LINEAGE; the current
     /// branch's when absent.
     pub into: Option<String>,
@@ -354,7 +361,8 @@ pub struct StoreAdvise {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreRoots {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The history; the current branch's when absent.
     pub into: Option<String>,
     /// The lineages to combine, in order; `default` alone when absent.
@@ -363,7 +371,8 @@ pub struct StoreRoots {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreSettle {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The history branch; the current one when absent.
     pub into: Option<String>,
     /// The cutoff, a date (YYYY-MM-DD), or `none` for no cutoff; chosen
@@ -391,7 +400,8 @@ pub struct StoreSettle {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreForget {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The snapshots to forget, by identity or glob.
     pub identities: Vec<String>,
     /// Why, as the record would keep it.
@@ -402,7 +412,8 @@ pub struct StoreForget {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StorePrune {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The snapshots whose identity matches this glob; or give `all`.
     pub glob: Option<String>,
     /// Every snapshot.
@@ -415,7 +426,8 @@ pub struct StorePrune {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreAccept {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The undecided snapshots to accept, by identity or glob.
     pub identities: Vec<String>,
     /// Why, as the record would keep it.
@@ -424,7 +436,8 @@ pub struct StoreAccept {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreCompact {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The cutoff date (YYYY-MM-DD): commits older are compacted.
     pub cutoff: String,
     /// The history; the current branch's when absent.
@@ -436,7 +449,8 @@ pub struct StoreCompact {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreLineageSet {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The lineage to state the snapshots in.
     pub lineage: String,
     /// The snapshots' identities.
@@ -445,14 +459,16 @@ pub struct StoreLineageSet {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreLineageUnset {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// The snapshots' identities.
     pub identities: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreMigrate {
-    pub store: StorePath,
+    #[schemars(description = STORE)]
+    pub store: String,
     /// A history of the former layout to migrate too.
     pub history: Option<String>,
     /// With `history`, the new history's name.

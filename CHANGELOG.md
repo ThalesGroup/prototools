@@ -193,6 +193,11 @@ user of `main`:
   with its own lock resolving these crates must allow those features.
   No package already in the lock changes version (`futures` stays at
   0.3.32).
+- Build: `prototools-mcp` depends on `git-seriate`, `git-seriate-fdp`,
+  `gix` and `prototext-upb` (spec 0555), so it is published last, after
+  the seriation crates (`scripts/publishable-crates`), and a build of the
+  server compiles git-seriate and gix. No package enters the lock;
+  `workspace-hack`, refreshed, no longer pins `percent-encoding`.
 
 - git-seriate-fdp `advise` (spec 0541): `fixups.yaml` never moves a file
   into one it prunes. Groups are decided newest first, backward moves
@@ -226,8 +231,9 @@ user of `main`:
     `prototools VERSION` as the source.
   - prototools-mcp gets a man page (`PROTOTOOLS_MCP_GEN_MAN`), installed
     with its package.
-  - The server's schema describes `blob` and an address's `vaddr` and
-    `len`, which had no description.
+  - The server's schema describes `blob`, an address's `vaddr` and
+    `len`, and every store tool's `store`, which had no description; the
+    reference test fails on a parameter with none.
 - The server's read-only parity (spec 0555):
   - four tools, always listed: `scan` (protoscan: each descriptor's
     name and its place, `FILE@ORIGIN`, which every tool takes back;

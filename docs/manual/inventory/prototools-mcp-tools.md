@@ -141,7 +141,7 @@ Preview `git seriate-fdp accept --dry-run`: the undecided snapshots the identiti
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `identities` | array of string | yes |  |  | The undecided snapshots to accept, by identity or glob. |
 | `reason` | string | yes |  |  | Why, as the record would keep it. |
 
@@ -151,7 +151,7 @@ Advise on a store, as `git seriate-fdp advise --json`: the problems found, the f
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `into` | string or null |  |  |  | The history, or one of its lineages as HISTORY/LINEAGE; the current branch's when absent. |
 | `lineages` | array of string or null |  |  |  | Over a history, the lineages combined, in order; `default` alone when absent. |
 | `check_dir` | string or null |  |  |  | A directory under the roots holding a fixups.yaml and STATUS.md written earlier: say whether they are stale. |
@@ -163,7 +163,7 @@ Preview `git seriate-fdp compact --dry-run`: per lineage, the commits older than
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `cutoff` | string | yes |  |  | The cutoff date (YYYY-MM-DD): commits older are compacted. |
 | `into` | string or null |  |  |  | The history; the current branch's when absent. |
 | `level` | integer or null |  | `1` | minimum 0, maximum 255 | How much to compact, 1 or more. |
@@ -174,7 +174,7 @@ Preview `git seriate-fdp forget --dry-run`: the snapshots it would forget, those
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `identities` | array of string | yes |  |  | The snapshots to forget, by identity or glob. |
 | `reason` | string | yes |  |  | Why, as the record would keep it. |
 | `into` | string or null |  |  |  | The history; the current branch's when absent. |
@@ -185,7 +185,7 @@ List the lineage statements in force in a store, each snapshot's identity and li
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `lineage` | string or null |  |  |  | Only this lineage's statements. |
 
 ## `store_lineage_set`
@@ -194,7 +194,7 @@ Preview `git seriate-fdp lineage set --dry-run`: which snapshots would change li
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `lineage` | string | yes |  |  | The lineage to state the snapshots in. |
 | `identities` | array of string | yes |  |  | The snapshots' identities. |
 
@@ -204,7 +204,7 @@ Preview `git seriate-fdp lineage unset --dry-run`: which snapshots would go back
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `identities` | array of string | yes |  |  | The snapshots' identities. |
 
 ## `store_list`
@@ -213,7 +213,7 @@ List a seriation store's snapshots, as `git seriate-fdp list`, or with `record_o
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `record_only` | boolean or null |  | `false` |  | The record-only snapshots instead: those whose items were dropped. |
 
 ## `store_migrate`
@@ -222,7 +222,7 @@ Preview `git seriate-fdp migrate --dry-run`: the snapshots of the former layout 
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `history` | string or null |  |  |  | A history of the former layout to migrate too. |
 | `into` | string or null |  |  |  | With `history`, the new history's name. |
 
@@ -232,7 +232,7 @@ Preview `git seriate-fdp prune --dry-run`: the snapshots a glob (or `all`) would
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `glob` | string or null |  |  |  | The snapshots whose identity matches this glob; or give `all`. |
 | `all` | boolean or null |  | `false` |  | Every snapshot. |
 | `record_only` | boolean or null |  | `false` |  | Only the record-only snapshots. |
@@ -243,7 +243,7 @@ Say which snapshots of a store keep source-only options and which strip them, as
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 
 ## `store_roots`
 
@@ -251,7 +251,7 @@ Say which lineages of a store's history `git seriate-fdp roots` would combine, i
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `into` | string or null |  |  |  | The history; the current branch's when absent. |
 | `lineages` | array of string or null |  |  |  | The lineages to combine, in order; `default` alone when absent. |
 
@@ -261,7 +261,7 @@ Score a store's order, as `git seriate-fdp score`: per lineage of the history (o
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `into` | string or null |  |  |  | The history; the current branch's when absent. |
 | `lineage` | string or null |  |  |  | Only this lineage of the history. |
 | `identities` | array of string or null |  |  |  | These snapshots, in this order, instead of the history's lineages. |
@@ -274,7 +274,7 @@ Preview `git seriate-fdp settle --dry-run` on a store: per lineage, the order th
 
 | parameter | type | required | default | bounds | help |
 |---|---|---|---|---|---|
-| `store` | string | yes |  |  |  |
+| `store` | string | yes |  |  | A seriation store: a repository under the server's roots, as `git seriate-fdp` writes it; a relative path is relative to the server's first root. |
 | `into` | string or null |  |  |  | The history branch; the current one when absent. |
 | `cutoff` | string or null |  |  |  | The cutoff, a date (YYYY-MM-DD), or `none` for no cutoff; chosen from the history when absent. |
 | `settling_days` | integer or null |  | `60` | minimum 0 | The settling window, in days. |

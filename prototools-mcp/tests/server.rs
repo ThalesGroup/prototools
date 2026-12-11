@@ -1099,6 +1099,9 @@ fn tools_reference() {
          The store tools are listed only when the server is started with \
          `--stores`.\n\n",
     );
+    // Every parameter tells the model what it is (spec 0557): a comment
+    // on a type alias, for one, doesn't reach the schema.
+    let mut undescribed = Vec::new();
     for t in &tools {
         let name = t["name"].as_str().expect("name");
         let _ = writeln!(out, "## `{name}`\n");
@@ -1128,6 +1131,9 @@ fn tools_reference() {
                 notes.push(format!("default `{d}`"));
             }
             let help = one_line(s["description"].as_str().unwrap_or(""));
+            if help.is_empty() {
+                undescribed.push(format!("{name}.{p}"));
+            }
             let _ = writeln!(out, "- `{p}` ({}): {help}", notes.join(", "));
         }
         if let Some(defs) = schema["$defs"].as_object() {
@@ -1138,6 +1144,9 @@ fn tools_reference() {
                         p.iter()
                             .map(|(k, v)| {
                                 let help = one_line(v["description"].as_str().unwrap_or(""));
+                                if help.is_empty() {
+                                    undescribed.push(format!("{name}.{d}.{k}"));
+                                }
                                 format!("  - `{k}` ({}): {help}", schema_type(v))
                             })
                             .collect::<Vec<_>>()
@@ -1157,6 +1166,10 @@ fn tools_reference() {
     while out.ends_with("\n\n") {
         out.pop();
     }
+    assert!(
+        undescribed.is_empty(),
+        "parameters with no description: {undescribed:?}"
+    );
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../docs/manual/reference/prototools-mcp-tools.md");
     prototools_complete::manual::check(&out, &path);
