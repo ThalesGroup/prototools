@@ -7,4 +7,3 @@ git seriate-fdp import	merges another store into this one; one store is enough f
 git seriate-fdp add	stores files as they are, for inputs other than programs; extract is the way for programs
 protolens	the interactive interface: no output to compare
 protolens script	drives the interactive interface from a script file, which the guide doesn't teach
-server address_range	maps an ELF file's virtual addresses; the fixture program is no real ELF file

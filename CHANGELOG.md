@@ -215,6 +215,13 @@ user of `main`:
 
 ### Added
 
+- The manual's recipes and pitfalls for agents (spec 0559):
+  `docs/manual/recipes.md`, six questions each answered by a sequence of
+  the server's calls (from a disassembler's address to a message, into a
+  compressed member, past a refused guess, into one field, past a cut
+  result, what a verdict is worth), and a pitfalls section in
+  `agents.md`. Two new fixtures, a real ELF file and a zip, let the
+  manual run `address_range` and `scan` with `inflate`.
 - The manual (spec 0556), in `docs/manual/`: an index, the concepts,
   a guide of three tutorials (from a program to a decoded message; the
   history of a schema from many builds; the server), a chapter for

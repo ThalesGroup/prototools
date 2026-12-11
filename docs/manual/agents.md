@@ -80,6 +80,35 @@ Places chain the tools together (see [concepts](concepts.md#places)):
 A path in a call is relative to the server's first root, and must lie
 under a root: give the places a result gave, as they are.
 
+The [recipes](recipes.md) follow these chains on examples: from a
+disassembler's address to a message, into a compressed member, past a
+refused guess, into one field, and past a cut result.
+
+## Pitfalls
+
+- **A short blob fits many types.** `clear` says one type fits better
+  than the others, not that it fits much: two bytes can be guessed
+  `clear` on one matched field ([recipe 6](recipes.md#6-how-much-a-verdict-is-worth)).
+  Read `matched` against the blob's `len`, and let the context confirm.
+- **`none` is about the database, not the bytes.** No type of this
+  database fits; the program's own database may hold one. Build it from
+  the descriptors `scan` finds
+  ([recipe 2](recipes.md#2-the-schemas-inside-a-compressed-member)).
+- **`address_range` gives the file's bytes,** not memory as the program
+  sees it: relocations are not applied, and an address in `.bss` or the
+  heap has no bytes in the file, which the result says.
+- **A database without its scoring graph** decodes with a `type`, but
+  can't guess: `about` and every result's `database` say `graph`.
+- **Check `database` before comparing two answers.** A call's `db`, the
+  session's `use_db` and the operator's `--db` can differ, and a server
+  restarted by its client has forgotten `use_db`.
+- **A cut answer says so:** `truncated` with a `cursor`, `omitted`, or
+  `cut` on a message nested deeper than `max_depth`. `findings` stops
+  before the deadline and returns what it has, with a `cursor`; a
+  conclusion drawn before the end of the list may be wrong.
+- **Paths:** relative to the server's first root, not to the client's
+  working directory. A place from a result is passed back unchanged.
+
 ## What a script may rely on
 
 - Exit codes follow one convention in every command line, and the

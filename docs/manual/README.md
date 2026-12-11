@@ -41,8 +41,9 @@ subcommand once `git-seriate-fdp` is on `PATH`.
       git seriate-fdp.
    3. [The server](guide/3-the-server.md): the same questions, for an
       agent.
-3. [For agents](agents.md): which tool answers which question, and how
-   to read its answers.
+3. [For agents](agents.md): which tool answers which question, how to
+   read its answers, and the pitfalls; then [recipes](recipes.md), each
+   question answered by a sequence of the server's calls.
 4. The reference: one page per tool, made from its parser, as its man
    page is; [the server's tools](reference/prototools-mcp-tools.md);
    [exit codes and streams](reference/exit-codes.md);
