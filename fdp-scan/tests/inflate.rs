@@ -304,7 +304,7 @@ fn visit_order() {
                         .layers
                         .iter()
                         .map(|l| match &l.kind {
-                            MemberKind::Zip { name } => name.clone(),
+                            MemberKind::Zip { name } => String::from_utf8_lossy(name).into_owned(),
                             MemberKind::Gzip => "gzip".into(),
                             MemberKind::Class => "class".into(),
                             other => format!("{other:?}"),

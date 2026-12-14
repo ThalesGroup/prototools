@@ -3792,6 +3792,7 @@ dependencies = [
  "brotli-decompressor",
  "flate2",
  "memchr",
+ "percent-encoding",
  "ruzstd",
  "workspace-hack",
 ]

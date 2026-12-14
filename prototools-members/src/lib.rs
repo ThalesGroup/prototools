@@ -21,6 +21,7 @@ mod snappy;
 use std::ops::Range;
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
+use percent_encoding::{percent_decode_str, percent_encode, AsciiSet, CONTROLS};
 
 /// A zip local file header's signature.
 pub const ZIP_LOCAL: &[u8] = b"PK\x03\x04";
@@ -47,8 +48,9 @@ pub const MAX_MEMBER: usize = 256 << 20;
 /// What kind of container a member is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberKind {
-    /// A zip member, by the name its local header gives.
-    Zip { name: String },
+    /// A zip member, by the name its local header gives: its bytes as
+    /// they are, which need not be UTF-8 (spec 0560).
+    Zip { name: Vec<u8> },
     /// A gzip member.
     Gzip,
     /// A Java class file's string constants, decoded (spec 0481 S4): a
@@ -147,33 +149,42 @@ impl Origin {
     }
 }
 
-/// A member name with `%`, `!` and `;` escaped: `!` always separates
-/// layers, and `;` the origins a record joins (spec 0480 S6, S8).
-pub fn escape(name: &str) -> String {
-    name.replace('%', "%25")
-        .replace('!', "%21")
-        .replace(';', "%3B")
+/// What [`escape`] percent-encodes besides every byte outside printable
+/// ASCII: `%` itself, `!`, which always separates layers, and `;`, which
+/// separates the origins a record joins (spec 0480 S6, S8).
+const ESCAPED: &AsciiSet = &CONTROLS.add(b'%').add(b'!').add(b';');
+
+/// Bytes read from a scanned file, as a place or a report writes them
+/// (spec 0560): percent-encoded as RFC 3986 does it, every control byte
+/// and every byte ≥ 0x80 as `%XX`, and `%`, `!` and `;`. What it gives is
+/// printable ASCII with no separator, so that one line of a report is one
+/// event whatever the file holds, and [`unescape`] gives the bytes back.
+pub fn escape(bytes: &[u8]) -> String {
+    percent_encode(bytes, ESCAPED).to_string()
 }
 
-/// [`escape`] undone.
-pub fn unescape(name: &str) -> Result<String, String> {
-    let mut out = String::new();
-    let mut rest = name;
-    while let Some(i) = rest.find('%') {
-        out.push_str(&rest[..i]);
-        let code = rest
+/// [`escape`] undone: every `%XX` decoded, whichever byte it is. A `%` not
+/// followed by two hexadecimal digits is refused, never kept as it is.
+pub fn unescape(text: &str) -> Result<Vec<u8>, String> {
+    let bytes = text.as_bytes();
+    for (i, _) in text.match_indices('%') {
+        if !bytes
             .get(i + 1..i + 3)
-            .ok_or_else(|| format!("{name}: a % escape cut short"))?;
-        out.push(match code {
-            "25" => '%',
-            "21" => '!',
-            "3B" | "3b" => ';',
-            _ => return Err(format!("{name}: %{code} is not an escape protoscan writes")),
-        });
-        rest = &rest[i + 3..];
+            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+        {
+            return Err(format!(
+                "{text}: a % not followed by two hexadecimal digits"
+            ));
+        }
     }
-    out.push_str(rest);
-    Ok(out)
+    Ok(percent_decode_str(text).collect())
+}
+
+/// Whether the zip format defines compression method `m` (APPNOTE 6.3.10,
+/// 4.4.5): 0 to 20, and 93 to 99. A header naming another is not a zip
+/// header but bytes that happen to start with its signature (spec 0560).
+fn zip_method_defined(m: u16) -> bool {
+    matches!(m, 0..=20 | 93..=99)
 }
 
 // ── Headers ───────────────────────────────────────────────────────────────
@@ -181,7 +192,8 @@ pub fn unescape(name: &str) -> Result<String, String> {
 /// A zip local file header, parsed.
 #[derive(Debug, Clone)]
 pub struct ZipHeader {
-    pub name: String,
+    /// The name's bytes as the header holds them.
+    pub name: Vec<u8>,
     pub flags: u16,
     pub method: u16,
     pub crc: u32,
@@ -205,7 +217,8 @@ impl ZipHeader {
 }
 
 /// The zip local file header at `at`, if it reads as one: a known version, a
-/// name and an extra field that fit, no NUL in the name.
+/// compression method the zip format defines, a name and an extra field
+/// that fit, no NUL in the name.
 pub fn zip_header(data: &[u8], at: usize) -> Option<ZipHeader> {
     if data.get(at..at + 4)? != ZIP_LOCAL {
         return None;
@@ -219,7 +232,7 @@ pub fn zip_header(data: &[u8], at: usize) -> Option<ZipHeader> {
     let name_len = usize::from(read_u16(data, at + 26)?);
     let extra_len = usize::from(read_u16(data, at + 28)?);
     // Versions needed to extract go up to 6.3 (63).
-    if version & 0xff > 63 || name_len == 0 {
+    if version & 0xff > 63 || name_len == 0 || !zip_method_defined(method) {
         return None;
     }
     let name = data.get(at + 30..at + 30 + name_len)?;
@@ -232,7 +245,7 @@ pub fn zip_header(data: &[u8], at: usize) -> Option<ZipHeader> {
         (uncompressed, compressed) = zip64_sizes(extra, uncompressed, compressed)?;
     }
     Some(ZipHeader {
-        name: String::from_utf8_lossy(name).into_owned(),
+        name: name.to_vec(),
         flags,
         method,
         crc,
@@ -511,7 +524,10 @@ pub fn read_layer(data: &[u8], layer: &Layer, max: usize) -> Result<Vec<u8>, Str
         MemberKind::Zip { name } => {
             let h = zip_header(data, at).ok_or_else(|| failed("no zip member header there"))?;
             if &h.name != name {
-                return Err(failed(&format!("the member there is named {:?}", h.name)));
+                return Err(failed(&format!(
+                    "the member there is named {}",
+                    escape(&h.name)
+                )));
             }
             if h.flags & ZIP_ENCRYPTED != 0 {
                 return Err(failed("encrypted"));
@@ -654,6 +670,52 @@ mod tests {
         assert!(Origin::parse_chain("lz4@0").is_err());
         assert!(Origin::parse_chain("gzip@x").is_err());
         assert!(Origin::parse_chain("zip@3").is_err());
-        assert!(unescape("a%41").is_err());
+        assert!(Origin::parse_chain("zip@3!a%4").is_err());
+        assert!(Origin::parse_chain("zip@3!a%zz").is_err());
+    }
+
+    /// Spec 0560, invariant 0007: a name holding a line break, a tab, an
+    /// invalid UTF-8 byte or a separator is written as printable ASCII with
+    /// none of them, and reads back to its bytes.
+    #[test]
+    fn names_escape_to_one_printable_line() {
+        let name = b"\x01\xef\xbf\xbd\n\x11 a\tb\xff%!;\x7f/c.pb".to_vec();
+        let origin = Origin {
+            layers: vec![Layer {
+                at: 9,
+                kind: MemberKind::Zip { name: name.clone() },
+            }],
+        };
+        let text = origin.text(None, 0, 1);
+        assert_eq!(
+            text,
+            "zip@9!%01%EF%BF%BD%0A%11 a%09b%FF%25%21%3B%7F/c.pb!0..1"
+        );
+        assert!(text.bytes().all(|b| (b' '..=b'~').contains(&b)));
+        assert_eq!(Origin::parse_chain(&origin.chain(None)).unwrap(), origin);
+        // Any escape reads back, not only those written: a place typed by
+        // hand may encode more than it needs to.
+        assert_eq!(unescape("a%41%c3%a9").unwrap(), b"aA\xc3\xa9");
+    }
+
+    /// Spec 0560: bytes that start with a zip signature but name a
+    /// compression method the format doesn't define are no header.
+    #[test]
+    fn an_undefined_method_is_no_zip_header() {
+        let header = |method: u16| {
+            let mut b = ZIP_LOCAL.to_vec();
+            b.extend_from_slice(&[20, 0, 0, 0]);
+            b.extend_from_slice(&method.to_le_bytes());
+            b.extend_from_slice(&[0; 16]);
+            b.extend_from_slice(&[1, 0, 0, 0]); // name length 1, no extra
+            b.push(b'a');
+            b
+        };
+        for m in [0, 8, 12, 20, 93, 99] {
+            assert!(zip_header(&header(m), 0).is_some(), "method {m}");
+        }
+        for m in [21, 92, 100, 44043] {
+            assert!(zip_header(&header(m), 0).is_none(), "method {m}");
+        }
     }
 }

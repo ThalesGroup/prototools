@@ -14,6 +14,16 @@ user of `main`:
 
 ### Changed
 
+- What protoscan and `git seriate-fdp` print from a scanned file is
+  printable ASCII (spec 0560): a member's name in a place, an input's
+  label, a descriptor's name are percent-encoded (RFC 3986), every byte
+  outside printable ASCII and `%`, `!`, `;` as `%XX`. A garbage name
+  with a line break no longer splits a `skipped` line. A name beyond
+  ASCII is written encoded (`é.pb` is `%C3%A9.pb`); places written
+  before read back as they did. Bytes that start like a zip header but
+  name a compression method the format doesn't define are no member,
+  and are no longer reported as skipped.
+
 - What the manual found (spec 0557):
   - The sort adds no edge between two instances of the same version.
     Its orders are unchanged (proven, and checked on 18 generated

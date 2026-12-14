@@ -14,8 +14,8 @@ pub mod elf;
 mod inflate;
 
 pub use inflate::{
-    scan_inflating, scan_inflating_filtered, scan_inflating_with, InflateLimits, Layer, MemberKind,
-    Members, Origin, SkipReason, Visit,
+    escape, scan_inflating, scan_inflating_filtered, scan_inflating_with, InflateLimits, Layer,
+    MemberKind, Members, Origin, SkipReason, Visit,
 };
 
 use prototext_graph::score::load::LoadedGraph;

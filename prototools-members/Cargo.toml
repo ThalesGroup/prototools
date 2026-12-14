@@ -23,6 +23,9 @@ memchr          = "2"
 # its caller to compare.
 ruzstd              = { version = "0.8", default-features = false, features = ["std", "hash"] }
 brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
+# A member's name in a place (spec 0560): RFC 3986 percent-encoding, the
+# crate the lock already holds for gix's URLs.
+percent-encoding    = "2.3"
 
 [dev-dependencies]
 # The gzip members of the tests, written by flate2's encoder.

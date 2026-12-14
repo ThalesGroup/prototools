@@ -300,6 +300,52 @@ fn encrypted_zip_member(name: &str) -> Vec<u8> {
     b
 }
 
+/// A zip local header: `flags`, `method`, the name's bytes, and 8 bytes of
+/// junk data.
+fn zip_header_bytes(flags: u16, method: u16, name: &[u8]) -> Vec<u8> {
+    let mut b = b"PK\x03\x04".to_vec();
+    b.extend_from_slice(&[20, 0]); // version
+    b.extend_from_slice(&flags.to_le_bytes());
+    b.extend_from_slice(&method.to_le_bytes());
+    b.extend_from_slice(&[0; 8]); // time, date, crc
+    b.extend_from_slice(&8u32.to_le_bytes());
+    b.extend_from_slice(&8u32.to_le_bytes());
+    b.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    b.extend_from_slice(&[0, 0]);
+    b.extend_from_slice(name);
+    b.extend_from_slice(&[0xa5; 8]);
+    b
+}
+
+/// Spec 0560, invariant 0007: what protoscan prints from a scanned file
+/// can't break its lines. A zip signature followed by a method the format
+/// doesn't define is no member, and prints nothing; a member whose name
+/// holds a line break and an invalid UTF-8 byte is one line, its name
+/// percent-encoded. (A descriptor's name is escaped too, but the scanner
+/// already refuses a name with a control byte, so no test can show it.)
+#[test]
+fn scanned_bytes_never_break_a_line() {
+    let dir = scratch("raw-names");
+    let bin = dir.join("names.bin");
+    let mut data = vec![0u8; 16];
+    data.extend(zip_header_bytes(0, 44043, b"\x01\xff\n\x11"));
+    let member = data.len();
+    data.extend(zip_header_bytes(1, 8, b"a\nb\xff.pb"));
+    data.extend(fdp("pkg/x.proto"));
+    std::fs::write(&bin, &data).unwrap();
+
+    let out = protoscan(&[&bin, Path::new("--inflate")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "pkg/x.proto\n");
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "skipped zip@{member}!a%0Ab%FF.pb: encrypted\n\
+             protoscan: members read: none; skipped: 1\n"
+        )
+    );
+}
+
 /// `--max-member`: a member inflating past it is skipped, `member-limit`;
 /// under the default, the same member is read.
 #[test]

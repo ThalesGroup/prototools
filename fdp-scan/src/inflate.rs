@@ -13,11 +13,11 @@
 use memchr::memmem;
 use prototext_graph::score::load::LoadedGraph;
 use prototools_members::class::{self, Read};
+pub use prototools_members::{escape, Layer, MemberKind, Origin};
 use prototools_members::{
     gzip_check, gzip_header, zip_check, zip_header, Decoded, ZipHeader, CHUNK, GZIP, ZIP_ENCRYPTED,
     ZIP_LOCAL, ZSTD,
 };
-pub use prototools_members::{Layer, MemberKind, Origin};
 
 use crate::{decode_varint, scan_explained_with_options, wkt_graph, Explained, ScanOptions, FDP};
 
@@ -65,7 +65,8 @@ pub enum SkipReason {
     /// where string constants do: reassembled wrong, so not kept (spec 0481
     /// S3). Its range is in the decoded strings.
     Cut {
-        name: String,
+        /// The record's name field, its bytes as they are.
+        name: Vec<u8>,
         start: usize,
         end: usize,
     },
@@ -81,7 +82,7 @@ impl SkipReason {
             SkipReason::MemberLimit => "member-limit".into(),
             SkipReason::InputLimit => "input-limit".into(),
             SkipReason::ClassFile => "class-file".into(),
-            SkipReason::Cut { name, .. } => format!("cut {name}"),
+            SkipReason::Cut { name, .. } => format!("cut {}", escape(name)),
         }
     }
 
@@ -278,7 +279,7 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
     fn walk(&mut self, data: &[u8], origin: &mut Origin, depth: usize) {
         let named_class = matches!(
             origin.layers.last(),
-            Some(Layer { kind: MemberKind::Zip { name }, .. }) if name.ends_with(".class")
+            Some(Layer { kind: MemberKind::Zip { name }, .. }) if name.ends_with(b".class")
         );
         match class::read(data) {
             Read::Class(strings) => return self.class_file(data, strings, origin),
@@ -682,8 +683,8 @@ fn headers(data: &[u8]) -> Vec<(usize, Header)> {
     found
 }
 
-/// The name a record starts with: field 1, a string.
-fn record_name(record: &[u8]) -> String {
+/// The name a record starts with: field 1, a string, its bytes as they are.
+fn record_name(record: &[u8]) -> Vec<u8> {
     record
         .split_first()
         .filter(|(&tag, _)| tag == 0x0a)
@@ -691,6 +692,6 @@ fn record_name(record: &[u8]) -> String {
             let (len, n) = decode_varint(rest)?;
             rest.get(n..n.checked_add(usize::try_from(len).ok()?)?)
         })
-        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .map(<[u8]>::to_vec)
         .unwrap_or_default()
 }

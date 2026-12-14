@@ -546,13 +546,10 @@ struct Written<'a> {
     keep_refusals: bool,
 }
 
-/// An input's label as it prefixes origins in a group: `%`, `!` and `;`
-/// escaped, as fdp-scan escapes a member's name (spec 0480 S6).
+/// An input's label as it prefixes origins in a group, escaped as
+/// fdp-scan escapes a member's name (specs 0480 S6, 0560).
 fn escaped(label: &str) -> String {
-    label
-        .replace('%', "%25")
-        .replace('!', "%21")
-        .replace(';', "%3B")
+    fdp_scan::escape(label.as_bytes())
 }
 
 /// One extraction under way (spec 0502): each input's parts written, or

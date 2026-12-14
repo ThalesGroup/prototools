@@ -194,7 +194,8 @@ fn scan(data: &[u8], cli: &Cli) -> Result<(), String> {
     result?;
     match out.collided {
         Some(name) => Err(format!(
-            "{name}: not written, its file would be the index {}",
+            "{}: not written, its file would be the index {}",
+            fdp_scan::escape(name.as_bytes()),
             index.unwrap_or_default().display()
         )),
         None => Ok(()),
@@ -293,10 +294,13 @@ impl Out<'_> {
             .name
             .unwrap_or_default();
         if self.list {
+            // The name is the scanned file's bytes: escaped as a place is
+            // (spec 0560), so that a line is one descriptor.
+            let shown = fdp_scan::escape(name.as_bytes());
             if self.origin {
-                writeln!(self.stdout, "{name}\t{at}")
+                writeln!(self.stdout, "{shown}\t{at}")
             } else {
-                writeln!(self.stdout, "{name}")
+                writeln!(self.stdout, "{shown}")
             }
             .map_err(|e| e.to_string())?;
         }
