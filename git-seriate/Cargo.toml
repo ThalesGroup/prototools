@@ -17,7 +17,7 @@ categories  = ["command-line-utilities", "development-tools"]
 clap           = { version = "4", features = ["derive"] }
 clap_complete  = { version = "4.5", features = ["unstable-dynamic"] }
 prototools-complete = { workspace = true }
-gix            = { version = "0.76", default-features = false, features = ["tree-editor"] }
+gix            = { version = "0.83", default-features = false, features = ["tree-editor"] }
 seriation      = { workspace = true }
 serde_yaml     = "0.9"
 # Spec 0463: SSHSIG in-process; no `rsa` feature (RUSTSEC-2023-0071).
