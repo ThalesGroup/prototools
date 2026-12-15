@@ -27,10 +27,10 @@ either = { version = "1", features = ["use_std"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-gix = { version = "0.76", default-features = false, features = ["blob-diff", "tree-editor"] }
+gix = { version = "0.91", default-features = false, features = ["blob-diff", "tree-editor"] }
 gix-diff = { version = "0.56", default-features = false, features = ["blob"] }
-gix-pack = { version = "0.63", features = ["object-cache-dynamic"] }
-gix-packetline = { version = "0.20", features = ["blocking-io"] }
+gix-pack = { version = "0.70", features = ["object-cache-dynamic"] }
+gix-packetline = { version = "0.21", features = ["blocking-io"] }
 gix-tempfile = { version = "20" }
 hashbrown = { version = "0.17" }
 indexmap = { version = "2", features = ["serde"] }

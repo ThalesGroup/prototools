@@ -28,7 +28,7 @@ fdp-scan            = { workspace = true }
 prototext-upb       = { workspace = true }
 git-seriate         = { workspace = true }
 git-seriate-fdp     = { workspace = true }
-gix                 = { version = "0.76", default-features = false, features = ["tree-editor"] }
+gix                 = { version = "0.83", default-features = false, features = ["tree-editor"] }
 workspace-hack      = { version = "0.1", path = "../workspace-hack" }
 clap                = { version = "4.5", features = ["derive", "env"] }
 base64              = "0.22"
