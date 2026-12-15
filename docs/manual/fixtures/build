@@ -9,6 +9,8 @@
 #                            0x400000, a .rodata section) holding the Order
 #                            at 0x400100, as a disassembler would show it
 #   app.jar                  a zip: the v3 schema deflated, and the Order
+#   twocopies                a program holding its schema twice, as two
+#                            runtimes would: the v2 descriptors, then v3's
 set -euo pipefail
 cd "$(dirname "$0")"
 for v in 1 2 3; do
@@ -17,8 +19,12 @@ for v in 1 2 3; do
   # A stand-in for a program: some code, the descriptors, some more code.
   { printf '\177ELF fixture program v%s\0' "$v"; head -c 64 /dev/zero
     cat "set-v$v.pb"; head -c 64 /dev/zero; } > "app-v$v"
-  [ "$v" = 3 ] || rm "set-v$v.pb"
+  if [ "$v" = 1 ]; then rm "set-v$v.pb"; fi
 done
+{ printf '\177ELF fixture program, two runtimes\0'; head -c 64 /dev/zero
+  cat set-v2.pb; head -c 64 /dev/zero; cat set-v3.pb; head -c 64 /dev/zero
+} > twocopies
+rm set-v2.pb
 protoc -I proto/v3 --encode=shop.Order shop/order.proto \
   < order.txtpb > order.binpb
 python3 -I - <<'EOF'

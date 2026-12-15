@@ -14,6 +14,15 @@ user of `main`:
 
 ### Changed
 
+- The agents' guide completes what a downstream guide had and ours
+  lacked (spec 0561): recipes 7 to 9 in `docs/manual/recipes.md`
+  (narrowing a guess further, `findings` on a message with unknown
+  parts, one database against another), several copies of one schema
+  in recipe 2 (with a new fixture, `twocopies`), the disassembler's
+  traps in recipe 1, and five more pitfalls in `agents.md`. `ci` checks
+  the links between the manual's pages and their anchors
+  (`manual-links`).
+
 - What protoscan and `git seriate-fdp` print from a scanned file is
   printable ASCII (spec 0560): a member's name in a place, an input's
   label, a descriptor's name are percent-encoded (RFC 3986), every byte

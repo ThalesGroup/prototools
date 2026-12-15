@@ -1362,6 +1362,20 @@ let
     touch $out
   '';
 
+  # Spec 0561: the manual's links between its pages, and their anchors.
+  # Python alone, no tool built: a broken link fails before any build.
+  manualLinks = pkgs.runCommand "manual-links" {
+    strictDeps = true;
+    nativeBuildInputs = [ pkgs.python3 ];
+    manual = trackedSource {
+      root    = ./docs/manual;
+      fileset = ./docs/manual;
+    };
+  } ''
+    python3 -I ${./scripts/manual-links.py} $manual
+    touch $out
+  '';
+
   # Spec 0556 S9, S10: the manual's examples, run with the built tools and
   # their output compared; every command run by one, or named with its
   # reason in the fixtures' not-run.tsv. The fixtures are text, built into
@@ -1469,7 +1483,7 @@ let
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
     wktVariantCheck upbReleaseCheck descriptorCopiesCheck
     wktDb wktPrebuiltCheck prototextFixturesCheck fdpScanCorpusCheck
-    prototoolsClosureCheck lockGuardCases manualExamples
+    prototoolsClosureCheck lockGuardCases manualExamples manualLinks
     completionTests ciWorkflowCheck
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.
@@ -1534,7 +1548,7 @@ let
     python.pythonLint python.pythonRuff
     treeSitterTextprotoHighlightTest treeSitterTextprotoCheck
     wktDb wktPrebuiltCheck prototextFixturesCheck fdpScanCorpusCheck
-    prototoolsClosureCheck lockGuardCases manualExamples
+    prototoolsClosureCheck lockGuardCases manualExamples manualLinks
     completionTests ciWorkflowCheck
     # nixpkgsStaging builds in its own workflow (nixpkgs-staging.yml): two
     # more full Rust builds would weigh on every CI run. The check stays.
@@ -1808,6 +1822,7 @@ builtins.mapAttrs
   nixpkgs-staging-unstable = nixpkgsStagingUnstable;
   prototext-fixtures-check = prototextFixturesCheck;
   manual-examples      = manualExamples;
+  manual-links         = manualLinks;
   protoscan            = rust.protoscan;
   prototools-mcp       = rust.prototoolsMcp;
   protoback            = rust.protoback;

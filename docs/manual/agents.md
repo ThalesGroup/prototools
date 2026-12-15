@@ -108,6 +108,34 @@ refused guess, into one field, and past a cut result.
   conclusion drawn before the end of the list may be wrong.
 - **Paths:** relative to the server's first root, not to the client's
   working directory. A place from a result is passed back unchanged.
+- **The command line's database comes from the environment, silently.**
+  `PROTOTOOLS_DB` (or an older name, [environment](reference/environment.md))
+  names it when `--db` doesn't, and a shell that sets another one wins.
+  The server's `about` says which database it uses; on the command
+  line, pass `--db`.
+- **When a raw decode and a typed one disagree,** the raw one shows the
+  bytes: `prototext decode --raw` needs no schema. Recheck the type
+  rather than the bytes.
+- **No tool diffs two messages field by field.** Decode both to text
+  and diff that (reordered repeated fields show as changes), or compare
+  by key in a script. Two snapshots' schemas in a store diff with `git
+  diff`.
+- **A script that aggregates many messages** (a repeated field over a
+  corpus) reads the decoded fields as data rather than parsing the text
+  output: the Python binding's `prototext_codec_lib.decode_fields`
+  returns them as a list.
+- **protolens with no subcommand opens an interactive viewer,** which an
+  agent can't use: use its subcommands (`findings`, `export`) or the
+  server.
+- **More traps, by task:** going from a disassembler to bytes
+  ([recipe 1](recipes.md#1-from-a-disassemblers-address-to-a-message)),
+  several copies of one schema in a program
+  ([recipe 2](recipes.md#2-the-schemas-inside-a-compressed-member)), a
+  guess that won't narrow
+  ([recipe 7](recipes.md#7-narrowing-a-guess-further)), unknown parts
+  in `findings` ([recipe 8](recipes.md#8-findings-on-a-message-with-unknown-parts)),
+  a field unknown to one database
+  ([recipe 9](recipes.md#9-one-database-against-another)).
 
 ## What a script may rely on
 
