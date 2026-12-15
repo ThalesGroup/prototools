@@ -173,6 +173,8 @@ struct Client {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     id: u64,
+    /// The server's reply to `initialize`.
+    init: Value,
 }
 
 impl Client {
@@ -207,6 +209,7 @@ impl Client {
             stdin,
             stdout,
             id: 0,
+            init: Value::Null,
         };
         let init = c.request(
             "initialize",
@@ -217,6 +220,7 @@ impl Client {
             "{init}"
         );
         c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        c.init = init;
         c
     }
 
@@ -299,6 +303,7 @@ fn handshake() {
             "decode",
             "findings",
             "guess_type",
+            "guide",
             "hints",
             "is_canonical",
             "scan",
@@ -320,7 +325,7 @@ fn handshake() {
     assert_eq!(stores.len(), 14, "{stores:?}");
     assert_eq!(
         list["result"]["tools"].as_array().unwrap().len(),
-        25,
+        26,
         "{list}"
     );
     for t in tools {
@@ -332,6 +337,139 @@ fn handshake() {
     }
     let unknown = c.request("no/such/method", json!({}));
     assert_eq!(unknown["error"]["code"], -32601, "{unknown}");
+}
+
+/// Spec 0562 test plan 3: the guide's list, a page, a section, a page cut
+/// and continued with its cursor, and what it refuses.
+#[test]
+fn guide_tool() {
+    let dir = Dir::new("guide-tool");
+    let mut c = Client::start(&dir, &[]);
+    let list = c.ok("guide", json!({}));
+    let pages: Vec<&str> = list["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["page"].as_str().unwrap())
+        .collect();
+    assert_eq!(pages, ["agents", "recipes", "concepts", "glossary"]);
+    assert_eq!(list["version"], env!("CARGO_PKG_VERSION"));
+    let recipes = &list["pages"][1];
+    assert_eq!(recipes["title"], "Recipes");
+    assert!(
+        recipes["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["section"] == "7-narrowing-a-guess-further"),
+        "{recipes}"
+    );
+
+    let whole = c.ok("guide", json!({"page": "recipes"}));
+    assert_eq!(whole["truncated"], false, "{whole}");
+    let text = whole["text"].as_str().unwrap();
+    assert!(text.starts_with("# Recipes\n"), "{text}");
+
+    // A section, by `section` and as a link: up to the next heading of its
+    // level, its subsections included.
+    let seven = c.ok(
+        "guide",
+        json!({"page": "recipes", "section": "7-narrowing-a-guess-further"}),
+    );
+    let by_link = c.ok(
+        "guide",
+        json!({"page": "guide:recipes#7-narrowing-a-guess-further"}),
+    );
+    assert_eq!(seven["text"], by_link["text"]);
+    let seven = seven["text"].as_str().unwrap();
+    assert!(
+        seven.starts_with("## 7. Narrowing a guess further\n"),
+        "{seven}"
+    );
+    assert!(!seven.contains("## 8."), "{seven}");
+    assert!(text.contains(seven));
+
+    // Cut to fit a small result, then continued: the pieces make the page.
+    let mut small = Client::start(&dir, &["--max-result", "4096"]);
+    let mut joined = String::new();
+    let mut cursor: Option<String> = None;
+    let mut calls = 0;
+    loop {
+        let mut args = json!({"page": "recipes"});
+        if let Some(cur) = &cursor {
+            args["cursor"] = json!(cur);
+        }
+        let part = small.ok("guide", args);
+        let piece = part["text"].as_str().unwrap();
+        assert!(piece.len() <= 4096, "{} bytes", piece.len());
+        joined.push_str(piece);
+        calls += 1;
+        match part["cursor"].as_str() {
+            Some(next) => {
+                assert_eq!(part["truncated"], true);
+                cursor = Some(next.to_string());
+            }
+            None => break,
+        }
+    }
+    assert!(calls > 4, "{calls} calls");
+    assert_eq!(joined, text);
+    let other = small.call(
+        "guide",
+        json!({"page": "agents", "cursor": cursor.unwrap_or_default()}),
+    );
+    assert!(other.is_err(), "{other:?}");
+
+    let e = c.call("guide", json!({"page": "tutorial"})).unwrap_err();
+    assert!(e.contains("agents, recipes, concepts, glossary"), "{e}");
+    let e = c
+        .call("guide", json!({"page": "recipes", "section": "no-such"}))
+        .unwrap_err();
+    assert!(e.contains("7-narrowing-a-guess-further"), "{e}");
+    let e = c.call("guide", json!({"section": "places"})).unwrap_err();
+    assert!(e.contains("needs a `page`"), "{e}");
+}
+
+/// Spec 0562 test plan 4 and S5: the pages as resources, and the
+/// instructions pointing at `guide`.
+#[test]
+fn guide_resources() {
+    let dir = Dir::new("guide-resources");
+    let mut c = Client::start(&dir, &[]);
+    let list = c.request("resources/list", json!({}));
+    let uris: Vec<&str> = list["result"]["resources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "prototools-mcp://guide/agents",
+            "prototools-mcp://guide/recipes",
+            "prototools-mcp://guide/concepts",
+            "prototools-mcp://guide/glossary"
+        ]
+    );
+    let read = c.request(
+        "resources/read",
+        json!({"uri": "prototools-mcp://guide/concepts"}),
+    );
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/markdown", "{read}");
+    let page = c.ok("guide", json!({"page": "concepts"}));
+    assert_eq!(content["text"], page["text"]);
+    let missing = c.request("resources/read", json!({"uri": "prototools-mcp://guide/x"}));
+    assert!(missing["error"].is_object(), "{missing}");
+
+    let instructions = c.init["result"]["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.starts_with("Call `guide` for how to use these tools"),
+        "{}",
+        c.init
+    );
+    assert!(c.init["result"]["capabilities"]["resources"].is_object());
 }
 
 #[test]

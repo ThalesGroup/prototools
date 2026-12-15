@@ -12,6 +12,7 @@
 mod args;
 mod engine;
 mod fence;
+mod guide;
 mod long;
 mod stores;
 
@@ -23,7 +24,13 @@ use std::time::Duration;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, ListResourcesResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::RoleServer;
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -209,6 +216,17 @@ impl Server {
     )]
     async fn about(&self) -> Result<CallToolResult, ErrorData> {
         Ok(self.call("about", Call::About).await)
+    }
+
+    /// Spec 0562 S3.
+    #[tool(
+        description = "How to use these tools, from the server's own guide, at its version: with no argument, the pages (agents: which tool for which question, outcomes, pitfalls; recipes: worked sequences of calls; concepts; glossary) and their sections; with `page`, and optionally `section`, that text in Markdown. A long page continues with `cursor`. Links in the pages read guide:PAGE#SECTION, which `page` takes as it is."
+    )]
+    async fn guide(&self, Parameters(a): Parameters<Guide>) -> Result<CallToolResult, ErrorData> {
+        Ok(match guide::answer(&a, self.max_result) {
+            Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+            Err(e) => failed(format!("guide: {e}")),
+        })
     }
 
     /// Spec 0555 S2.
@@ -500,14 +518,64 @@ fn bounded(mut value: Value, max: usize) -> Value {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(
-                env!("CARGO_PKG_NAME"),
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions(INSTRUCTIONS.to_string())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(INSTRUCTIONS.to_string())
+    }
+
+    /// Spec 0562 S4: the guide's pages, as resources.
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(
+            guide::PAGES
+                .iter()
+                .map(|&(name, text)| {
+                    Resource::new(format!("{RESOURCE}{name}"), name)
+                        .with_mime_type("text/markdown")
+                        .with_size(text.len() as u64)
+                })
+                .collect(),
+        ))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let page = request
+            .uri
+            .strip_prefix(RESOURCE)
+            .and_then(|name| guide::PAGES.iter().find(|(n, _)| *n == name));
+        match page {
+            Some(&(_, text)) => Ok(ReadResourceResult::new(vec![ResourceContents::text(
+                text,
+                request.uri.clone(),
+            )
+            .with_mime_type("text/markdown")])
+            .into()),
+            None => Err(ErrorData::resource_not_found(
+                format!("no resource {}", request.uri),
+                None,
+            )),
+        }
     }
 }
+
+/// The guide's pages as resources (spec 0562 S4): this, then the page's
+/// name.
+const RESOURCE: &str = "prototools-mcp://guide/";
 
 /// An engine's loop: one call at a time, a panic reported as a failed
 /// call (S10), the server kept running.
@@ -564,7 +632,9 @@ fn serve_long_calls(engine: LongEngine, jobs: mpsc::Receiver<LongJob>) {
 
 /// What every tool's result means (spec 0553 F45, F46), said once for all
 /// tools, whose descriptions keep to three sentences (spec 0543 S11).
-const INSTRUCTIONS: &str = "Paths are relative to the server's first root. A call \
+const INSTRUCTIONS: &str = "Call `guide` for how to use these tools: which tool \
+    answers which question, recipes, and the traps. \
+    Paths are relative to the server's first root. A call \
     without `db` uses the session's database: the one use_db chose, else the \
     operator's; with a catalog and neither, it fails, listing the catalog, and \
     `about` shows which it is. `db` (a catalog entry's name, or a path) names \

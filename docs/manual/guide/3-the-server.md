@@ -35,6 +35,45 @@ added v3
 Below, a block starts the server with its command line, then shows each
 call, `> TOOL ARGUMENTS`, and the result the server returns, as JSON.
 
+## Its guide, for the model
+
+The server carries the guide a model needs, at its own version: the
+[agents' chapter](../agents.md), the [recipes](../recipes.md), the
+[concepts](../concepts.md) and the [glossary](../glossary.md). `guide`
+lists them with their sections, and returns one, or one section:
+
+```mcp
+$ prototools-mcp --root .
+> guide {}
+{
+...
+  "pages": [
+    {
+      "page": "agents",
+      "title": "For agents",
+      "sections": [
+        {
+          "section": "which-tool-for-which-question",
+          "title": "Which tool for which question",
+          "level": 2
+        },
+...
+  ],
+  "read": "guide with `page` (and `section`) returns its text; a link written guide:PAGE#SECTION may be passed as `page`"
+}
+> guide {"page": "agents", "section": "three-outcomes"}
+{
+  "page": "agents",
+...
+  "truncated": false,
+  "section": "three-outcomes"
+}
+```
+
+The same pages are offered as MCP resources, `prototools-mcp://guide/NAME`,
+for a client that lets its user attach them. The server's instructions,
+which a client reads when it connects, start by pointing at `guide`.
+
 ## A database, and paths under a root
 
 The operator names a database, and the directories a call may read:

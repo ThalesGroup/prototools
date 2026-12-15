@@ -76,6 +76,16 @@ Guess a protobuf blob's message type: candidates with their scores and counters,
 
 - `BlobArg`: `path` (string or null), `base64` (string or null), `hex` (string or null). Bytes to read: exactly one of `path`, `base64` or `hex`.
 
+## `guide`
+
+How to use these tools, from the server's own guide, at its version: with no argument, the pages (agents: which tool for which question, outcomes, pitfalls; recipes: worked sequences of calls; concepts; glossary) and their sections; with `page`, and optionally `section`, that text in Markdown. A long page continues with `cursor`. Links in the pages read guide:PAGE#SECTION, which `page` takes as it is.
+
+| parameter | type | required | default | bounds | help |
+|---|---|---|---|---|---|
+| `page` | string or null |  |  |  | A page's name, as the list (a call with no argument) gives it; or a link as the pages write it, `guide:PAGE#SECTION`. Absent: the list of pages and their sections. |
+| `section` | string or null |  |  |  | A section's anchor, as the list gives it: that section and its subsections only. |
+| `cursor` | string or null |  |  |  | The `cursor` of a previous result, with the same `page` and `section`. |
+
 ## `hints`
 
 Say what each executable tells about where its descriptors come from, as `git seriate-fdp hints` (experimental): for Go, the generated .pb.go paths (module and version), the Go package registering each .proto, and the old generators' descriptor variables; for C++, the .proto files whose descriptor tables it holds and the generated .pb.cc files. One object per file; `go` or `cpp` is null when none is found.

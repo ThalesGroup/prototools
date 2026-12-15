@@ -14,6 +14,14 @@ user of `main`:
 
 ### Changed
 
+- The server serves the agents' guide (spec 0562): a new tool, `guide`,
+  lists the manual's pages for agents (`agents`, `recipes`, `concepts`,
+  `glossary`) and their sections, and returns a page or a section, cut
+  with a `cursor` past the result limit. The same pages are MCP
+  resources, `prototools-mcp://guide/NAME`, and the server's
+  instructions start by pointing at `guide`. `tools/list` grows by one
+  tool; the pages are embedded, at the server's revision.
+
 - The agents' guide completes what a downstream guide had and ours
   lacked (spec 0561): recipes 7 to 9 in `docs/manual/recipes.md`
   (narrowing a guess further, `findings` on a message with unknown

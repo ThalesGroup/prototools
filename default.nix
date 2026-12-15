@@ -186,6 +186,13 @@ let
         ./git-seriate-fdp/man
         ./prototools-mcp/man
         (pkgs.lib.fileset.fileFilter (f: f.hasExt "md") ./docs/manual/reference)
+        # The agents' guide the server embeds (spec 0562 S2), and the
+        # manual's pages it is made from, which its test compares it with.
+        ./prototools-mcp/guide
+        ./docs/manual/agents.md
+        ./docs/manual/recipes.md
+        ./docs/manual/concepts.md
+        ./docs/manual/glossary.md
         (fixtureFilter ./prototext/fixtures)
         # The fixtures protoback's tests compile with protoc (spec 0488 S4),
         # which customDb compiles too.

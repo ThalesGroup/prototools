@@ -474,3 +474,18 @@ pub struct StoreMigrate {
     /// With `history`, the new history's name.
     pub into: Option<String>,
 }
+
+/// Spec 0562 S3.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub struct Guide {
+    /// A page's name, as the list (a call with no argument) gives it; or a
+    /// link as the pages write it, `guide:PAGE#SECTION`. Absent: the list
+    /// of pages and their sections.
+    pub page: Option<String>,
+    /// A section's anchor, as the list gives it: that section and its
+    /// subsections only.
+    pub section: Option<String>,
+    /// The `cursor` of a previous result, with the same `page` and
+    /// `section`.
+    pub cursor: Option<String>,
+}

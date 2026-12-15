@@ -16,6 +16,7 @@ refused, and how one answer leads to the next call. It assumes the
 
 | question | server tool | command line |
 |---|---|---|
+| How do I use these tools? This chapter, and the recipes | `guide` | |
 | What does the server see: roots, databases, deadlines? | `about` | |
 | Which databases are there; use one for the session | `about`, `use_db` | `-d NAME` with `PROTOTOOLS_CATALOG` |
 | Which schemas does this file carry, and where? | `scan` | `protoscan --origin` |
