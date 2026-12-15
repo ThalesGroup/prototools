@@ -1,0 +1,24 @@
+# prototools-mcp's entry, for a client that reads TOML. The table these
+# keys go under (such as [mcp_servers.prototools]) is the client's.
+command = "prototools-mcp"
+args = ["--root", "."]
+
+# Variants: replace args with one of these, or add env.
+#
+# variant catalog: a catalog of databases, which the model chooses among
+# args = ["--root", ".", "--catalog", "catalog.toml"]
+#
+# variant db: one database, a file or a catalog entry's name
+# args = ["--root", ".", "--db", "shop.db"]
+#
+# variant stores: the store tools too, which read seriation stores
+# args = ["--root", ".", "--stores"]
+#
+# variant roots: files under a second directory too
+# args = ["--root", ".", "--root", "../shared"]
+#
+# variant absolute: a client that doesn't start the server in the workspace; not in a committed file
+# args = ["--root", "/path/to/workspace"]
+#
+# variant env: the database from the environment, beside args
+# env = { PROTOTOOLS_CATALOG = "catalog.toml" }

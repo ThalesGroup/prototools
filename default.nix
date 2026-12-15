@@ -189,6 +189,10 @@ let
         # The agents' guide the server embeds (spec 0562 S2), and the
         # manual's pages it is made from, which its test compares it with.
         ./prototools-mcp/guide
+        # The entry templates and the operator's page, which the server's
+        # package installs and its tests read (spec 0558 S1, S4).
+        ./prototools-mcp/agents
+        ./docs/manual/installing-the-server.md
         ./docs/manual/agents.md
         ./docs/manual/recipes.md
         ./docs/manual/concepts.md

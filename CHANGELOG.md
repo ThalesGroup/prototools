@@ -14,6 +14,15 @@ user of `main`:
 
 ### Changed
 
+- prototools-mcp's entry templates and the operator's page (spec 0558):
+  the package installs `share/doc/prototools-mcp/`, holding
+  `installing-the-server.md` and the server's entry in three forms,
+  with no path in it: `prototools-mcp.json` (strict JSON, for a client
+  that refuses comments), `.jsonc` and `.toml`, the last two with six
+  variants commented out (a catalog, one database, the store tools,
+  several roots, an absolute root, the environment). No installer: a
+  client's own command, or a paste, adds the entry.
+
 - The server serves the agents' guide (spec 0562): a new tool, `guide`,
   lists the manual's pages for agents (`agents`, `recipes`, `concepts`,
   `glossary`) and their sections, and returns a page or a section, cut

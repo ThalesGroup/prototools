@@ -42,5 +42,7 @@ rmcp                = { version = "3.12", default-features = false, features = [
 tokio               = { version = "1", default-features = false, features = ["rt", "io-std", "macros", "sync", "time"] }
 
 [dev-dependencies]
+# The entry templates' TOML form, read by their test (spec 0558).
+toml   = "0.8"
 # A gzip member for the tests (spec 0548), written by flate2's encoder.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

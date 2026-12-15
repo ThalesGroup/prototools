@@ -739,6 +739,16 @@ let
   } (''
     mkdir -p $out/bin
     cp ${workspaceBuild}/bin/prototools-mcp $out/bin/
+    # The operator's page and the entry templates (spec 0558 S4).
+    doc=$out/share/doc/prototools-mcp
+    mkdir -p $doc
+    cp ${workspaceSrc}/docs/manual/installing-the-server.md \
+       ${workspaceSrc}/prototools-mcp/agents/prototools-mcp.json \
+       ${workspaceSrc}/prototools-mcp/agents/prototools-mcp.jsonc \
+       ${workspaceSrc}/prototools-mcp/agents/prototools-mcp.toml $doc/
+    for f in installing-the-server.md prototools-mcp.json prototools-mcp.jsonc prototools-mcp.toml; do
+      test -s $doc/$f
+    done
   '' + whenRunnable ''
     # Its man page, from the binary itself (spec 0556 S6).
     PROTOTOOLS_MCP_GEN_MAN=$out/share/man/man1 $out/bin/prototools-mcp

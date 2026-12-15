@@ -13,6 +13,9 @@ punctuation and code marks dropped, spaces as hyphens, a repeated heading
 suffixed `-1`, `-2`. Links with a scheme (`https:`, `mailto:`) are not
 followed.
 
+A page installed alone (STANDALONE, spec 0558) must hold no relative
+link: nothing beside it would resolve one.
+
 Usage: manual-links.py MANUAL_DIR
 Exit 0 when every link resolves, 1 otherwise (each broken one printed).
 """
@@ -24,6 +27,7 @@ from pathlib import Path
 FENCE = re.compile(r"^```.*?^```[^\n]*$", re.S | re.M)
 CODE = re.compile(r"`[^`\n]*`")
 USAGE = "usage: manual-links.py MANUAL_DIR"
+STANDALONE = {"installing-the-server.md"}
 HEADING = re.compile(r"^#{1,6} +(.*?) *#*$", re.M)
 LINK = re.compile(r"\]\(([^)\s]+)(?: \"[^\"]*\")?\)")
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -65,6 +69,13 @@ def main():
             if SCHEME.match(target):
                 continue
             links += 1
+            if page.name in STANDALONE and page.parent == root:
+                print(
+                    f"{page}: {target}: a page installed alone links nowhere",
+                    file=sys.stderr,
+                )
+                broken += 1
+                continue
             path, _, frag = target.partition("#")
             dest = (page.parent / path).resolve() if path else page.resolve()
             if not dest.exists():

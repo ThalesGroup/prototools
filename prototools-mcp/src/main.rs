@@ -810,3 +810,126 @@ mod inventory {
         );
     }
 }
+
+/// The entry templates (spec 0558): the three forms agree, and every
+/// variant parses with the server's own options.
+#[cfg(test)]
+mod templates {
+    use clap::{CommandFactory, Parser};
+    use serde_json::{json, Value};
+
+    const JSON: &str = include_str!("../agents/prototools-mcp.json");
+    const JSONC: &str = include_str!("../agents/prototools-mcp.jsonc");
+    const TOML: &str = include_str!("../agents/prototools-mcp.toml");
+
+    /// A file's text without its comment lines.
+    fn uncommented(text: &str, mark: &str) -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with(mark))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+
+    fn toml_value(text: &str) -> Value {
+        let t: toml::Table = text.parse().unwrap_or_else(|e| panic!("TOML: {e}"));
+        serde_json::to_value(t).expect("TOML as JSON")
+    }
+
+    /// The variants of a commented form, as S2 writes them: a comment line
+    /// `variant NAME: WHEN`, then the commented field on the next line.
+    fn variants(text: &str, mark: &str, field: impl Fn(&str) -> Value) -> Vec<(String, Value)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix(mark) else {
+                continue;
+            };
+            let Some(head) = rest.trim().strip_prefix("variant ") else {
+                continue;
+            };
+            let (name, when) = head.split_once(": ").expect("variant NAME: WHEN");
+            assert!(!when.trim().is_empty(), "{name}: say when to use it");
+            let next = lines.get(i + 1).expect("the variant's field");
+            let body = next
+                .trim_start()
+                .strip_prefix(mark)
+                .unwrap_or_else(|| panic!("{name}: its field, commented, on the next line"));
+            out.push((name.to_string(), field(body.trim())));
+        }
+        out
+    }
+
+    fn jsonc_variants() -> Vec<(String, Value)> {
+        variants(JSONC, "//", |f| {
+            serde_json::from_str(&format!("{{{f}}}")).unwrap_or_else(|e| panic!("{f}: {e}"))
+        })
+    }
+
+    fn toml_variants() -> Vec<(String, Value)> {
+        variants(TOML, "#", toml_value)
+    }
+
+    /// Test plan 1.
+    #[test]
+    fn templates_agree() {
+        let strict: Value = serde_json::from_str(JSON).expect("strict JSON");
+        assert_eq!(
+            strict,
+            json!({"command": "prototools-mcp", "args": ["--root", "."]})
+        );
+        let commented: Value =
+            serde_json::from_str(&uncommented(JSONC, "//")).expect("the commented JSON");
+        assert_eq!(commented, strict);
+        assert_eq!(toml_value(TOML), strict);
+    }
+
+    /// Test plan 2.
+    #[test]
+    fn variants_agree() {
+        let jsonc = jsonc_variants();
+        assert_eq!(jsonc.len(), 6, "{jsonc:?}");
+        assert_eq!(jsonc, toml_variants());
+    }
+
+    /// Test plan 3.
+    #[test]
+    fn variants_parse() {
+        let strict: Value = serde_json::from_str(JSON).unwrap();
+        assert!(!strict["command"].as_str().unwrap().contains('/'));
+        let read: Vec<String> = super::Cli::command()
+            .get_arguments()
+            .filter_map(|a| a.get_env())
+            .map(|e| e.to_string_lossy().into_owned())
+            .collect();
+        let mut fields = vec![strict];
+        fields.extend(jsonc_variants().into_iter().map(|(_, v)| v));
+        for v in fields {
+            if let Some(args) = v.get("args") {
+                let argv = std::iter::once("prototools-mcp".to_string()).chain(
+                    args.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|a| a.as_str().unwrap().to_string()),
+                );
+                if let Err(e) = super::Cli::try_parse_from(argv) {
+                    panic!("{args}: {e}");
+                }
+            }
+            if let Some(env) = v.get("env") {
+                for name in env.as_object().unwrap().keys() {
+                    assert!(
+                        read.contains(name),
+                        "{name}: not read by the server ({read:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_variant_without_its_field_is_refused() {
+        let broken = "// variant x: when\n\"args\": []\n";
+        let r = std::panic::catch_unwind(|| variants(broken, "//", |_| Value::Null));
+        assert!(r.is_err());
+    }
+}
