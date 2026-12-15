@@ -14,6 +14,12 @@ user of `main`:
 
 ### Changed
 
+- `scripts/check --nix`, the check before every push, also builds the
+  two demo shells, grehack2026's and grpconf2026's, in the quick world
+  (`nix-build -A demo-shells-quick`, spec 0565): a change that breaks a
+  demo now stops the push. Their locks, which had fallen behind
+  `workspace-hack`, are refreshed.
+
 - The server serves the operator's pages beside its guide (spec 0564):
   `--guide-dir DIR` (repeatable; `PROTOTOOLS_GUIDE_DIR`), every `*.md` in
   DIR a page. `guide` lists them after the server's, `source:

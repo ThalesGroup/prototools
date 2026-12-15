@@ -10,7 +10,8 @@
 #                    pyo3 extensions deployed first when stale
 #                    (scripts/deploy-extensions)
 #   check --nix      the quick world's CI, after the preflight: ci-quick,
-#                    then its siblings pypi-quick and crates-io; a push is
+#                    then its siblings pypi-quick and crates-io, then the
+#                    demo shells (demo-shells-quick, spec 0565); a push is
 #                    decided on it (spec 0525)
 #   check --nix --announce
 #                    the same, then roots what it built under
@@ -278,6 +279,11 @@ case $mode in
     # worlds). A push is decided here; --release is for a tagged release.
     nix_step "nix-build -A pypi-quick"
     nix_step "nix-build -A crates-io"
+    # The demo shells (spec 0565): not in ci, so that GitHub's runners don't
+    # build them; here, so that a change that breaks a demo (a lock of its
+    # own left behind) stops the push. On ci-quick's tools: store hits but
+    # for the demos' own parts.
+    nix_step "nix-build -A demo-shells-quick"
     echo "== CI-QUICK PASSED ($((SECONDS - start)) s)"
     if [ "$announce" = 1 ]; then
       # The announced revision's quick world, rooted against garbage

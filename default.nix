@@ -1477,6 +1477,14 @@ let
     inherit (rust) protoscan;
   };
 
+  # Both demo shells, built (spec 0565): the game, bobapp, the decks and the
+  # tools they carry. Neither is a ci member; scripts/check --nix builds
+  # them before every push, in the quick world (demo-shells-quick).
+  demoShellsBuilt = pkgs.linkFarmFromDrvs "demo-shells" [
+    demoShells.grehack2026-shell
+    demoShells.grpconf2026-shell
+  ];
+
   # ---------------------------------------------------------------------------
   # CI targets
   #
@@ -1823,6 +1831,12 @@ builtins.mapAttrs
   release-shell        = releaseShell;
   grehack2026-shell    = demoShells.grehack2026-shell;
   grpconf2026-shell    = demoShells.grpconf2026-shell;
+  demo-shells          = demoShellsBuilt;
+  # The same in the quick world, on ci-quick's tools: what scripts/check
+  # --nix builds after crates-io, so that a change breaking a demo stops a
+  # push (spec 0565).
+  demo-shells-quick    = if cargoProfile == "quick" then demoShellsBuilt
+                         else (import ./default.nix (args // { cargoProfile = "quick"; })).demo-shells;
   teleprompt           = demoShells.teleprompt;
   wkt-db               = wktDb;
   prototext-fixtures   = prototextFixtures;
