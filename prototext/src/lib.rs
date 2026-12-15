@@ -313,7 +313,7 @@ pub enum Command {
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
         /// hexadecimal with 0x), or any origin protoscan --origin prints,
         /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
-        /// snappy and class layers.
+        /// snappy, class and py layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -378,7 +378,7 @@ pub enum Command {
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
         /// hexadecimal with 0x), or any origin protoscan --origin prints,
         /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
-        /// snappy and class layers.
+        /// snappy, class and py layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -421,7 +421,7 @@ pub enum Command {
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
         /// hexadecimal with 0x), or any origin protoscan --origin prints,
         /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
-        /// snappy and class layers.
+        /// snappy, class and py layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",
@@ -455,7 +455,7 @@ pub enum Command {
         /// file's byte range, FILE@START..END (END exclusive; decimal, or
         /// hexadecimal with 0x), or any origin protoscan --origin prints,
         /// inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli,
-        /// snappy and class layers.
+        /// snappy, class and py layers.
         /// When absent, reads from stdin.
         #[arg(
             value_name = "PATH",

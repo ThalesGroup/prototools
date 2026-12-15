@@ -16,6 +16,7 @@
 //! that prototext, protolens and the server can read origins.
 
 pub mod class;
+pub mod python;
 mod snappy;
 
 use std::ops::Range;
@@ -56,6 +57,9 @@ pub enum MemberKind {
     /// A Java class file's string constants, decoded (spec 0481 S4): a
     /// transform of the whole enclosing buffer, written without an offset.
     Class,
+    /// A Python module's string literals, decoded (spec 0563): a transform
+    /// of the whole enclosing buffer, written without an offset.
+    Python,
     /// A zstd frame (spec 0548 S9).
     Zstd,
     /// A brotli stream, which has no magic: read only where named.
@@ -92,6 +96,7 @@ impl Origin {
                 MemberKind::Zip { name } => format!("zip@{}!{}", layer.at, escape(name)),
                 MemberKind::Gzip => format!("gzip@{}", layer.at),
                 MemberKind::Class => "class".into(),
+                MemberKind::Python => "py".into(),
                 MemberKind::Zstd => format!("zstd@{}", layer.at),
                 MemberKind::Brotli => format!("brotli@{}", layer.at),
                 MemberKind::Snappy => format!("snappy@{}", layer.at),
@@ -119,10 +124,14 @@ impl Origin {
         }
         let mut parts = text.split('!');
         while let Some(part) = parts.next() {
-            if part == "class" {
+            if part == "class" || part == "py" {
                 layers.push(Layer {
                     at: 0,
-                    kind: MemberKind::Class,
+                    kind: if part == "class" {
+                        MemberKind::Class
+                    } else {
+                        MemberKind::Python
+                    },
                 });
                 continue;
             }
@@ -564,6 +573,10 @@ pub fn read_layer(data: &[u8], layer: &Layer, max: usize) -> Result<Vec<u8>, Str
         MemberKind::Class => match class::read(data) {
             class::Read::Class(strings) => Ok(strings.concat()),
             _ => Err(failed("not a class file with string constants")),
+        },
+        MemberKind::Python => match python::read(data) {
+            python::Read::Module(literals) => Ok(literals.concat()),
+            python::Read::NotPython => Err(failed("not a Python module")),
         },
         MemberKind::Zstd => {
             let input = data.get(at..).ok_or_else(|| failed("past the end"))?;

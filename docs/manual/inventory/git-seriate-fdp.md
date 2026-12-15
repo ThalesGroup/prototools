@@ -28,7 +28,7 @@ Help: `-h` 23 lines, `--help` 56 lines; spec numbers in `--help`: 0.
 | `group` | `--group` |  | `NAME` |  |  |  |  | What to extract again to refresh this snapshot |
 | `metadata` | `--meta` |  | `KEY=VALUE` |  |  |  | repeatable | KEY=VALUE, shown, never interpreted; repeatable |
 | `increasing_field_numbers` | `--increasing-field-numbers` |  |  | `false` |  |  |  | Require fields in number order, as protoc writes them: for inputs known to come from protoc |
-| `inflate` | `--inflate` |  |  | `false` |  |  |  | Look into zip, gzip and zstd members and Java class files too, nested up to 3 deep. Each descriptor found in one records its origin; changes what a snapshot holds, so a choice to make once for a history |
+| `inflate` | `--inflate` |  |  | `false` |  |  |  | Look into zip, gzip and zstd members, Java class files and Python modules too, nested up to 3 deep. Each descriptor found in one records its origin; changes what a snapshot holds, so a choice to make once for a history |
 | `tar_out` | `--tar-out` |  | `FILE` |  |  |  |  | Write the snapshots as an archive of a bare repository to FILE, or to standard output for -, instead of into a repository: none is needed (unpack with `mkdir r.git && tar xf FILE -C r.git`) |
 | `split` | `--split` |  | `HOW` | `sets` | `sets`, `none` |  |  | `sets`: each framed set an input embeds is a snapshot of its own, `<input>!set@<start>`, the rest keeping the input's identity; `none`: each input whole |
 | `as_one` | `--as-one` |  | `ID` |  |  |  |  | One snapshot of every file, named ID: the files are one build, such as a runfiles tree's modules |

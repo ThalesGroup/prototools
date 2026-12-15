@@ -210,8 +210,9 @@ reads a place.
 ## 2. The schemas inside a compressed member
 
 A program ships its descriptors in an archive. `scan` with `inflate`
-looks into zip, gzip and zstd members and Java class files, and gives
-each descriptor's place through the member:
+looks into zip, gzip and zstd members, Java class files and Python
+modules (protoc's `_pb2.py`, whose literals hold the descriptors), and
+gives each descriptor's place through the member:
 
 ```mcp
 $ prototools-mcp --root . --db shop.db
@@ -235,6 +236,7 @@ $ prototools-mcp --root . --db shop.db
     "gzip": 0,
     "zstd": 0,
     "class": 0,
+    "python": 0,
     "skipped": 0
   },
   "skipped": []

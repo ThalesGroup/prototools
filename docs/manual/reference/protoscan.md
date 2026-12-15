@@ -8,7 +8,7 @@ protoscan [OPTIONS] <FILE>
 
 Find the protobuf descriptors embedded in a binary.
 
-Prints the file name of each FileDescriptorProto found in FILE, in order. With --out-dir, also writes each one to DIR/<name>, its .proto suffix replaced by .pb, creating directories as needed, and an index of where each came from (--origins-out). With --inflate, also looks into zip, gzip and zstd members and Java class files, nested up to 3 deep.
+Prints the file name of each FileDescriptorProto found in FILE, in order. With --out-dir, also writes each one to DIR/<name>, its .proto suffix replaced by .pb, creating directories as needed, and an index of where each came from (--origins-out). With --inflate, also looks into zip, gzip and zstd members, Java class files and Python modules, nested up to 3 deep.
 
 Exit status: 0 when the scan ran, whatever it found; 1 when FILE can't be read, a descriptor can't be written, or one would overwrite the index; 2 for a usage error.
 
@@ -19,7 +19,7 @@ On stderr, two line forms are stable until 1.0, for scripts: `skipped PLACE: REA
 - `FILE`: The binary to scan; `-` reads standard input
 - `-O, --out-dir DIR`: Write each descriptor found under DIR, as <name>.pb, and the index (--origins-out)
 - `--origins-out FILE`: With --out-dir, write the index to FILE (by default DIR/origins.tsv): one line per descriptor found, in scan order, with no header, its name, its origin and the file it is in under DIR, tab-separated; a tab, a newline or a backslash in a name or an origin written `\t`, `\n`, `\\`. Given, it also stops the listing on stdout, which --out-dir drops at 1.0
-- `--inflate`: Look into zip, gzip and zstd members and Java class files too, nested up to 3 deep.
+- `--inflate`: Look into zip, gzip and zstd members, Java class files and Python modules (`*.py` in an archive, read for their literals) too, nested up to 3 deep.
 
   Members skipped (encrypted, another compression method, a limit reached) are reported on standard error.
 - `--max-member MIB`: With --inflate, the most one member may inflate to, in MiB: a larger one is skipped (`member-limit`). Memory follows it (default `256`)

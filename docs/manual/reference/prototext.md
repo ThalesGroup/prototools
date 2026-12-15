@@ -57,7 +57,7 @@ For scripts, the Python package prototext_codec_lib has decode_fields(): the fie
 - `--candidates GLOB`: Rank only types whose full name matches GLOB (`foo.bar.*`, `*.Config`; `*` any run of characters, `?` one), repeatable. A verdict is then one among these types only
 - `--candidate-files GLOB`: Rank only types defined in a file whose name matches GLOB (`foo/bar/*.proto`), repeatable; with --candidates, a type matching either is a candidate
 - `--field PATH`: Decode only this field, a path of field numbers (`3[2]/1`; `3` is `3[0]`), as its own type: what FILE@START..END --type T prints for its payload. One binary input file
-- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin
+- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin
 
 ## `prototext encode`
 
@@ -91,7 +91,7 @@ Requires a DB-backed descriptor (hopcroft.rkyv must be present).
 - `--no-packing-penalty`: Do not charge records whose packing contradicts the schema's declaration. By default such a record scores net zero, which is right when blobs and schemas come from the same build; turn it off for a corpus whose writers ignore the declaration
 - `--candidates GLOB`: Rank only types whose full name matches GLOB (`foo.bar.*`, `*.Config`; `*` any run of characters, `?` one), repeatable. A verdict is then one among these types only
 - `--candidate-files GLOB`: Rank only types defined in a file whose name matches GLOB (`foo/bar/*.proto`), repeatable; with --candidates, a type matching either is a candidate
-- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin
+- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin
 
 ## `prototext score`
 
@@ -109,7 +109,7 @@ Requires a DB-backed descriptor (hopcroft.rkyv must be present).
 - `--assume-binary`: Treat PATH arguments as raw binary protobuf; skip #@ prototext auto-detection on the input files
 - `--no-expand-any`: Suppress google.protobuf.Any expansion; score value as plain bytes
 - `--no-packing-penalty`: Do not charge records whose packing contradicts the schema's declaration. By default such a record scores net zero, which is right when blobs and schemas come from the same build; turn it off for a corpus whose writers ignore the declaration
-- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin
+- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin
 
 ## `prototext is-canonical`
 
@@ -123,7 +123,7 @@ Report, per file, whether the blob is canonically encoded: a `canonical`/`anomal
 
 - `-t, --type NAME`: Decode as this fully-qualified message type. Without it, the type is inferred when a DB-backed descriptor is present, else the blob is read raw (wire-level anomalies only)
 - `--assume-binary`: Treat PATH arguments as raw binary protobuf; skip #@ prototext auto-detection on the input files
-- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin
+- `PATH`: Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin
 
 ## Exit status
 

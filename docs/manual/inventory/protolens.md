@@ -31,7 +31,7 @@ Help: `-h` 22 lines, `--help` 105 lines; spec numbers in `--help`: 0.
 | `no_script` | `--no-script` |  |  | `false` |  |  | global | Do not look for a script beside the blob |
 | `no_packing_penalty` | `--no-packing-penalty` |  |  | `false` |  |  | global | Do not charge records whose packing contradicts the schema's declaration. By default such a record scores net zero, which is right when blobs and schemas come from the same build; turn it off for a corpus whose writers ignore the declaration |
 | `script_height` | `--script-height` |  | `N` |  |  |  | global | Rows for the script pane, overriding its computed height: the script's tallest step, at most a third of the terminal |
-| `blob_arg` | `position 1` |  | `BLOB` |  |  |  |  | Binary protobuf to open in the interface, or a file's byte range, BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class). A subcommand takes its BLOB after its name |
+| `blob_arg` | `position 1` |  | `BLOB` |  |  |  |  | Binary protobuf to open in the interface, or a file's byte range, BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py). A subcommand takes its BLOB after its name |
 
 ## `protolens export`
 

@@ -280,7 +280,7 @@ struct Cli {
     /// Binary protobuf to open in the interface, or a file's byte range,
     /// BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x),
     /// or any origin protoscan --origin prints, inside a member:
-    /// BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class). A
+    /// BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py). A
     /// subcommand takes its BLOB after its name.
     #[arg(value_name = "BLOB", add = ArgValueCompleter::new(complete::complete_any_path))]
     blob_arg: Option<PathBuf>,

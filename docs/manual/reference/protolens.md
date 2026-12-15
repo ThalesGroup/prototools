@@ -43,7 +43,7 @@ Enable shell completion: bash:  source <(PROTOLENS_COMPLETE=bash protolens) zsh:
 - `--no-script`: Do not look for a script beside the blob
 - `--no-packing-penalty`: Do not charge records whose packing contradicts the schema's declaration. By default such a record scores net zero, which is right when blobs and schemas come from the same build; turn it off for a corpus whose writers ignore the declaration
 - `--script-height N`: Rows for the script pane, overriding its computed height: the script's tallest step, at most a third of the terminal
-- `BLOB`: Binary protobuf to open in the interface, or a file's byte range, BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class). A subcommand takes its BLOB after its name
+- `BLOB`: Binary protobuf to open in the interface, or a file's byte range, BLOB@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: BLOB@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py). A subcommand takes its BLOB after its name
 
 ## `protolens export`
 

@@ -167,6 +167,7 @@ impl LongEngine {
                 "gzip": members.gzip,
                 "zstd": members.zstd,
                 "class": members.class,
+                "python": members.python,
                 "skipped": members.skipped,
             });
             out["skipped"] = Value::Array(skipped);

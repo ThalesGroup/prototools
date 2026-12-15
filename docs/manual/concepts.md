@@ -19,8 +19,8 @@ to print a message as text or to check its fields; we use them to get
 the schema back.
 
 - **protoscan** finds descriptors in any file: a program, a library, an
-  archive. With `--inflate` it looks inside zip, gzip and zstd members
-  and Java class files too.
+  archive. With `--inflate` it looks inside zip, gzip and zstd members,
+  Java class files and Python modules too.
 - **protoback** turns descriptors back into `.proto` files.
 
 ## Databases and the scoring graph
@@ -72,7 +72,9 @@ Every tool that reads bytes takes them where they are, as a *place*:
   prints it, such as `app.jar@zip@7340032!assets/api.binpb!88..4210`
   (in the zip member at offset 7340032, named `assets/api.binpb`, bytes
   88 to 4210), or `firmware.bin@gzip@16!0..1536`. The layers are `zip`,
-  `gzip`, `zstd`, `brotli`, `snappy` and `class`.
+  `gzip`, `zstd`, `brotli`, `snappy`, `class` (a Java class file's
+  strings) and `py` (a Python module's string literals, where protoc's
+  `_pb2.py` keeps each descriptor).
 
 What one tool prints as a place, the next takes as its input: protoscan
 finds a descriptor, prototext decodes it, and the server's `decode`

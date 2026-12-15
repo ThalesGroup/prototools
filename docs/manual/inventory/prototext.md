@@ -43,7 +43,7 @@ Help: `-h` 31 lines, `--help` 83 lines; spec numbers in `--help`: 0.
 | `types` | `--candidates` |  | `GLOB` |  |  |  | repeatable | Rank only types whose full name matches GLOB (`foo.bar.*`, `*.Config`; `*` any run of characters, `?` one), repeatable. A verdict is then one among these types only |
 | `files` | `--candidate-files` |  | `GLOB` |  |  |  | repeatable | Rank only types defined in a file whose name matches GLOB (`foo/bar/*.proto`), repeatable; with --candidates, a type matching either is a candidate |
 | `field` | `--field` |  | `PATH` |  |  |  |  | Decode only this field, a path of field numbers (`3[2]/1`; `3` is `3[0]`), as its own type: what FILE@START..END --type T prints for its payload. One binary input file |
-| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin |
+| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin |
 
 ## `prototext encode`
 
@@ -71,7 +71,7 @@ Help: `-h` 23 lines, `--help` 56 lines; spec numbers in `--help`: 0.
 | `no_packing_penalty` | `--no-packing-penalty` |  |  | `false` |  |  |  | Do not charge records whose packing contradicts the schema's declaration. By default such a record scores net zero, which is right when blobs and schemas come from the same build; turn it off for a corpus whose writers ignore the declaration |
 | `types` | `--candidates` |  | `GLOB` |  |  |  | repeatable | Rank only types whose full name matches GLOB (`foo.bar.*`, `*.Config`; `*` any run of characters, `?` one), repeatable. A verdict is then one among these types only |
 | `files` | `--candidate-files` |  | `GLOB` |  |  |  | repeatable | Rank only types defined in a file whose name matches GLOB (`foo/bar/*.proto`), repeatable; with --candidates, a type matching either is a candidate |
-| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin |
+| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin |
 
 ## `prototext score`
 
@@ -85,7 +85,7 @@ Help: `-h` 20 lines, `--help` 47 lines; spec numbers in `--help`: 0.
 | `assume_binary` | `--assume-binary` |  |  | `false` |  |  |  | Treat PATH arguments as raw binary protobuf; skip #@ prototext auto-detection on the input files |
 | `no_expand_any` | `--no-expand-any` |  |  | `false` |  |  |  | Suppress google.protobuf.Any expansion; score value as plain bytes |
 | `no_packing_penalty` | `--no-packing-penalty` |  |  | `false` |  |  |  | Do not charge records whose packing contradicts the schema's declaration. By default such a record scores net zero, which is right when blobs and schemas come from the same build; turn it off for a corpus whose writers ignore the declaration |
-| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin |
+| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin |
 
 ## `prototext is-canonical`
 
@@ -97,5 +97,5 @@ Help: `-h` 16 lines, `--help` 38 lines; spec numbers in `--help`: 0.
 |---|---|---|---|---|---|---|---|---|
 | `type` | `-t`, `--type` |  | `NAME` |  |  |  |  | Decode as this fully-qualified message type. Without it, the type is inferred when a DB-backed descriptor is present, else the blob is read raw (wire-level anomalies only) |
 | `assume_binary` | `--assume-binary` |  |  | `false` |  |  |  | Treat PATH arguments as raw binary protobuf; skip #@ prototext auto-detection on the input files |
-| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy and class layers. When absent, reads from stdin |
+| `paths` | `position 1` |  | `PATH` |  |  |  | repeatable, several | Input files, glob patterns, or directories (recursive), or a file's byte range, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin protoscan --origin prints, inside a member: FILE@gzip@16!0..12; zip, gzip, zstd, brotli, snappy, class and py layers. When absent, reads from stdin |
 

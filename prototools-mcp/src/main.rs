@@ -253,7 +253,7 @@ impl Server {
 
     /// Spec 0555 S1.
     #[tool(
-        description = "Find the protobuf descriptors (FileDescriptorProto) embedded in a binary, as protoscan: each one's file name and its place, FILE@ORIGIN, which guess_type, decode and findings take back. With `inflate`, also inside zip, gzip and zstd members and Java class files, with the members read and those skipped. A whole file of any size; this runs beside the other tools, under the long deadline."
+        description = "Find the protobuf descriptors (FileDescriptorProto) embedded in a binary, as protoscan: each one's file name and its place, FILE@ORIGIN, which guess_type, decode and findings take back. With `inflate`, also inside zip, gzip and zstd members, Java class files and Python modules, with the members read and those skipped. A whole file of any size; this runs beside the other tools, under the long deadline."
     )]
     async fn scan(&self, Parameters(a): Parameters<Scan>) -> Result<CallToolResult, ErrorData> {
         Ok(self.long_call("scan", LongCall::Scan(a)).await)

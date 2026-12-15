@@ -14,6 +14,16 @@ user of `main`:
 
 ### Changed
 
+- `--inflate` reads Python modules (spec 0563): a zip member named
+  `*.py` is read for its string literals, without running anything,
+  and a descriptor that is one literal's whole value is found, through
+  a new layer, `py` (`wheel.whl@zip@N!pkg/x_pb2.py!py!0..290`). That is
+  where protoc's `_pb2.py` keeps each file's descriptor, so wheels now
+  give their schemas. protoscan's closing line adds `, python N` when
+  some module was read; the server's `scan` counts `python`. With
+  `git seriate-fdp extract --inflate`, a wheel's snapshot holds more
+  descriptors than before.
+
 - prototools-mcp's entry templates and the operator's page (spec 0558):
   the package installs `share/doc/prototools-mcp/`, holding
   `installing-the-server.md` and the server's entry in three forms,

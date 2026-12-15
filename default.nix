@@ -208,6 +208,9 @@ let
         # which only fdpScanCorpusCheck runs.
         (pkgs.lib.fileset.fileFilter (f: f.hasExt "bin" || f.hasExt "json")
           ./fdp-scan/tests/corpus)
+        # protoc's Python modules, which fdp-scan/tests/inflate.rs reads
+        # through the py layer (spec 0563).
+        ./fdp-scan/tests/python
         # seriation's corpora (spec 0451 S5, S6): the generator's parameters
         # and the expected orders, which `seriation/tests/corpora.rs` reads;
         # the corpora themselves it regenerates.

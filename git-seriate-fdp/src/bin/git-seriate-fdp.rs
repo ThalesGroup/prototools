@@ -42,8 +42,8 @@ enum Fdp {
         /// inputs known to come from protoc.
         #[arg(long)]
         increasing_field_numbers: bool,
-        /// Look into zip, gzip and zstd members and Java class files too,
-        /// nested up to 3 deep. Each descriptor found in one records its
+        /// Look into zip, gzip and zstd members, Java class files and
+        /// Python modules too, nested up to 3 deep. Each descriptor found in one records its
         /// origin; changes what a snapshot holds, so a choice to make once
         /// for a history.
         #[arg(long)]

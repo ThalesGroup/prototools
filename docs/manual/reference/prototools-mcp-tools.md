@@ -39,7 +39,7 @@ Parameters:
 - `cursor` (string or null): The `cursor` of a previous result, with the same arguments.
 - `db` (string or null): The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root).
 - `BlobArg`: Bytes to read: exactly one of `path`, `base64` or `hex`.
-  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers). A relative path is relative to the server's first root.
+  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py layers). A relative path is relative to the server's first root.
   - `base64` (string or null): The bytes in base64.
   - `hex` (string or null): The bytes in hexadecimal; spaces are ignored.
 
@@ -62,7 +62,7 @@ Parameters:
 - `cursor` (string or null): The `cursor` of a previous result, with the same arguments.
 - `db` (string or null): The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root).
 - `BlobArg`: Bytes to read: exactly one of `path`, `base64` or `hex`.
-  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers). A relative path is relative to the server's first root.
+  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py layers). A relative path is relative to the server's first root.
   - `base64` (string or null): The bytes in base64.
   - `hex` (string or null): The bytes in hexadecimal; spaces are ignored.
 
@@ -78,7 +78,7 @@ Parameters:
 - `candidate_files` (array of string or null): Rank only types defined in a file matching one of these globs (`foo/bar/*.proto`); with `candidates`, a type matching either is one.
 - `db` (string or null): The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root).
 - `BlobArg`: Bytes to read: exactly one of `path`, `base64` or `hex`.
-  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers). A relative path is relative to the server's first root.
+  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py layers). A relative path is relative to the server's first root.
   - `base64` (string or null): The bytes in base64.
   - `hex` (string or null): The bytes in hexadecimal; spaces are ignored.
 
@@ -110,20 +110,20 @@ Parameters:
 - `type` (string or null): The message type, fully qualified; guessed when absent and the database has a scoring graph, else the blob is read without one.
 - `db` (string or null): The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root).
 - `BlobArg`: Bytes to read: exactly one of `path`, `base64` or `hex`.
-  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers). A relative path is relative to the server's first root.
+  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py layers). A relative path is relative to the server's first root.
   - `base64` (string or null): The bytes in base64.
   - `hex` (string or null): The bytes in hexadecimal; spaces are ignored.
 
 ## `scan`
 
-Find the protobuf descriptors (FileDescriptorProto) embedded in a binary, as protoscan: each one's file name and its place, FILE@ORIGIN, which guess_type, decode and findings take back. With `inflate`, also inside zip, gzip and zstd members and Java class files, with the members read and those skipped. A whole file of any size; this runs beside the other tools, under the long deadline.
+Find the protobuf descriptors (FileDescriptorProto) embedded in a binary, as protoscan: each one's file name and its place, FILE@ORIGIN, which guess_type, decode and findings take back. With `inflate`, also inside zip, gzip and zstd members, Java class files and Python modules, with the members read and those skipped. A whole file of any size; this runs beside the other tools, under the long deadline.
 
 Parameters:
 
 - `path` (string or null): A whole file under the server's roots, of any size; a relative path is relative to the server's first root. Or give `base64` or `hex`.
 - `base64` (string or null): The bytes in base64.
 - `hex` (string or null): The bytes in hexadecimal; spaces are ignored.
-- `inflate` (boolean or null, default `false`): Look into zip, gzip and zstd members and Java class files too, nested up to 3 deep.
+- `inflate` (boolean or null, default `false`): Look into zip, gzip and zstd members, Java class files and Python modules too, nested up to 3 deep.
 - `max_member` (integer or null, default `256`): With `inflate`, the most one member may inflate to, in MiB.
 - `max_total` (integer or null, default `1024`): With `inflate`, the most the input may inflate to in all, in MiB.
 - `limit` (integer or null, default `500`): Descriptors per result; `cursor` continues.
@@ -141,7 +141,7 @@ Parameters:
 - `packing_penalty` (boolean or null, default `true`): Count records whose encoding contradicts their declared packing.
 - `db` (string or null): The database for this call instead of the session's: a catalog entry's name, or a descriptor set or a directory as `protoback --db-out` writes it (a relative path is relative to the server's first root).
 - `BlobArg`: Bytes to read: exactly one of `path`, `base64` or `hex`.
-  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers). A relative path is relative to the server's first root.
+  - `path` (string or null): A file under the server's roots, or a byte range of one, FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or any origin `protoscan --origin` prints, inside a member: FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py layers). A relative path is relative to the server's first root.
   - `base64` (string or null): The bytes in base64.
   - `hex` (string or null): The bytes in hexadecimal; spaces are ignored.
 

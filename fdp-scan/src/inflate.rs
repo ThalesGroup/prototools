@@ -13,6 +13,7 @@
 use memchr::memmem;
 use prototext_graph::score::load::LoadedGraph;
 use prototools_members::class::{self, Read};
+use prototools_members::python;
 pub use prototools_members::{escape, Layer, MemberKind, Origin};
 use prototools_members::{
     gzip_check, gzip_header, zip_check, zip_header, Decoded, ZipHeader, CHUNK, GZIP, ZIP_ENCRYPTED,
@@ -61,6 +62,9 @@ pub enum SkipReason {
     /// no constant pool that parses (spec 0481 S1): not scanned raw either,
     /// its raw bytes being what truncates descriptors.
     ClassFile,
+    /// A member named `*.py` that isn't UTF-8 text, or holds a string that
+    /// doesn't end (spec 0563 S1): not read as Python, nor scanned raw.
+    PythonFile,
     /// A descriptor in a class file's strings that doesn't start and end
     /// where string constants do: reassembled wrong, so not kept (spec 0481
     /// S3). Its range is in the decoded strings.
@@ -82,6 +86,7 @@ impl SkipReason {
             SkipReason::MemberLimit => "member-limit".into(),
             SkipReason::InputLimit => "input-limit".into(),
             SkipReason::ClassFile => "class-file".into(),
+            SkipReason::PythonFile => "python-file".into(),
             SkipReason::Cut { name, .. } => format!("cut {}", escape(name)),
         }
     }
@@ -126,6 +131,8 @@ pub struct Members {
     pub gzip: usize,
     pub zstd: usize,
     pub class: usize,
+    /// Python modules read for their literals (spec 0563).
+    pub python: usize,
     pub skipped: usize,
 }
 
@@ -138,6 +145,7 @@ impl Members {
                 Some(MemberKind::Zip { .. }) => self.zip += 1,
                 Some(MemberKind::Gzip) => self.gzip += 1,
                 Some(MemberKind::Class) => self.class += 1,
+                Some(MemberKind::Python) => self.python += 1,
                 Some(MemberKind::Zstd) => self.zstd += 1,
                 // Never found by the walk: read only where an origin names
                 // them (spec 0548 N4).
@@ -153,7 +161,7 @@ impl Members {
 
     /// Whether any member was read.
     pub fn any(&self) -> bool {
-        self.zip + self.gzip + self.class + self.zstd > 0
+        self.zip + self.gzip + self.class + self.python + self.zstd > 0
     }
 }
 
@@ -165,6 +173,11 @@ impl std::fmt::Display for Members {
                 "members read: zip {}, gzip {}, zstd {}, class {}",
                 self.zip, self.gzip, self.zstd, self.class
             )?;
+            // Only when some were read: the line stays as it was for every
+            // input that holds none (spec 0563 S5).
+            if self.python > 0 {
+                write!(f, ", python {}", self.python)?;
+            }
         } else {
             write!(f, "members read: none")?;
         }
@@ -286,6 +299,18 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
             Read::Broken => return self.skipped(origin, SkipReason::ClassFile),
             Read::NotClass if named_class => return self.skipped(origin, SkipReason::ClassFile),
             Read::NotClass => {}
+        }
+        // A Python module, by its name (spec 0563 S1): its text holds no
+        // descriptor bytes, its literals may.
+        let named_python = matches!(
+            origin.layers.last(),
+            Some(Layer { kind: MemberKind::Zip { name }, .. }) if name.ends_with(b".py")
+        );
+        if named_python {
+            return match python::read(data) {
+                python::Read::Module(literals) => self.python_module(data, literals, origin),
+                python::Read::NotPython => self.skipped(origin, SkipReason::PythonFile),
+            };
         }
         let headers = headers(data);
         let deep = depth >= self.limits.max_depth;
@@ -596,21 +621,56 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
         }
     }
 
-    /// A class file (spec 0481 S3): its raw bytes visited with nothing
-    /// found, then its decoded strings, keeping only the descriptors that
-    /// fill a run of string constants exactly, in protoc's part sizes.
+    /// A class file (spec 0481 S3): its decoded strings, keeping only the
+    /// descriptors that fill a run of string constants exactly, in
+    /// protoc's part sizes.
     fn class_file(&mut self, data: &[u8], strings: Vec<Vec<u8>>, origin: &mut Origin) {
+        self.decoded(
+            data,
+            strings,
+            MemberKind::Class,
+            class::protoc_shape,
+            origin,
+        );
+    }
+
+    /// A Python module (spec 0563 S3): its literals' values, keeping only
+    /// the descriptors that are one literal's whole value, as protoc writes
+    /// them.
+    fn python_module(&mut self, data: &[u8], literals: Vec<Vec<u8>>, origin: &mut Origin) {
+        self.decoded(
+            data,
+            literals,
+            MemberKind::Python,
+            |run| run.len() == 1,
+            origin,
+        );
+    }
+
+    /// A member read as parts decoded from it (a class file's strings, a
+    /// Python module's literals): its raw bytes visited with nothing found,
+    /// then the parts, joined, scanned under the layer `kind`. A descriptor
+    /// counts when it spans whole parts whose lengths `fits`; one that
+    /// doesn't is reported cut.
+    fn decoded(
+        &mut self,
+        data: &[u8],
+        parts: Vec<Vec<u8>>,
+        kind: MemberKind,
+        fits: fn(&[usize]) -> bool,
+        origin: &mut Origin,
+    ) {
         let mut decoded = Vec::new();
         let mut bounds = vec![0];
-        for part in strings {
+        for part in parts {
             decoded.extend_from_slice(&part);
             bounds.push(decoded.len());
         }
-        // What is offered is what would be scanned: the decoded strings.
-        // Declined, the class file gets no visit at all (spec 0482 S2, S3).
+        // What is offered is what would be scanned: the decoded parts.
+        // Declined, the member gets no visit at all (spec 0482 S2, S3).
         origin.layers.push(Layer {
             at: 0,
-            kind: MemberKind::Class,
+            kind: kind.clone(),
         });
         let accepted = (self.scan)(origin, &decoded);
         origin.layers.pop();
@@ -622,10 +682,10 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
             data,
             explained: &Explained::default(),
         });
-        // Empty strings would give a part of length 0 inside a run.
+        // Empty parts would give a part of length 0 inside a run.
         bounds.dedup();
-        // A descriptor counts if it fills a run of strings exactly, cut as
-        // protoc cuts it (spec 0481 S3).
+        // A descriptor counts if it fills a run of parts exactly, cut as
+        // protoc cuts it (specs 0481 S3, 0563 S3).
         let whole_run = |start: usize, end: usize| {
             let (Ok(first), Ok(last)) = (bounds.binary_search(&start), bounds.binary_search(&end))
             else {
@@ -635,7 +695,7 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
                 .windows(2)
                 .map(|w| w[1] - w[0])
                 .collect();
-            class::protoc_shape(&lengths)
+            fits(&lengths)
         };
         let mut explained =
             scan_explained_with_options(&decoded, self.graph, self.root, self.options);
@@ -644,10 +704,7 @@ impl<S: FnMut(&Origin, &[u8]) -> bool, F: FnMut(Visit<'_>)> Walk<'_, S, F> {
             .iter()
             .partition(|&&(start, end)| whole_run(start, end));
         explained.found = whole;
-        origin.layers.push(Layer {
-            at: 0,
-            kind: MemberKind::Class,
-        });
+        origin.layers.push(Layer { at: 0, kind });
         (self.visit)(Visit::Scanned {
             origin,
             data: &decoded,

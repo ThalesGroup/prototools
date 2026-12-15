@@ -14,7 +14,7 @@ pub struct BlobArg {
     /// A file under the server's roots, or a byte range of one,
     /// FILE@START..END (END exclusive; decimal, or hexadecimal with 0x), or
     /// any origin `protoscan --origin` prints, inside a member:
-    /// FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class layers).
+    /// FILE@gzip@16!0..12 (zip, gzip, zstd, brotli, snappy, class, py layers).
     /// A relative path is relative to the server's first root.
     pub path: Option<String>,
     /// The bytes in base64.
@@ -227,8 +227,8 @@ pub struct Scan {
     pub base64: Option<String>,
     /// The bytes in hexadecimal; spaces are ignored.
     pub hex: Option<String>,
-    /// Look into zip, gzip and zstd members and Java class files too,
-    /// nested up to 3 deep.
+    /// Look into zip, gzip and zstd members, Java class files and Python
+    /// modules too, nested up to 3 deep.
     #[schemars(extend("default" = false))]
     pub inflate: Option<bool>,
     /// With `inflate`, the most one member may inflate to, in MiB.

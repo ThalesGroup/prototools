@@ -661,3 +661,99 @@ fn the_predicate_sees_decoded_class_strings() {
         .iter()
         .all(|line| line.starts_with("offered ")));
 }
+
+// ── Python modules (spec 0563) ─────────────────────────────────────────────
+
+/// A protoc-made module (tests/python/README.md).
+fn python_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/python")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// `bytes` as a Python literal's body, as protoc escapes it.
+fn py_escaped(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| match b {
+            b'\\' => "\\\\".to_string(),
+            b'\'' => "\\'".to_string(),
+            b'\n' => "\\n".to_string(),
+            0x20..=0x7e => (b as char).to_string(),
+            _ => format!("\\x{b:02x}"),
+        })
+        .collect()
+}
+
+/// S1-S3: in a wheel-like zip, protoc's modules of both forms give their
+/// descriptors through the `py` layer, each one literal's whole value; a
+/// module that isn't Python is skipped.
+#[test]
+fn python_modules() {
+    let old = format!(
+        "import sys\n_b=sys.version_info[0]<3 and (lambda x:x) or (lambda x:x.encode('latin1'))\n\
+         DESCRIPTOR = _descriptor.FileDescriptor(\n  name='pkg/old.proto',\n  package='pkg',\n  \
+         serialized_pb=_b('{}')\n)\n",
+        py_escaped(&fdp("pkg/old.proto"))
+    );
+    let wheel = embedded(&[
+        &zip_member(
+            "shop/address_pb2.py",
+            &python_fixture("shop/address_pb2.py.txt"),
+            Zip::Deflated,
+        ),
+        &zip_member(
+            "shop/order_pb2.py",
+            &python_fixture("shop/order_pb2.py.txt"),
+            Zip::Stored,
+        ),
+        &zip_member("pkg/old_pb2.py", old.as_bytes(), Zip::Deflated),
+        &zip_member("pkg/broken.py", b"x = 'open\n", Zip::Deflated),
+    ]);
+    let seen = walk(&wheel, &InflateLimits::default());
+    let found: Vec<&String> = seen.iter().filter(|l| l.starts_with("found")).collect();
+    assert_eq!(found.len(), 3, "{seen:#?}");
+    assert!(found[0].contains("!shop/address_pb2.py!py!"), "{seen:#?}");
+    assert!(found[1].contains("!shop/order_pb2.py!py!"), "{seen:#?}");
+    assert!(found[2].contains("!pkg/old_pb2.py!py!"), "{seen:#?}");
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("skipped") && l.ends_with("!pkg/broken.py python-file")),
+        "{seen:#?}"
+    );
+
+    // Each place reads back to a descriptor of the file it names.
+    let names = ["shop/address.proto", "shop/order.proto", "pkg/old.proto"];
+    for (line, name) in found.iter().zip(names) {
+        let place = line.strip_prefix("found ").unwrap();
+        let (chain, range) = place.rsplit_once('!').unwrap();
+        let origin = fdp_scan::Origin::parse_chain(chain).unwrap();
+        let member = prototools_members::read_chain(&wheel, &origin, 1 << 20).unwrap();
+        let (a, b) = range.split_once("..").unwrap();
+        let bytes = &member[a.parse::<usize>().unwrap()..b.parse::<usize>().unwrap()];
+        // Field 1, the file's name, first.
+        assert_eq!(bytes[0], 0x0a, "{place}");
+        assert_eq!(
+            &bytes[2..2 + usize::from(bytes[1])],
+            name.as_bytes(),
+            "{place}"
+        );
+    }
+
+    let mut members = fdp_scan::Members::default();
+    scan_inflating(
+        &wheel,
+        &ScanOptions::default(),
+        &InflateLimits::default(),
+        |v| members.count(&v),
+    );
+    assert_eq!(
+        (members.zip, members.python, members.skipped),
+        (3, 3, 1),
+        "{members:?}"
+    );
+    assert!(members.to_string().contains("python 3"), "{members}");
+}
