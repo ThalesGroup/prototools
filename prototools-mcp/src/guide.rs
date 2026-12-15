@@ -10,12 +10,14 @@
 //! (S2): a test fails when they differ, and `PROTOTOOLS_INVENTORY_UPDATE=1`
 //! rewrites them.
 
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 
 use crate::args::Guide;
 use crate::engine::{call_key, read_cursor, write_cursor};
 
-/// The pages served (S1): their names, and their text.
+/// The server's own pages (S1): their names, and their text.
 pub(crate) const PAGES: [(&str, &str); 4] = [
     ("agents", include_str!("../guide/agents.md")),
     ("recipes", include_str!("../guide/recipes.md")),
@@ -92,24 +94,157 @@ pub(crate) fn sections(text: &str) -> Vec<Section> {
     out
 }
 
-fn page(name: &str) -> Result<&'static str, String> {
-    PAGES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|&(_, text)| text)
-        .ok_or_else(|| {
-            let names: Vec<&str> = PAGES.iter().map(|(n, _)| *n).collect();
+/// The largest page an operator may add (spec 0564 D3).
+pub(crate) const MAX_PAGE: usize = 256 << 10;
+
+/// One page served: the server's, or the operator's from a `--guide-dir`
+/// (spec 0564).
+pub(crate) struct Page {
+    pub name: String,
+    pub text: String,
+    /// The directory an operator's page came from; `None` for the server's.
+    pub dir: Option<PathBuf>,
+}
+
+/// Every page served, the server's first.
+pub(crate) struct Pages(pub Vec<Page>);
+
+impl Pages {
+    /// The server's pages alone.
+    pub(crate) fn server() -> Pages {
+        Pages(
+            PAGES
+                .iter()
+                .map(|&(name, text)| Page {
+                    name: name.to_string(),
+                    text: text.to_string(),
+                    dir: None,
+                })
+                .collect(),
+        )
+    }
+
+    /// The server's pages, then each `*.md` directly in `dirs` (spec 0564
+    /// S1, S2). An unreadable page, one over [`MAX_PAGE`], or a name taken
+    /// twice is an error; an empty directory, and a `guide:` link that
+    /// names no page or section, are warnings.
+    pub(crate) fn load(dirs: &[PathBuf]) -> Result<(Pages, Vec<String>), String> {
+        let mut pages = Pages::server();
+        let mut warnings = Vec::new();
+        for dir in dirs {
+            let entries = std::fs::read_dir(dir)
+                .map_err(|e| format!("--guide-dir {}: {e}", dir.display()))?;
+            let mut files: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "md"))
+                .collect();
+            files.sort();
+            if files.is_empty() {
+                warnings.push(format!("--guide-dir {}: no *.md page in it", dir.display()));
+            }
+            for file in files {
+                let name = file
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| format!("{}: not a page name", file.display()))?
+                    .to_string();
+                if let Some(other) = pages.0.iter().find(|p| p.name == name) {
+                    return Err(match &other.dir {
+                        None => format!(
+                            "{}: the page {name:?} is the server's own; rename the file",
+                            file.display()
+                        ),
+                        Some(d) => format!(
+                            "{}: the page {name:?} is also {}",
+                            file.display(),
+                            d.join(format!("{name}.md")).display()
+                        ),
+                    });
+                }
+                let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                if bytes.len() > MAX_PAGE {
+                    return Err(format!(
+                        "{}: {} bytes, past a page's {MAX_PAGE}",
+                        file.display(),
+                        bytes.len()
+                    ));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
+                pages.0.push(Page {
+                    name,
+                    text,
+                    dir: Some(dir.clone()),
+                });
+            }
+        }
+        for page in pages.0.iter().filter(|p| p.dir.is_some()) {
+            for target in links(&page.text) {
+                if let Err(e) = pages.resolve(target) {
+                    warnings.push(format!("page {}: guide:{target}: {e}", page.name));
+                }
+            }
+        }
+        Ok((pages, warnings))
+    }
+
+    fn page(&self, name: &str) -> Result<&Page, String> {
+        self.0.iter().find(|p| p.name == name).ok_or_else(|| {
+            let names: Vec<&str> = self.0.iter().map(|p| p.name.as_str()).collect();
             format!("no page {name:?}: the pages are {}", names.join(", "))
         })
+    }
+
+    /// A link's target, `PAGE` or `PAGE#SECTION`, checked.
+    fn resolve(&self, target: &str) -> Result<(), String> {
+        let (p, s) = target.split_once('#').unwrap_or((target, ""));
+        let page = self.page(p)?;
+        if s.is_empty() || sections(&page.text).iter().any(|x| x.anchor == s) {
+            Ok(())
+        } else {
+            Err(format!("no section {s:?} in {p}"))
+        }
+    }
+
+    /// The operator's pages' names, in order.
+    pub(crate) fn operators(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|p| p.dir.is_some())
+            .map(|p| p.name.as_str())
+            .collect()
+    }
+}
+
+/// The targets of a page's `guide:` links, outside code blocks.
+pub(crate) fn links(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for (i, _) in line.match_indices(&format!("]({SCHEME}")) {
+            let rest = &line[i + 2 + SCHEME.len()..];
+            if let Some(end) = rest.find(')') {
+                out.push(&rest[..end]);
+            }
+        }
+    }
+    out
 }
 
 /// The call's answer (S3): the list of pages, or a page or a section's
 /// text, cut at a section boundary to stay under `max_result` bytes.
-pub(crate) fn answer(a: &Guide, max_result: usize) -> Result<Value, String> {
+pub(crate) fn answer(a: &Guide, pages: &Pages, max_result: usize) -> Result<Value, String> {
     // A link as the pages write it may be passed as `page`.
     let (name, section) = match &a.page {
         None if a.section.is_some() => return Err("`section` needs a `page`".into()),
-        None => return Ok(list()),
+        None => return Ok(list(pages)),
         Some(p) => {
             let p = p.strip_prefix(SCHEME).unwrap_or(p);
             match p.split_once('#') {
@@ -119,7 +254,7 @@ pub(crate) fn answer(a: &Guide, max_result: usize) -> Result<Value, String> {
             }
         }
     };
-    let text = page(&name)?;
+    let text = pages.page(&name)?.text.as_str();
     let all = sections(text);
     let (from, to) = match &section {
         None => (0, text.len()),
@@ -186,21 +321,28 @@ pub(crate) fn answer(a: &Guide, max_result: usize) -> Result<Value, String> {
     Ok(out)
 }
 
-/// The pages and their sections (S3), with how to read them.
-fn list() -> Value {
-    let pages: Vec<Value> = PAGES
+/// The pages and their sections (S3), with how to read them; each says
+/// whose it is (spec 0564 S3).
+fn list(set: &Pages) -> Value {
+    let pages: Vec<Value> = set
+        .0
         .iter()
-        .map(|&(name, text)| {
-            let all = sections(text);
-            json!({
-                "page": name,
+        .map(|p| {
+            let all = sections(&p.text);
+            let mut v = json!({
+                "page": p.name,
+                "source": if p.dir.is_some() { "operator" } else { "server" },
                 "title": all.first().map_or("", |s| s.title.as_str()),
                 "sections": all
                     .iter()
                     .skip(1)
                     .map(|s| json!({"section": s.anchor, "title": s.title, "level": s.level}))
                     .collect::<Vec<_>>(),
-            })
+            });
+            if let Some(d) = &p.dir {
+                v["dir"] = json!(d.display().to_string());
+            }
+            v
         })
         .collect();
     json!({
@@ -331,17 +473,11 @@ pub(crate) mod tests {
     /// of it.
     #[test]
     fn guide_links_resolve() {
+        let pages = Pages::server();
         for (name, text) in PAGES {
-            for (i, _) in text.match_indices(&format!("]({SCHEME}")) {
-                let target = &text[i + 2 + SCHEME.len()..];
-                let target = &target[..target.find(')').unwrap()];
-                let (p, s) = target.split_once('#').unwrap_or((target, ""));
-                let page = page(p).unwrap_or_else(|e| panic!("{name}: {e}"));
-                if !s.is_empty() {
-                    assert!(
-                        sections(page).iter().any(|x| x.anchor == s),
-                        "{name}: guide:{target}: no such section"
-                    );
+            for target in super::links(text) {
+                if let Err(e) = pages.resolve(target) {
+                    panic!("{name}: guide:{target}: {e}");
                 }
             }
         }

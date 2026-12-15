@@ -82,6 +82,29 @@ client documents them. `scan`, `hints` and the store tools may take
 minutes on large files: a client timeout shorter than the server's
 `--long-deadline` (300 s by default) cuts them first.
 
+## Your own pages, served beside the server's
+
+What your agents must know about your data (what your databases lack,
+your schemas' package, your command-line recipes, traps met with your
+material) can be served by `guide` too, at the revision you install,
+instead of a file copied into each workspace:
+
+    "args": ["--root", ".", "--guide-dir", "/path/to/your/pages"]
+
+- Every `*.md` file directly in the directory is a page, named after its
+  file: `data.md` is `data`. `--guide-dir` repeats; `PROTOTOOLS_GUIDE_DIR`
+  gives one directory.
+- `#` and `##` headings make its sections. A link to a section is written
+  `[text](guide:PAGE#SECTION)`, to a page of yours or of the server's
+  (`guide` lists the anchors).
+- `guide` lists your pages after the server's, marked `operator`, and
+  the instructions name them. `about` lists the directories.
+- The server doesn't start when a page can't be read, isn't UTF-8 text,
+  is over 256 KiB, or takes a name already taken (the server's `agents`,
+  `recipes`, `concepts`, `glossary`, or another directory's page). An
+  empty directory, or a link that leads nowhere, only warns, on standard
+  error.
+
 ## For the agents
 
 The server serves its guide: `guide` lists the pages (which tool for

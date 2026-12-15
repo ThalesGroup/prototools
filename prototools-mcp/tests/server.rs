@@ -274,6 +274,7 @@ fn server(args: &[String], cwd: &Path, env: &[(&str, &str)]) -> Command {
         .env_remove("PROTOTOOLS_DB")
         .env_remove("PROTOTEXT_DESCRIPTOR_SET")
         .env_remove("PROTOTOOLS_CATALOG")
+        .env_remove("PROTOTOOLS_GUIDE_DIR")
         .envs(env.iter().copied());
     cmd
 }
@@ -1920,4 +1921,213 @@ fn store_tools_answer_and_write_nothing() {
         .expect_err("no store");
     assert!(e.contains("nowhere ("), "{e}");
     assert_eq!(digest(&path), before, "a store tool wrote");
+}
+
+/// Spec 0564: a directory of the operator's pages, written under `dir`.
+fn operator_dir(dir: &Dir, name: &str, pages: &[(&str, &[u8])]) -> String {
+    let d = dir.0.join(name);
+    std::fs::create_dir_all(&d).expect("mkdir");
+    for (file, text) in pages {
+        std::fs::write(d.join(file), text).expect("write");
+    }
+    d.to_str().expect("UTF-8").to_string()
+}
+
+/// Spec 0564 test plan 1: the operator's pages listed beside the server's,
+/// read by page, section and link, as resources, in the instructions and
+/// in `about`.
+#[test]
+fn guide_dir() {
+    let dir = Dir::new("guide-dir");
+    let ours = operator_dir(
+        &dir,
+        "ours",
+        &[
+            (
+                "data.md",
+                b"# Our data\n\n## What the big database lacks\n\nSee [narrowing](guide:recipes#7-narrowing-a-guess-further) and [tools](guide:tools).\n",
+            ),
+            ("notes.txt", b"not a page"),
+        ],
+    );
+    let more = operator_dir(
+        &dir,
+        "more",
+        &[(
+            "tools.md",
+            b"# Our tools\n\nBack to [data](guide:data#what-the-big-database-lacks).\n",
+        )],
+    );
+    let args: Vec<String> = [
+        "--root",
+        &dir.path(""),
+        "--guide-dir",
+        &ours,
+        "--guide-dir",
+        &more,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let mut c = Client::start_with(&args, &std::env::temp_dir(), &[]);
+
+    let list = c.ok("guide", json!({}));
+    let pages: Vec<(&str, &str)> = list["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["page"].as_str().unwrap(), p["source"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            ("agents", "server"),
+            ("recipes", "server"),
+            ("concepts", "server"),
+            ("glossary", "server"),
+            ("data", "operator"),
+            ("tools", "operator")
+        ]
+    );
+    assert_eq!(list["pages"][4]["dir"], json!(ours));
+    assert_eq!(
+        list["pages"][4]["sections"][0]["section"],
+        "what-the-big-database-lacks"
+    );
+
+    let section = c.ok(
+        "guide",
+        json!({"page": "guide:data#what-the-big-database-lacks"}),
+    );
+    assert!(
+        section["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("## What the big database lacks"),
+        "{section}"
+    );
+    // A link from an operator's page into the server's, and back.
+    let theirs = c.ok(
+        "guide",
+        json!({"page": "guide:recipes#7-narrowing-a-guess-further"}),
+    );
+    assert_eq!(theirs["truncated"], false);
+    let back = c.ok("guide", json!({"page": "tools"}));
+    assert!(
+        back["text"].as_str().unwrap().contains("guide:data#"),
+        "{back}"
+    );
+
+    let listed = c.request("resources/list", json!({}));
+    let names: Vec<&str> = listed["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 6, "{listed}");
+    let read = c.request(
+        "resources/read",
+        json!({"uri": "prototools-mcp://guide/data"}),
+    );
+    assert!(read["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("# Our data"));
+
+    let instructions = c.init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("This installation adds pages: data, tools (`guide` lists them)."),
+        "{instructions}"
+    );
+    let about = c.ok("about", json!({}));
+    assert_eq!(
+        about["guide_dirs"],
+        json!([{"path": ours, "pages": ["data"]}, {"path": more, "pages": ["tools"]}])
+    );
+}
+
+/// Spec 0564 test plan 2: what stops the server at start, naming the file.
+#[test]
+fn guide_dir_refused() {
+    let dir = Dir::new("guide-dir-refused");
+    let big = vec![b'a'; (256 << 10) + 1];
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (
+            vec![operator_dir(&dir, "clash", &[("agents.md", b"# Mine\n")])],
+            "is the server's own",
+        ),
+        (
+            vec![
+                operator_dir(&dir, "one", &[("data.md", b"# One\n")]),
+                operator_dir(&dir, "two", &[("data.md", b"# Two\n")]),
+            ],
+            "is also",
+        ),
+        (
+            vec![operator_dir(&dir, "bin", &[("bad.md", b"\xff\xfe")])],
+            "not UTF-8",
+        ),
+        (
+            vec![operator_dir(&dir, "big", &[("big.md", &big)])],
+            "past a page's",
+        ),
+        (vec![dir.path("no-such-dir")], "--guide-dir"),
+    ];
+    for (dirs, expected) in cases {
+        let mut args = vec!["--root".to_string(), dir.path("")];
+        for d in &dirs {
+            args.push("--guide-dir".to_string());
+            args.push(d.clone());
+        }
+        let out = server(&args, &std::env::temp_dir(), &[])
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the server");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{dirs:?}: {err}");
+        assert!(err.contains(expected), "{dirs:?}: {err}");
+    }
+}
+
+/// Spec 0564 test plan 3: an empty directory and a broken link only warn.
+#[test]
+fn guide_dir_warns() {
+    let dir = Dir::new("guide-dir-warns");
+    let empty = operator_dir(&dir, "empty", &[]);
+    let linked = operator_dir(
+        &dir,
+        "linked",
+        &[(
+            "data.md",
+            b"# Data\n\nSee [x](guide:nowhere) and [y](guide:recipes#no-such).\n",
+        )],
+    );
+    let args: Vec<String> = [
+        "--root",
+        &dir.path(""),
+        "--guide-dir",
+        &empty,
+        "--guide-dir",
+        &linked,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let mut child = server(&args, &std::env::temp_dir(), &[])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the server");
+    // Closing stdin ends the session: the server started, then exits.
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no *.md page in it"), "{err}");
+    assert!(err.contains("page data: guide:nowhere: no page"), "{err}");
+    assert!(
+        err.contains("page data: guide:recipes#no-such: no section"),
+        "{err}"
+    );
 }

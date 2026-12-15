@@ -14,6 +14,15 @@ user of `main`:
 
 ### Changed
 
+- The server serves the operator's pages beside its guide (spec 0564):
+  `--guide-dir DIR` (repeatable; `PROTOTOOLS_GUIDE_DIR`), every `*.md` in
+  DIR a page. `guide` lists them after the server's, `source:
+  "operator"`; they are read by section and link, and are resources, as
+  the server's pages are; the instructions name them, and `about` lists
+  the directories. A page that can't be read, isn't UTF-8, is over 256
+  KiB or takes a name already taken stops the server at start; an empty
+  directory or a broken `guide:` link warns.
+
 - `--inflate` reads Python modules (spec 0563): a zip member named
   `*.py` is read for its string literals, without running anything,
   and a descriptor that is one literal's whole value is found, through

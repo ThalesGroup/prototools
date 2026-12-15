@@ -18,6 +18,7 @@ An MCP server for agents reverse-engineering protobuf in binaries: guess a blob'
 - `--deadline SECONDS`: Seconds a call may take, but for the long tools' (default `10`)
 - `--long-deadline SECONDS`: Seconds a call of scan, hints or a store tool may take. These run on a thread of their own, one at a time, so that none holds the other tools' calls (default `300`)
 - `--stores`: List the store tools too: read a seriation store under the roots, and preview what a command would change in it. Without it, they are not offered, and cost no context
+- `--guide-dir DIR`: A directory of the operator's pages, repeatable: every `*.md` file directly in it is a page `guide` serves beside the server's own, named after its file. Read at start; a page that can't be read, or a name taken twice, stops the server (environment `PROTOTOOLS_GUIDE_DIR`)
 - `-j, --jobs N`: Threads for findings' sweep; every available CPU by default
 
 ## Description

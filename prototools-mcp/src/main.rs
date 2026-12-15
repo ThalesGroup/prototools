@@ -96,6 +96,13 @@ struct Cli {
     #[arg(long = "stores")]
     stores: bool,
 
+    /// A directory of the operator's pages, repeatable: every `*.md` file
+    /// directly in it is a page `guide` serves beside the server's own,
+    /// named after its file. Read at start; a page that can't be read, or
+    /// a name taken twice, stops the server.
+    #[arg(long = "guide-dir", env = "PROTOTOOLS_GUIDE_DIR", value_name = "DIR")]
+    guide_dirs: Vec<PathBuf>,
+
     /// Threads for findings' sweep; every available CPU by default.
     #[arg(long = "jobs", short = 'j', value_name = "N")]
     jobs: Option<usize>,
@@ -145,6 +152,8 @@ struct Server {
     deadline: Duration,
     long_deadline: Duration,
     max_result: usize,
+    /// The pages `guide` serves (specs 0562, 0564).
+    guide: std::sync::Arc<guide::Pages>,
     tool_router: ToolRouter<Server>,
 }
 
@@ -223,7 +232,7 @@ impl Server {
         description = "How to use these tools, from the server's own guide, at its version: with no argument, the pages (agents: which tool for which question, outcomes, pitfalls; recipes: worked sequences of calls; concepts; glossary) and their sections; with `page`, and optionally `section`, that text in Markdown. A long page continues with `cursor`. Links in the pages read guide:PAGE#SECTION, which `page` takes as it is."
     )]
     async fn guide(&self, Parameters(a): Parameters<Guide>) -> Result<CallToolResult, ErrorData> {
-        Ok(match guide::answer(&a, self.max_result) {
+        Ok(match guide::answer(&a, &self.guide, self.max_result) {
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
             Err(e) => failed(format!("guide: {e}")),
         })
@@ -528,7 +537,7 @@ impl ServerHandler for Server {
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION"),
         ))
-        .with_instructions(INSTRUCTIONS.to_string())
+        .with_instructions(instructions(&self.guide))
     }
 
     /// Spec 0562 S4: the guide's pages, as resources.
@@ -538,12 +547,19 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         Ok(ListResourcesResult::with_all_items(
-            guide::PAGES
+            self.guide
+                .0
                 .iter()
-                .map(|&(name, text)| {
-                    Resource::new(format!("{RESOURCE}{name}"), name)
+                .map(|p| {
+                    let r = Resource::new(format!("{RESOURCE}{}", p.name), p.name.as_str())
                         .with_mime_type("text/markdown")
-                        .with_size(text.len() as u64)
+                        .with_size(p.text.len() as u64);
+                    match &p.dir {
+                        Some(d) => {
+                            r.with_description(format!("the operator's page, from {}", d.display()))
+                        }
+                        None => r,
+                    }
                 })
                 .collect(),
         ))
@@ -557,10 +573,10 @@ impl ServerHandler for Server {
         let page = request
             .uri
             .strip_prefix(RESOURCE)
-            .and_then(|name| guide::PAGES.iter().find(|(n, _)| *n == name));
+            .and_then(|name| self.guide.0.iter().find(|p| p.name == name));
         match page {
-            Some(&(_, text)) => Ok(ReadResourceResult::new(vec![ResourceContents::text(
-                text,
+            Some(p) => Ok(ReadResourceResult::new(vec![ResourceContents::text(
+                p.text.as_str(),
                 request.uri.clone(),
             )
             .with_mime_type("text/markdown")])
@@ -571,6 +587,22 @@ impl ServerHandler for Server {
             )),
         }
     }
+}
+
+/// The instructions, with the operator's pages named when there are some
+/// (spec 0564 S5).
+fn instructions(pages: &guide::Pages) -> String {
+    let added = pages.operators();
+    if added.is_empty() {
+        return INSTRUCTIONS.to_string();
+    }
+    let (first, rest) = INSTRUCTIONS
+        .split_once(". ")
+        .expect("the instructions' first sentence");
+    format!(
+        "{first}. This installation adds pages: {} (`guide` lists them). {rest}",
+        added.join(", ")
+    )
 }
 
 /// The guide's pages as resources (spec 0562 S4): this, then the page's
@@ -695,6 +727,31 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let pages = match guide::Pages::load(&cli.guide_dirs) {
+        Ok((pages, warnings)) => {
+            for w in warnings {
+                eprintln!("prototools-mcp: warning: {w}");
+            }
+            pages
+        }
+        Err(e) => {
+            eprintln!("prototools-mcp: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let guide_dirs = cli
+        .guide_dirs
+        .iter()
+        .map(|d| {
+            let names = pages
+                .0
+                .iter()
+                .filter(|p| p.dir.as_ref() == Some(d))
+                .map(|p| p.name.clone())
+                .collect();
+            (d.clone(), names)
+        })
+        .collect();
     let long_engine = LongEngine {
         fence: fence.clone(),
     };
@@ -708,6 +765,7 @@ fn main() -> ExitCode {
         max_result: cli.max_result,
         deadline: Duration::from_secs(cli.deadline),
         threads,
+        guide: guide_dirs,
     }) {
         Ok(e) => e,
         Err(e) => {
@@ -750,6 +808,7 @@ fn main() -> ExitCode {
         deadline: Duration::from_secs(cli.deadline),
         long_deadline: Duration::from_secs(cli.long_deadline),
         max_result: cli.max_result,
+        guide: std::sync::Arc::new(pages),
         tool_router: {
             let mut router = Server::tool_router();
             if cli.stores {

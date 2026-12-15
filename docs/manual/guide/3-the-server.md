@@ -50,6 +50,7 @@ $ prototools-mcp --root .
   "pages": [
     {
       "page": "agents",
+      "source": "server",
       "title": "For agents",
       "sections": [
         {
@@ -454,7 +455,8 @@ error: decode: no database chosen: pass `db`, or call use_db with one of the cat
   ],
   "stores": false,
   "deadline": 10,
-  "long_deadline": 300
+  "long_deadline": 300,
+  "guide_dirs": []
 }
 ```
 

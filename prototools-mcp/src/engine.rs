@@ -51,6 +51,8 @@ pub struct Config {
     pub max_result: usize,
     pub deadline: Duration,
     pub threads: usize,
+    /// `--guide-dir`, each with the pages read from it (spec 0564 S6).
+    pub guide: Vec<(PathBuf, Vec<String>)>,
 }
 
 struct Database {
@@ -368,6 +370,10 @@ impl Engine {
             "stores": self.config.stores,
             "deadline": self.config.deadline.as_secs(),
             "long_deadline": self.config.long_deadline.as_secs(),
+            "guide_dirs": self.config.guide.iter().map(|(dir, pages)| json!({
+                "path": dir.display().to_string(),
+                "pages": pages,
+            })).collect::<Vec<_>>(),
         })
     }
 

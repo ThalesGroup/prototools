@@ -15,6 +15,9 @@ SPDX-License-Identifier: MIT
   it is unset.
 - `PROTOTOOLS_CATALOG`: the catalog of databases whose names `--db`
   takes, in every tool; the server's `--catalog` when not given.
+- `PROTOTOOLS_GUIDE_DIR`: the server's `--guide-dir` when not given: a
+  directory of the operator's pages, which `guide` serves beside the
+  server's own.
 - `PROTOTEXT_PROTO_ROOT`: protolens' `-I, --import-root`, the `.proto`
   files the interface opens beside a field.
 - `PROTOTEXT_MIN_SCORE`: prototext's `--min-score`, the lowest score an

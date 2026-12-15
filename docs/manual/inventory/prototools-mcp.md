@@ -6,7 +6,7 @@ Generated from the parser by its inventory test (spec 0552 S1); do not edit. `PR
 
 An MCP server for agents reverse-engineering protobuf in binaries: guess a blob's type, decode it, describe a type, map an ELF address to file bytes, and list the nodes another type fits better. It speaks MCP over stdio; an MCP client starts it
 
-Help: `-h` 16 lines, `--help` 49 lines; spec numbers in `--help`: 0.
+Help: `-h` 17 lines, `--help` 54 lines; spec numbers in `--help`: 0.
 
 | argument | spellings | hidden spellings | value | default | possible values | env | traits | help |
 |---|---|---|---|---|---|---|---|---|
@@ -19,5 +19,6 @@ Help: `-h` 16 lines, `--help` 49 lines; spec numbers in `--help`: 0.
 | `deadline` | `--deadline` |  | `SECONDS` | `10` |  |  |  | Seconds a call may take, but for the long tools' |
 | `long_deadline` | `--long-deadline` |  | `SECONDS` | `300` |  |  |  | Seconds a call of scan, hints or a store tool may take. These run on a thread of their own, one at a time, so that none holds the other tools' calls |
 | `stores` | `--stores` |  |  | `false` |  |  |  | List the store tools too: read a seriation store under the roots, and preview what a command would change in it. Without it, they are not offered, and cost no context |
+| `guide_dirs` | `--guide-dir` |  | `DIR` |  |  | `PROTOTOOLS_GUIDE_DIR` | repeatable | A directory of the operator's pages, repeatable: every `*.md` file directly in it is a page `guide` serves beside the server's own, named after its file. Read at start; a page that can't be read, or a name taken twice, stops the server |
 | `jobs` | `-j`, `--jobs` |  | `N` |  |  |  |  | Threads for findings' sweep; every available CPU by default |
 
