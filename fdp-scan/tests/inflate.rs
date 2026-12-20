@@ -171,7 +171,10 @@ fn gzip_member_found() {
 /// frame past the member limit is skipped.
 #[test]
 fn inflate_finds_zstd() {
-    let a = fdp("z.proto");
+    // Declares its syntax, so the scanner reports it in the clear too
+    // (spec 0483 S1: a record that declares nothing must stand alone).
+    let mut a = fdp("z.proto");
+    a.extend_from_slice(&[0x62, 6, b'p', b'r', b'o', b't', b'o', b'3']);
     let frame =
         ruzstd::encoding::compress_to_vec(&a[..], ruzstd::encoding::CompressionLevel::Fastest);
     let data = embedded(&[&frame]);
@@ -184,8 +187,13 @@ fn inflate_finds_zstd() {
         ..InflateLimits::default()
     };
     // Its literals are in the clear: a frame not read leaves them the
-    // input's, as a stored member that fails its check does.
-    let clear = format!("found 76..{}", 76 + a.len());
+    // input's, as a stored member that fails its check does. Where they
+    // sit depends on the frame header ruzstd writes.
+    let at = 64 + frame
+        .windows(a.len())
+        .position(|w| w == a.as_slice())
+        .expect("the descriptor's literals are in the frame's clear");
+    let clear = format!("found {at}..{}", at + a.len());
     assert_eq!(
         walk(&data, &tight),
         [clear.as_str(), "skipped zstd@64 member-limit"]

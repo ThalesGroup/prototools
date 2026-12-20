@@ -21,7 +21,7 @@ memchr          = "2"
 # zstd and brotli (spec 0548 S9), pure Rust decoders, no C library.
 # `hash`: the frame's checksum, which the decoder computes but leaves to
 # its caller to compare.
-ruzstd              = { version = "0.8", default-features = false, features = ["std", "hash"] }
+ruzstd              = { version = "0.9", default-features = false, features = ["std", "hash"] }
 brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
 # A member's name in a place (spec 0560): RFC 3986 percent-encoding, the
 # crate the lock already holds for gix's URLs.

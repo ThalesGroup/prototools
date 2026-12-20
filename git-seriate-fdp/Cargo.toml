@@ -17,7 +17,7 @@ categories  = ["command-line-utilities", "development-tools"]
 clap            = { version = "4", features = ["derive"] }
 fdp-scan        = { workspace = true }
 git-seriate     = { workspace = true }
-gix             = { version = "0.76", default-features = false, features = ["tree-editor"] }
+gix             = { version = "0.91", default-features = false, features = ["sha1"] }
 prototext       = { workspace = true }
 prototext-core  = { workspace = true }
 prototext-graph = { workspace = true }
