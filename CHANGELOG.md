@@ -114,8 +114,8 @@ user of `main`:
   workspace needs on crates we use (spec 0526 S5), folded into
   `workspace-hack`, so our binaries carry them: `criterion`
   (`html_reports`), `flate2`'s default features (`miniz_oxide` compiled;
-  `zlib-rs` stays the backend), `gix` (`blob-diff`, `tree-editor`),
-  `gix-diff`, `gix-pack` (`object-cache-dynamic`), `gix-packetline`
+  `zlib-rs` stays the backend), `gix` (`blob-diff`, `sha1`),
+  `gix-diff` (`blob`), `gix-pack` (`object-cache-dynamic`), `gix-packetline`
   (`blocking-io`), `gix-tempfile`, `log` (`std`), `once_cell`, `rand`
   (`small_rng`), `rand_chacha`, `sha1` (`compress`, `oid`), `tar`,
   `zlib-rs` (`std`). The lock gains 19 crates (gix's index, worktree and
@@ -150,6 +150,17 @@ user of `main`:
   directory`); the database is written graph, index, then `X.desc` last,
   each failure naming its file (spec 0540 S1, S2). prototext names the
   graph it looked for (`no X/hopcroft.rkyv`) (S3).
+- Build: dependencies raised for their security advisories, in the
+  root lock and the two demo locks (`demo/bobapp`,
+  `grehack2026/game`): gix 0.76 -> 0.91 and its crates (gix-diff 0.56
+  -> 0.71, gix-pack 0.63 -> 0.78, gix-packetline 0.20 -> 0.24,
+  gix-tempfile 20 -> 27; gix no longer has `tree-editor`, and `sha1`
+  is named instead), ssh-key 0.6.7 -> 0.7.1 (drops rsa 0.9;
+  curve25519-dalek 4 -> 5, crypto-bigint 0.5 -> 0.7), ruzstd 0.8 ->
+  0.9, rustls 0.23.49, rustls-webpki 0.103.17, h2 0.4.21, tokio
+  1.54.2, pulldown-cmark 0.13.6, serde_json 1.0.157, rkyv 0.8.18,
+  memmap2 0.9.12, anyhow 1.0.105, rustix 1.1.6. faster-hex 2.1 and
+  gix-hash 0.29 leave heapless 0.8. No tool's behavior changes.
 
 ### Changed, needing action
 

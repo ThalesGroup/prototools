@@ -22,24 +22,29 @@ chrono = { version = "0.4" }
 clap = { version = "4", features = ["derive", "env", "unstable-ext"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "unstable-ext", "usage"] }
 criterion = { version = "0.5", features = ["html_reports"] }
-digest = { version = "0.10", features = ["mac", "oid", "std"] }
+crypto-common = { version = "0.2", default-features = false, features = ["getrandom"] }
+ctutils = { version = "0.4", default-features = false, features = ["subtle"] }
+digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["oid", "std"] }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
-generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-gix = { version = "0.76", default-features = false, features = ["blob-diff", "tree-editor"] }
-gix-diff = { version = "0.56", default-features = false, features = ["blob"] }
-gix-pack = { version = "0.63", features = ["object-cache-dynamic"] }
-gix-packetline = { version = "0.20", features = ["blocking-io"] }
-gix-tempfile = { version = "20" }
+gix = { version = "0.91", default-features = false, features = ["blob-diff", "sha1"] }
+gix-diff = { version = "0.71", default-features = false, features = ["blob"] }
+gix-error = { version = "0.5", default-features = false, features = ["bstr"] }
+gix-object = { version = "0.67", default-features = false, features = ["signature"] }
+gix-pack = { version = "0.78", features = ["object-cache-dynamic", "sha1"] }
+gix-packetline = { version = "0.24", features = ["blocking-io"] }
+gix-tempfile = { version = "27" }
 hashbrown = { version = "0.17" }
+hybrid-array = { version = "0.4", default-features = false, features = ["subtle", "zeroize"] }
 indexmap = { version = "2", features = ["serde"] }
-itertools = { version = "0.10" }
 libc = { version = "0.2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
+parking_lot = { version = "0.12" }
 phf_shared = { version = "0.11" }
 rand = { version = "0.8", features = ["small_rng"] }
 rand_chacha = { version = "0.3" }
@@ -49,28 +54,29 @@ regex-automata = { version = "0.4" }
 regex-syntax = { version = "0.8" }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
-serde_json = { version = "1", features = ["alloc", "preserve_order"] }
-sha1 = { version = "0.10", features = ["compress", "oid"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.11" }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["write"] }
-subtle = { version = "2", default-features = false, features = ["i128"] }
+subtle = { version = "2", default-features = false, features = ["const-generics", "i128"] }
 tar = { version = "0.4" }
 time = { version = "0.3", features = ["local-offset"] }
 tracing-core = { version = "0.1" }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
-winnow = { version = "0.7", features = ["simd"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
-zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
+zlib-rs = { version = "0.6" }
 
 [build-dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+bstr = { version = "1" }
 either = { version = "1", features = ["use_std"] }
 foldhash = { version = "0.2" }
+gix-error = { version = "0.5", default-features = false, features = ["bstr"] }
 hashbrown = { version = "0.17" }
 indexmap = { version = "2", features = ["serde"] }
-itertools = { version = "0.10" }
+itertools = { version = "0.11" }
 libc = { version = "0.2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
@@ -86,12 +92,14 @@ regex = { version = "1" }
 regex-automata = { version = "0.4" }
 regex-syntax = { version = "0.8" }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
-serde_json = { version = "1", features = ["alloc", "preserve_order"] }
-syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "full"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit-mut"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
+zlib-rs = { version = "0.6" }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
+getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "system", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
@@ -103,32 +111,32 @@ simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neo
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
+getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "system", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.29", features = ["poll", "sched", "signal", "term"] }
 rustix = { version = "1", features = ["event", "fs", "net", "stdio", "system", "termios"] }
-simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 
 [target.x86_64-apple-darwin.dependencies]
 errno = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "stdio", "termios"] }
-simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 
 [target.x86_64-apple-darwin.build-dependencies]
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 
 [target.aarch64-apple-darwin.dependencies]
 errno = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "stdio", "termios"] }
-simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
 libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
